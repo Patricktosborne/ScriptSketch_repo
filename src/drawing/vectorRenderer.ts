@@ -155,92 +155,75 @@ function hexToRgba(hex: string, alpha: number): string {
 }
 
 /**
- * Draw a soft, organic vector charcoal stroke (Moiré-free at all zoom levels).
- * Uses a continuous smooth soft under-stroke + jittered organic tooth grain so
- * there is no periodic dab spacing that can alias into Moiré patterns.
+ * Draw a soft, organic charcoal/pastel stroke with ZERO circular stamp artifacts
+ * and ZERO segment-joint alpha buildup:
+ * Renders continuous smooth quadratic paths with slight organic dry-media bristle offsets.
  */
 function drawCharcoalStroke(
   ctx: CanvasRenderingContext2D,
   stroke: VectorStroke,
   overrideColor?: string
 ) {
-  const pts = stroke.points;
+  const pts = stroke.points.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
   if (pts.length === 0) return;
 
   const color = overrideColor || stroke.color;
   const rand = seededRand(hashString(stroke.id));
 
+  // Average pressure for smooth, uniform dry-media weight without per-segment cap overlaps
+  let avgP = 0.65;
+  if (stroke.pressureEnabled) {
+    let sum = 0;
+    for (const p of pts) {
+      sum += Number.isFinite(p.pressure) ? Math.max(0.08, Math.min(1, p.pressure)) : 0.6;
+    }
+    avgP = sum / pts.length;
+  }
+  const baseW = Math.max(2.4, stroke.size * (0.45 + Math.pow(avgP, 0.55) * 1.05));
+
+  const traceSmoothPath = (offsetX: number, offsetY: number) => {
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x + offsetX, pts[0].y + offsetY);
+    if (pts.length === 1) {
+      ctx.lineTo(pts[0].x + offsetX + 0.1, pts[0].y + offsetY + 0.1);
+      return;
+    }
+    for (let i = 1; i < pts.length - 1; i++) {
+      const mx = (pts[i].x + pts[i + 1].x) * 0.5 + offsetX;
+      const my = (pts[i].y + pts[i + 1].y) * 0.5 + offsetY;
+      ctx.quadraticCurveTo(pts[i].x + offsetX, pts[i].y + offsetY, mx, my);
+    }
+    const last = pts[pts.length - 1];
+    ctx.lineTo(last.x + offsetX, last.y + offsetY);
+  };
+
   ctx.save();
   const baseAlpha = ctx.globalAlpha;
+  ctx.strokeStyle = color;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // Pass 1: Continuous soft under-body (eliminates periodic gaps & Moiré at every zoom level)
-  ctx.strokeStyle = color;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i];
-    const b = pts[i + 1];
-    if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(b.x) || !Number.isFinite(b.y)) {
-      continue;
-    }
-    const pa = stroke.pressureEnabled && Number.isFinite(a.pressure) ? Math.max(0.08, Math.min(1, a.pressure)) : 0.7;
-    const pb = stroke.pressureEnabled && Number.isFinite(b.pressure) ? Math.max(0.08, Math.min(1, b.pressure)) : 0.7;
-    const pMid = (pa + pb) * 0.5;
-    const bodyWidth = Math.max(2.2, stroke.size * (0.45 + Math.pow(pMid, 0.55) * 1.05));
+  // 1. Soft atmospheric outer charcoal smudge (single continuous path — zero joint dots!)
+  ctx.globalAlpha = baseAlpha * 0.22;
+  ctx.lineWidth = baseW * 1.38;
+  traceSmoothPath(0, 0);
+  ctx.stroke();
 
-    // Soft outer halo
-    ctx.globalAlpha = baseAlpha * (0.12 + pMid * 0.14);
-    ctx.lineWidth = bodyWidth * 1.32;
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
+  // 2. Main soft body (single continuous path)
+  ctx.globalAlpha = baseAlpha * 0.52;
+  ctx.lineWidth = baseW * 0.88;
+  traceSmoothPath(0, 0);
+  ctx.stroke();
+
+  // 3. Organic dry-bristle / chalk edge strands (continuous offset curves — zero circular stamps!)
+  const strands = 4;
+  for (let s = 0; s < strands; s++) {
+    const ox = (rand() - 0.5) * baseW * 0.55;
+    const oy = (rand() - 0.5) * baseW * 0.55;
+    ctx.globalAlpha = baseAlpha * (0.14 + rand() * 0.16);
+    ctx.lineWidth = Math.max(1.0, baseW * (0.18 + rand() * 0.22));
+    traceSmoothPath(ox, oy);
     ctx.stroke();
-
-    // Rich inner core
-    ctx.globalAlpha = baseAlpha * (0.28 + pMid * 0.34);
-    ctx.lineWidth = bodyWidth * 0.78;
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
-  }
-
-  // Pass 2: Jittered organic charcoal paper-tooth texture (aperiodic spacing = zero Moiré)
-  ctx.fillStyle = color;
-  let accum = 0;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const curr = pts[i];
-    const next = pts[i + 1];
-    if (!Number.isFinite(curr.x) || !Number.isFinite(curr.y) || !Number.isFinite(next.x) || !Number.isFinite(next.y)) {
-      continue;
-    }
-    const segLen = Math.hypot(next.x - curr.x, next.y - curr.y);
-    if (segLen < 0.01) continue;
-    const p = stroke.pressureEnabled && Number.isFinite(curr.pressure)
-      ? Math.max(0.08, Math.min(1, curr.pressure))
-      : 0.7;
-    const radius = Math.max(1.8, (stroke.size * (0.45 + Math.pow(p, 0.55) * 1.05)) / 2);
-
-    // Aperiodic jittered spacing breaks up any regular frequency
-    let cursor = accum;
-    while (cursor < segLen) {
-      const t = cursor / segLen;
-      const x = curr.x + (next.x - curr.x) * t;
-      const y = curr.y + (next.y - curr.y) * t;
-
-      const angle = rand() * Math.PI * 2;
-      const dist = Math.sqrt(rand()) * radius * 0.85;
-      const gx = x + Math.cos(angle) * dist;
-      const gy = y + Math.sin(angle) * dist;
-      const gr = Math.max(0.9, radius * (0.18 + rand() * 0.24));
-      ctx.globalAlpha = baseAlpha * (0.14 + p * 0.24) * (0.45 + rand() * 0.55);
-      ctx.beginPath();
-      ctx.arc(gx, gy, gr, 0, Math.PI * 2);
-      ctx.fill();
-
-      cursor += Math.max(2.2, radius * (0.45 + rand() * 0.7));
-    }
-    accum = cursor - segLen;
   }
 
   ctx.restore();

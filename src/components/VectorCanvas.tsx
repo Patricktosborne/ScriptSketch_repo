@@ -104,6 +104,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const sketchOffscreenRef = useRef<HTMLCanvasElement | null>(null);
   const [viewport, setViewport] = useState({ width: 800, height: 600 });
 
   // Active interaction refs for zero-lag stylus drawing
@@ -413,39 +414,66 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       });
     }
 
-    // 3c. Optional Draw Mode Sketch Layer (faded opacity overlaid OVER the Character layer!)
+    // 3c. Optional Draw Mode Sketch Layer — rendered at FULL 1.0 alpha into a reusable offscreen
+    // buffer and composited ONCE at `sketchLayerOpacity` so segment joints & crossing strokes
+    // NEVER compound alpha or show irregular color mixing!
     if (!isScratchPad && sketchLayerEnabled) {
-      ctx.save();
-      ctx.globalAlpha = Math.max(0.05, Math.min(1, sketchLayerOpacity));
-      if (isLiveSolidLasso && isSketchTarget) {
-        drawVectorElements(
-          ctx,
-          sketchElementsRef.current.filter((e) => e.kind === 'fill')
-        );
-        const pts = activeLassoRef.current!;
+      if (!sketchOffscreenRef.current) {
+        sketchOffscreenRef.current = document.createElement('canvas');
+      }
+      const off = sketchOffscreenRef.current;
+      const pw = Math.floor(w * dpr);
+      const ph = Math.floor(h * dpr);
+      if (off.width !== pw || off.height !== ph) {
+        off.width = pw;
+        off.height = ph;
+      }
+      const oCtx = off.getContext('2d');
+      if (oCtx) {
+        oCtx.setTransform(1, 0, 0, 1, 0, 0);
+        oCtx.clearRect(0, 0, pw, ph);
+        oCtx.save();
+        oCtx.scale(dpr, dpr);
+        oCtx.translate(cx, cy);
+        oCtx.scale(scale, scale);
+
+        if (isLiveSolidLasso && isSketchTarget) {
+          drawVectorElements(
+            oCtx,
+            sketchElementsRef.current.filter((e) => e.kind === 'fill')
+          );
+          const pts = activeLassoRef.current!;
+          oCtx.save();
+          oCtx.beginPath();
+          oCtx.moveTo(pts[0].x, pts[0].y);
+          for (let i = 1; i < pts.length; i++) oCtx.lineTo(pts[i].x, pts[i].y);
+          oCtx.closePath();
+          oCtx.fillStyle = color;
+          oCtx.globalAlpha = fillOpacity;
+          oCtx.fill();
+          oCtx.restore();
+          drawVectorElements(
+            oCtx,
+            sketchElementsRef.current.filter((e) => e.kind === 'stroke'),
+            { selectedIds }
+          );
+        } else {
+          drawVectorElements(oCtx, sketchElementsRef.current, {
+            selectedIds: isSketchTarget ? selectedIds : undefined,
+          });
+        }
+        if (activeStrokeRef.current && isSketchTarget) {
+          drawVectorStroke(oCtx, activeStrokeRef.current);
+        }
+        oCtx.restore();
+
+        // Composite the entire Sketch Layer ONCE onto the main canvas at uniform opacity!
         ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(pts[0].x, pts[0].y);
-        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-        ctx.closePath();
-        ctx.fillStyle = color;
-        ctx.globalAlpha = fillOpacity * Math.max(0.05, Math.min(1, sketchLayerOpacity));
-        ctx.fill();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.globalAlpha = Math.max(0.05, Math.min(1, sketchLayerOpacity));
+        ctx.drawImage(off, 0, 0, w, h);
         ctx.restore();
-        drawVectorElements(
-          ctx,
-          sketchElementsRef.current.filter((e) => e.kind === 'stroke'),
-          { selectedIds }
-        );
-      } else {
-        drawVectorElements(ctx, sketchElementsRef.current, {
-          selectedIds: isSketchTarget ? selectedIds : undefined,
-        });
       }
-      if (activeStrokeRef.current && isSketchTarget) {
-        drawVectorStroke(ctx, activeStrokeRef.current);
-      }
-      ctx.restore();
     }
 
     // 4. Live stroke preview (when drawing on Character layer)
