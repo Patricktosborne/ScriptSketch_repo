@@ -8,7 +8,6 @@ import {
   ChevronRight,
   Circle,
   ClipboardPaste,
-  Compass,
   Copy,
   CopyPlus,
   Eraser,
@@ -33,6 +32,7 @@ import {
   Paintbrush,
   Pencil,
   PenTool,
+  Pipette,
   Play,
   Plus,
   Presentation,
@@ -90,6 +90,7 @@ import {
   ImageSequenceExportOptions,
 } from './exporters/imageSequenceExporter';
 import { VectorCanvas } from './components/VectorCanvas';
+import { ColorSamplerBox } from './components/ColorSamplerBox';
 import { ScratchPad, ScratchPadRect } from './components/ScratchPad';
 import { GridView } from './components/GridView';
 import { FlipCarousel } from './components/FlipCarousel';
@@ -128,6 +129,31 @@ const SCENE_PIE_COLORS = [
   '#a3e635', // lime
 ];
 
+const USER_COLORS_STORAGE_KEY = 'scriptsketch_user_colors_v1';
+
+function loadSavedUserColors(): {
+  palette?: ProjectPalette;
+  toolSettings?: Partial<ProjectToolSettings>;
+} | null {
+  try {
+    const raw = localStorage.getItem(USER_COLORS_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveUserColors(palette: ProjectPalette, toolSettings?: ProjectToolSettings) {
+  try {
+    localStorage.setItem(
+      USER_COLORS_STORAGE_KEY,
+      JSON.stringify({ palette, toolSettings })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function createInitialProject(): ScriptSketchProject {
   const parsed = parseScreenplay(SAMPLE_FOUNTAIN_SCRIPT, 'sample.fountain');
   const characterColors = assignCharacterColors(parsed.lines, {});
@@ -144,9 +170,26 @@ function createInitialProject(): ScriptSketchProject {
     durationSeconds: 2.0,
   }));
 
+  const savedColors = loadSavedUserColors();
   const palette: ProjectPalette = {
-    greys: [...DEFAULT_PALETTE.greys] as ProjectPalette['greys'],
-    colors: [...DEFAULT_PALETTE.colors] as ProjectPalette['colors'],
+    greys:
+      savedColors?.palette?.greys?.length === 6
+        ? ([...savedColors.palette.greys] as ProjectPalette['greys'])
+        : ([...DEFAULT_PALETTE.greys] as ProjectPalette['greys']),
+    colors:
+      savedColors?.palette?.colors?.length === 6
+        ? ([...savedColors.palette.colors] as ProjectPalette['colors'])
+        : ([...DEFAULT_PALETTE.colors] as ProjectPalette['colors']),
+  };
+  const defaultTools = createDefaultToolSettings(palette);
+  const initialToolSettings: ProjectToolSettings = {
+    pen: { ...defaultTools.pen, ...savedColors?.toolSettings?.pen },
+    charcoal: { ...defaultTools.charcoal, ...savedColors?.toolSettings?.charcoal },
+    'lasso-fill': { ...defaultTools['lasso-fill'], ...savedColors?.toolSettings?.['lasso-fill'] },
+    'gradient-lasso': {
+      ...defaultTools['gradient-lasso'],
+      ...savedColors?.toolSettings?.['gradient-lasso'],
+    },
   };
 
   return {
@@ -155,7 +198,7 @@ function createInitialProject(): ScriptSketchProject {
     fps: 24,
     aspectRatioId: 'scope_239',
     palette,
-    toolSettings: createDefaultToolSettings(palette),
+    toolSettings: initialToolSettings,
     characterColors,
     panels,
     scrapBin: [],
@@ -201,13 +244,15 @@ export const App: React.FC = () => {
         const defaults = createDefaultToolSettings(proj.palette);
         const existing = proj.toolSettings || defaults;
         const curr = { ...defaults[activeDrawingTool], ...existing[activeDrawingTool] };
+        const nextToolSettings: ProjectToolSettings = {
+          ...defaults,
+          ...existing,
+          [activeDrawingTool]: { ...curr, ...patch },
+        };
+        saveUserColors(proj.palette, nextToolSettings);
         return {
           ...proj,
-          toolSettings: {
-            ...defaults,
-            ...existing,
-            [activeDrawingTool]: { ...curr, ...patch },
-          },
+          toolSettings: nextToolSettings,
         };
       });
     },
@@ -316,6 +361,9 @@ export const App: React.FC = () => {
   const [showPerspectivePopover, setShowPerspectivePopover] = useState(false);
   const [isEditingPerspective, setIsEditingPerspective] = useState(false);
   const [showSketchPopover, setShowSketchPopover] = useState(false);
+  const [isEyedropping, setIsEyedropping] = useState(false);
+  const [showColorBox, setShowColorBox] = useState(false);
+  const paletteDockRef = useRef<HTMLDivElement>(null);
   const [activeDrawLayer, setActiveDrawLayer] = useState<'background' | 'character' | 'sketch'>('character');
   const [showPanelNotePopover, setShowPanelNotePopover] = useState(false);
   const [panelNoteDraft, setPanelNoteDraft] = useState('');
@@ -1054,9 +1102,9 @@ export const App: React.FC = () => {
     [pushUndoSnapshot, showToast]
   );
 
-  // Clicking outside of the Onion Skin / Perspective / Sketch popovers hides them
+  // Clicking outside of the Onion Skin / Perspective / Sketch / Color Sampler popovers hides them
   useEffect(() => {
-    if (!showOnionPopover && !showPerspectivePopover && !showSketchPopover) return;
+    if (!showOnionPopover && !showPerspectivePopover && !showSketchPopover && !showColorBox) return;
     const onPointerDownOutside = (e: PointerEvent) => {
       if (!(e.target instanceof Node)) return;
       if (showOnionPopover && onionPopoverWrapRef.current && !onionPopoverWrapRef.current.contains(e.target)) {
@@ -1076,10 +1124,19 @@ export const App: React.FC = () => {
       ) {
         setShowSketchPopover(false);
       }
+      if (
+        showColorBox &&
+        !isEyedropping &&
+        paletteDockRef.current &&
+        !paletteDockRef.current.contains(e.target)
+      ) {
+        setShowColorBox(false);
+        setEditingSwatch(null);
+      }
     };
     window.addEventListener('pointerdown', onPointerDownOutside, true);
     return () => window.removeEventListener('pointerdown', onPointerDownOutside, true);
-  }, [showOnionPopover, showPerspectivePopover, showSketchPopover]);
+  }, [showOnionPopover, showPerspectivePopover, showSketchPopover, showColorBox, isEyedropping]);
 
   // Reset activeDrawLayer to character if project-wide Sketch Mode is disabled
   useEffect(() => {
@@ -2057,21 +2114,43 @@ export const App: React.FC = () => {
 
   const openSwatchEditor = (group: 'greys' | 'colors', index: number) => {
     setEditingSwatch({ group, index });
-    setTimeout(() => colorPickerRef.current?.click(), 0);
+    setShowColorBox(true);
   };
 
   const handleSwatchColorPick = (newHex: string) => {
-    if (!editingSwatch) return;
-    setProject((proj) => {
-      const nextPalette: ProjectPalette = {
-        greys: [...proj.palette.greys] as ProjectPalette['greys'],
-        colors: [...proj.palette.colors] as ProjectPalette['colors'],
-      };
-      nextPalette[editingSwatch.group][editingSwatch.index] = newHex;
-      return { ...proj, palette: nextPalette };
-    });
+    if (editingSwatch) {
+      setProject((proj) => {
+        const nextPalette: ProjectPalette = {
+          greys: [...proj.palette.greys] as ProjectPalette['greys'],
+          colors: [...proj.palette.colors] as ProjectPalette['colors'],
+        };
+        nextPalette[editingSwatch.group][editingSwatch.index] = newHex;
+        saveUserColors(nextPalette, proj.toolSettings);
+        return { ...proj, palette: nextPalette };
+      });
+    }
     setColor(newHex);
   };
+
+  const handleEyedropColor = useCallback(
+    (sampledHex: string) => {
+      if (editingSwatch) {
+        setProject((proj) => {
+          const nextPalette: ProjectPalette = {
+            greys: [...proj.palette.greys] as ProjectPalette['greys'],
+            colors: [...proj.palette.colors] as ProjectPalette['colors'],
+          };
+          nextPalette[editingSwatch.group][editingSwatch.index] = sampledHex;
+          saveUserColors(nextPalette, proj.toolSettings);
+          return { ...proj, palette: nextPalette };
+        });
+      }
+      setColor(sampledHex);
+      setIsEyedropping(false);
+      showToast(`Sampled ${sampledHex.toUpperCase()}`);
+    },
+    [editingSwatch, setColor]
+  );
 
   const currentCharColor =
     currentPanel?.character ? project.characterColors[currentPanel.character] : undefined;
@@ -2139,6 +2218,8 @@ export const App: React.FC = () => {
           onChangePerspectiveGuide={handleUpdateCurrentPerspectiveGuide}
           onUndo={handleUndo}
           onRedo={handleRedo}
+          isEyedropping={isEyedropping}
+          onEyedropColor={handleEyedropColor}
         />
       )}
 
@@ -2665,8 +2746,8 @@ export const App: React.FC = () => {
 
           {/* Vector Line Smoothing */}
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '2px 0' }}>
-            <span style={{ fontSize: 9, color: '#9ca3af' }} title="Vector Line Smoothing">
-              Sm:{smoothing}
+            <span style={{ fontSize: 9, color: '#a3a3a3' }} title="Vector Line Smoothing">
+              Smooth
             </span>
             <input
               type="range"
@@ -2980,7 +3061,23 @@ export const App: React.FC = () => {
                   onClick={() => setShowPerspectivePopover((v) => !v)}
                   title="Per-panel 1/2/3-point Perspective Guide"
                 >
-                  <Compass size={15} />
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.25"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M4.5 2.5 L11.5 2.5 L15 13.5 L1 13.5 Z" />
+                    <line x1="6.8" y1="2.5" x2="5.6" y2="13.5" />
+                    <line x1="9.2" y1="2.5" x2="10.4" y2="13.5" />
+                    <line x1="3.4" y1="5.8" x2="12.6" y2="5.8" />
+                    <line x1="2.2" y1="9.4" x2="13.8" y2="9.4" />
+                  </svg>
                 </button>
                 {showPerspectivePopover && currentPanel && (
                   <div
@@ -3123,9 +3220,10 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* RIGHT SPARSE PALETTE DOCK: 6 SHADES OF GREY + 6 COLORS (same place in Drawing & Grid Mode!) */}
+      {/* RIGHT SPARSE PALETTE DOCK: INLINE COLOR SAMPLER + EYEDROPPER + 6 GREYS + 6 COLORS */}
       {!sparseMode && !showOutlineView && !showScriptMode && (
         <div
+          ref={paletteDockRef}
           className="ss-panel-bar"
           style={{
             position: 'fixed',
@@ -3137,11 +3235,65 @@ export const App: React.FC = () => {
             padding: 8,
             display: 'flex',
             flexDirection: 'column',
-            gap: 8,
+            gap: 7,
             alignItems: 'center',
           }}
-          title="Click to select color. Double-click or right-click a swatch to customize (saved with project)."
+          title="Click swatch to select color. Double-click or right-click a swatch to sample/customize (saved automatically)."
         >
+          {/* Active Color Box & Inline Eyedropper right inside the palette dock */}
+          <button
+            type="button"
+            onClick={() => {
+              setEditingSwatch(null);
+              setShowColorBox((v) => !v);
+            }}
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: 6,
+              background: color,
+              border: showColorBox
+                ? '2px solid #38bdf8'
+                : '1.5px solid rgba(255,255,255,0.45)',
+              cursor: 'pointer',
+              boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.4)',
+            }}
+            title={`Active Color (${color}) — click to open inline Color Sampler`}
+          />
+          <button
+            type="button"
+            className={`ss-btn ${isEyedropping ? 'ss-btn-active' : ''}`}
+            onClick={() => setIsEyedropping((v) => !v)}
+            style={{ padding: '4px 5px' }}
+            title="Eyedropper — click canvas to sample color (or Alt+Click)"
+          >
+            <Pipette size={13} />
+          </button>
+
+          <div style={{ width: 18, height: 1, background: 'rgba(255,255,255,0.14)' }} />
+
+          {showColorBox && (
+            <ColorSamplerBox
+              color={
+                editingSwatch
+                  ? project.palette[editingSwatch.group][editingSwatch.index]
+                  : color
+              }
+              label={
+                editingSwatch
+                  ? `${editingSwatch.group === 'greys' ? 'Grey' : 'Color'} ${editingSwatch.index + 1}`
+                  : 'Sample Color'
+              }
+              isEyedropping={isEyedropping}
+              onChangeColor={handleSwatchColorPick}
+              onToggleEyedropper={() => setIsEyedropping((v) => !v)}
+              onClose={() => {
+                setShowColorBox(false);
+                setEditingSwatch(null);
+              }}
+            />
+          )}
+
           <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
             {project.palette.greys.map((hex, i) => (
               <button

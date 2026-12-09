@@ -241,10 +241,17 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
     return scenes.length - 1;
   };
 
+  const railPointerDownYRef = useRef<number | null>(null);
+  const railDraggedRef = useRef(false);
+
   const handleRailPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const mode = draggingHandleRef.current;
     if (!mode) return;
     e.stopPropagation();
+    if (!railDraggedRef.current) {
+      if (Math.abs(e.clientY - (railPointerDownYRef.current ?? e.clientY)) < 4) return;
+      railDraggedRef.current = true;
+    }
     const sIdx = clientYToSceneIndex(e.clientY);
     if (mode === 'start') {
       commitSceneRange(Math.min(sIdx, activeEndScene), activeEndScene);
@@ -259,9 +266,24 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
     }
   };
 
-  const handleRailPointerUp = () => {
+  const handleRailPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const mode = draggingHandleRef.current;
+    const wasDrag = railDraggedRef.current;
     draggingHandleRef.current = null;
     bandDragOffsetRef.current = null;
+    railPointerDownYRef.current = null;
+    railDraggedRef.current = false;
+
+    if (mode && !wasDrag && scenes.length > 0) {
+      if (mode === 'start') {
+        scrollToScenePanelIndex(scenes[activeStartScene].panelIndex);
+      } else if (mode === 'end') {
+        scrollToScenePanelIndex(scenes[activeEndScene].panelIndex);
+      } else if (mode === 'band') {
+        const sIdx = clientYToSceneIndex(e.clientY);
+        scrollToScenePanelIndex(scenes[sIdx].panelIndex);
+      }
+    }
   };
 
   // Exact panel-proportional Working Section highlight bounds (matches the colored Scene & SEQ stripes 1-to-1!)
@@ -992,6 +1014,11 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
 
         <div
           ref={railRef}
+          onClick={(e) => {
+            if (scenes.length === 0) return;
+            const sIdx = clientYToSceneIndex(e.clientY);
+            scrollToScenePanelIndex(scenes[sIdx].panelIndex);
+          }}
           onPointerMove={handleRailPointerMove}
           onPointerUp={handleRailPointerUp}
           onPointerCancel={handleRailPointerUp}
@@ -1218,12 +1245,15 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
               e.stopPropagation();
               e.currentTarget.setPointerCapture(e.pointerId);
               draggingHandleRef.current = 'band';
+              railPointerDownYRef.current = e.clientY;
+              railDraggedRef.current = false;
               bandDragOffsetRef.current = {
                 grabScene: clientYToSceneIndex(e.clientY),
                 startScene: activeStartScene,
                 endScene: activeEndScene,
               };
             }}
+            onClick={(e) => e.stopPropagation()}
             style={{
               position: 'absolute',
               left: 1,
@@ -1244,7 +1274,10 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
               e.stopPropagation();
               e.currentTarget.setPointerCapture(e.pointerId);
               draggingHandleRef.current = 'start';
+              railPointerDownYRef.current = e.clientY;
+              railDraggedRef.current = false;
             }}
+            onClick={(e) => e.stopPropagation()}
             style={{
               position: 'absolute',
               left: -5,
@@ -1271,7 +1304,10 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
               e.stopPropagation();
               e.currentTarget.setPointerCapture(e.pointerId);
               draggingHandleRef.current = 'end';
+              railPointerDownYRef.current = e.clientY;
+              railDraggedRef.current = false;
             }}
+            onClick={(e) => e.stopPropagation()}
             style={{
               position: 'absolute',
               left: -5,

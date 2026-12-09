@@ -291,10 +291,15 @@ function drawCharcoalStroke(
     avgP = sum / pts.length;
   }
   const baseW = Math.max(3.0, stroke.size * (0.48 + Math.pow(avgP, 0.55) * 1.1));
+  // When pressure sensitivity is enabled, pen pressure modulates charcoal opacity (light touch = soft shading, heavy = opaque)
+  const pressureAlpha = stroke.pressureEnabled
+    ? Math.max(0.12, Math.min(1, 0.12 + Math.pow(avgP, 0.9) * 0.88))
+    : 1;
   const densityTier = avgP < 0.38 ? 0 : avgP < 0.7 ? 1 : 2;
   const pattern = getCharcoalPaperPattern(ctx, color, densityTier);
 
   ctx.save();
+  const prevAlpha = ctx.globalAlpha;
   ctx.lineCap = 'square';
   ctx.lineJoin = 'bevel';
 
@@ -315,12 +320,14 @@ function drawCharcoalStroke(
   };
 
   // Pass 1: Subtle paper-tooth textured outer rim ONLY
+  ctx.globalAlpha = prevAlpha * pressureAlpha * 0.85;
   ctx.strokeStyle = pattern || color;
   ctx.lineWidth = baseW * 1.08;
   tracePath();
   ctx.stroke();
 
-  // Pass 2: Solid, fully opaque squared-off center core
+  // Pass 2: Solid, opaque-at-full-pressure squared-off center core
+  ctx.globalAlpha = prevAlpha * pressureAlpha;
   ctx.strokeStyle = color;
   ctx.lineWidth = Math.max(1.5, baseW * 0.72);
   tracePath();

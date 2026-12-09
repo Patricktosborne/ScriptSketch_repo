@@ -64,6 +64,9 @@ interface VectorCanvasProps {
   /** Optional Undo / Redo callbacks for iPad 2-finger tap Undo & 3-finger tap Redo */
   onUndo?: () => void;
   onRedo?: () => void;
+  /** Inline eyedropper mode: clicking/tapping the canvas samples the pixel color under the pointer */
+  isEyedropping?: boolean;
+  onEyedropColor?: (hex: string) => void;
 }
 
 export const VectorCanvas: React.FC<VectorCanvasProps> = ({
@@ -101,6 +104,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   onChangePerspectiveGuide,
   onUndo,
   onRedo,
+  isEyedropping = false,
+  onEyedropColor,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -798,6 +803,26 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       }
     }
 
+    // Eyedropper color sampling (armed Pipette button or Alt+Click on canvas)
+    if ((isEyedropping || e.altKey) && onEyedropColor && e.button === 0) {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const rect = canvas.getBoundingClientRect();
+        const dpr = window.devicePixelRatio || 1;
+        const px = Math.max(0, Math.min(canvas.width - 1, Math.round((e.clientX - rect.left) * dpr)));
+        const py = Math.max(0, Math.min(canvas.height - 1, Math.round((e.clientY - rect.top) * dpr)));
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const data = ctx.getImageData(px, py, 1, 1).data;
+          const hex = `#${[data[0], data[1], data[2]]
+            .map((v) => v.toString(16).padStart(2, '0'))
+            .join('')}`;
+          onEyedropColor(hex);
+          return;
+        }
+      }
+    }
+
     // Middle mouse, right-click, pan tool, or Spacebar+drag -> pan
     if (e.button === 1 || e.button === 2 || tool === 'pan' || spaceHeldRef.current) {
       isPanningRef.current = true;
@@ -1247,14 +1272,15 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     onZoomChange(nextZoom);
   };
 
-  const cursorStyle =
-    tool === 'pan'
-      ? 'grab'
-      : tool === 'eraser'
-      ? 'cell'
-      : tool === 'select'
-      ? 'default'
-      : 'crosshair';
+  const cursorStyle = isEyedropping
+    ? 'crosshair'
+    : tool === 'pan'
+    ? 'grab'
+    : tool === 'eraser'
+    ? 'cell'
+    : tool === 'select'
+    ? 'default'
+    : 'crosshair';
 
   return (
     <div

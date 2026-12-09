@@ -438,13 +438,32 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     }
   };
 
+  const railPointerDownYRef = useRef<number | null>(null);
+  const railDraggedRef = useRef(false);
+
+  const clientYToPanelIndex = (clientY: number): number => {
+    const rail = railRef.current;
+    if (!rail || panels.length <= 1) return 0;
+    const rect = rail.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(0.9999, (clientY - rect.top) / Math.max(1, rect.height)));
+    return Math.floor(frac * panels.length);
+  };
+
+  const scrollToNearestLine = (panelIdx: number, block: ScrollLogicalPosition = 'start') => {
+    for (let i = Math.min(panelIdx, panels.length - 1); i >= 0; i--) {
+      const el = lineRefsMap.current.get(i);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block });
+        return;
+      }
+    }
+  };
+
   // Map Y position on the right-side rail proportionally by panel count (matching the colored stripes 1-to-1!)
   const clientYToSceneIndex = (clientY: number): number => {
     const rail = railRef.current;
     if (!rail || scenes.length <= 1) return 0;
-    const rect = rail.getBoundingClientRect();
-    const frac = Math.max(0, Math.min(0.9999, (clientY - rect.top) / Math.max(1, rect.height)));
-    const panelIdx = Math.floor(frac * Math.max(1, panels.length));
+    const panelIdx = clientYToPanelIndex(clientY);
     for (let i = 0; i < scenes.length; i++) {
       if (panelIdx >= scenes[i].startIndex && panelIdx <= scenes[i].endIndex) {
         return i;
@@ -457,6 +476,10 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     const mode = draggingHandleRef.current;
     if (!mode) return;
     e.stopPropagation();
+    if (!railDraggedRef.current) {
+      if (Math.abs(e.clientY - (railPointerDownYRef.current ?? e.clientY)) < 4) return;
+      railDraggedRef.current = true;
+    }
     const sIdx = clientYToSceneIndex(e.clientY);
     if (mode === 'start') {
       commitSceneRange(Math.min(sIdx, activeEndScene), activeEndScene);
@@ -471,9 +494,23 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     }
   };
 
-  const handleRailPointerUp = () => {
+  const handleRailPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const mode = draggingHandleRef.current;
+    const wasDrag = railDraggedRef.current;
     draggingHandleRef.current = null;
     bandDragOffsetRef.current = null;
+    railPointerDownYRef.current = null;
+    railDraggedRef.current = false;
+
+    if (mode && !wasDrag && scenes.length > 0) {
+      if (mode === 'start') {
+        scrollToNearestLine(scenes[activeStartScene].startIndex, 'start');
+      } else if (mode === 'end') {
+        scrollToNearestLine(scenes[activeEndScene].endIndex, 'end');
+      } else if (mode === 'band') {
+        scrollToNearestLine(clientYToPanelIndex(e.clientY), 'start');
+      }
+    }
   };
 
   // Exact panel-proportional Working Section highlight bounds (matches the colored Scene & SEQ stripes 1-to-1!)
@@ -1683,6 +1720,10 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
 
           <div
             ref={railRef}
+            onClick={(e) => {
+              if (panels.length === 0) return;
+              scrollToNearestLine(clientYToPanelIndex(e.clientY), 'start');
+            }}
             onPointerMove={handleRailPointerMove}
             onPointerUp={handleRailPointerUp}
             onPointerCancel={handleRailPointerUp}
@@ -1926,18 +1967,21 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
               );
             })()}
 
-            {/* Lighter active Working Section band (draggable as a whole!) */}
+            {/* Lighter active Working Section band (draggable as a whole, click jumps to clicked spot!) */}
             <div
               onPointerDown={(e) => {
                 e.stopPropagation();
                 e.currentTarget.setPointerCapture(e.pointerId);
                 draggingHandleRef.current = 'band';
+                railPointerDownYRef.current = e.clientY;
+                railDraggedRef.current = false;
                 bandDragOffsetRef.current = {
                   grabScene: clientYToSceneIndex(e.clientY),
                   startScene: activeStartScene,
                   endScene: activeEndScene,
                 };
               }}
+              onClick={(e) => e.stopPropagation()}
               style={{
                 position: 'absolute',
                 left: 1,
@@ -1952,13 +1996,16 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
               }}
             />
 
-            {/* Top scene-snapped draggable handle */}
+            {/* Top scene-snapped draggable handle (click jumps to start of Working Section!) */}
             <div
               onPointerDown={(e) => {
                 e.stopPropagation();
                 e.currentTarget.setPointerCapture(e.pointerId);
                 draggingHandleRef.current = 'start';
+                railPointerDownYRef.current = e.clientY;
+                railDraggedRef.current = false;
               }}
+              onClick={(e) => e.stopPropagation()}
               style={{
                 position: 'absolute',
                 left: -5,
@@ -1980,13 +2027,16 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
               <div style={{ width: 12, height: 2, background: '#333333', borderRadius: 1 }} />
             </div>
 
-            {/* Bottom scene-snapped draggable handle */}
+            {/* Bottom scene-snapped draggable handle (click jumps to end of Working Section!) */}
             <div
               onPointerDown={(e) => {
                 e.stopPropagation();
                 e.currentTarget.setPointerCapture(e.pointerId);
                 draggingHandleRef.current = 'end';
+                railPointerDownYRef.current = e.clientY;
+                railDraggedRef.current = false;
               }}
+              onClick={(e) => e.stopPropagation()}
               style={{
                 position: 'absolute',
                 left: -5,
