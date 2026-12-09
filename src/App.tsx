@@ -21,6 +21,7 @@ import {
   GitBranch,
   Grid2x2,
   Hand,
+  Home,
   Images,
   Lasso,
   Layers,
@@ -43,6 +44,7 @@ import {
   Trash2,
   Undo2,
   User,
+  Users,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -111,6 +113,7 @@ import {
 } from './components/MergeProjectModal';
 import {
   CloudStorageConfig,
+  CollabSessionConfig,
   RecentProjectEntry,
   SplashScreen,
 } from './components/SplashScreen';
@@ -171,11 +174,18 @@ function createInitialProject(): ScriptSketchProject {
   }));
 
   const savedColors = loadSavedUserColors();
+  const savedGreys = savedColors?.palette?.greys;
+  let normalizedGreys: string[];
+  if (Array.isArray(savedGreys) && savedGreys.length >= 7) {
+    normalizedGreys = [...savedGreys];
+  } else if (Array.isArray(savedGreys) && savedGreys.length === 6) {
+    // Smoothly upgrade legacy 6-grey palettes by inserting neutral mid-grey #7d7d7d between Grey 3 & 4
+    normalizedGreys = [...savedGreys.slice(0, 3), '#7d7d7d', ...savedGreys.slice(3)];
+  } else {
+    normalizedGreys = [...DEFAULT_PALETTE.greys];
+  }
   const palette: ProjectPalette = {
-    greys:
-      savedColors?.palette?.greys?.length === 6
-        ? ([...savedColors.palette.greys] as ProjectPalette['greys'])
-        : ([...DEFAULT_PALETTE.greys] as ProjectPalette['greys']),
+    greys: normalizedGreys,
     colors:
       savedColors?.palette?.colors?.length === 6
         ? ([...savedColors.palette.colors] as ProjectPalette['colors'])
@@ -390,6 +400,30 @@ export const App: React.FC = () => {
   } | null>(null);
   const [showOnionPopover, setShowOnionPopover] = useState(false);
   const [showFileMenu, setShowFileMenu] = useState(false);
+  const fileMenuWrapRef = useRef<HTMLDivElement>(null);
+  const [hasEnteredWorkspace, setHasEnteredWorkspace] = useState(false);
+  const [collabConfig, setCollabConfig] = useState<CollabSessionConfig>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('scriptsketch_collab_profile_v1') || '{}');
+      const urlRoom =
+        typeof window !== 'undefined'
+          ? new URLSearchParams(window.location.search).get('room')
+          : null;
+      return {
+        active: Boolean(urlRoom),
+        roomId: urlRoom ? urlRoom.toUpperCase() : saved.roomId || '',
+        displayName: saved.displayName || 'Artist',
+        relayUrl: saved.relayUrl || '',
+      };
+    } catch {
+      return { active: false, roomId: '', displayName: 'Artist', relayUrl: '' };
+    }
+  });
+  const [collabPeerCount, setCollabPeerCount] = useState(0);
+  const collabClientIdRef = useRef<string>(uuidv4());
+  const suppressCollabBroadcastRef = useRef(false);
+  const collabChannelRef = useRef<BroadcastChannel | null>(null);
+  const collabWsRef = useRef<WebSocket | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [isEditingBottomScript, setIsEditingBottomScript] = useState(false);
   const [bottomTextDraft, setBottomTextDraft] = useState('');
@@ -1102,11 +1136,22 @@ export const App: React.FC = () => {
     [pushUndoSnapshot, showToast]
   );
 
-  // Clicking outside of the Onion Skin / Perspective / Sketch / Color Sampler popovers hides them
+  // Clicking outside of the File menu / Onion Skin / Perspective / Sketch / Color Sampler popovers hides them
   useEffect(() => {
-    if (!showOnionPopover && !showPerspectivePopover && !showSketchPopover && !showColorBox) return;
+    if (
+      !showFileMenu &&
+      !showOnionPopover &&
+      !showPerspectivePopover &&
+      !showSketchPopover &&
+      !showColorBox
+    ) {
+      return;
+    }
     const onPointerDownOutside = (e: PointerEvent) => {
       if (!(e.target instanceof Node)) return;
+      if (showFileMenu && fileMenuWrapRef.current && !fileMenuWrapRef.current.contains(e.target)) {
+        setShowFileMenu(false);
+      }
       if (showOnionPopover && onionPopoverWrapRef.current && !onionPopoverWrapRef.current.contains(e.target)) {
         setShowOnionPopover(false);
       }
@@ -1136,7 +1181,122 @@ export const App: React.FC = () => {
     };
     window.addEventListener('pointerdown', onPointerDownOutside, true);
     return () => window.removeEventListener('pointerdown', onPointerDownOutside, true);
-  }, [showOnionPopover, showPerspectivePopover, showSketchPopover, showColorBox, isEyedropping]);
+  }, [showFileMenu, showOnionPopover, showPerspectivePopover, showSketchPopover, showColorBox, isEyedropping]);
+
+  // Simultaneous Work live sync via BroadcastChannel (local multi-window) + optional WebSocket relay
+  useEffect(() => {
+    if (!collabConfig.active || !collabConfig.roomId) {
+      collabChannelRef.current?.close();
+      collabChannelRef.current = null;
+      collabWsRef.current?.close();
+      collabWsRef.current = null;
+      setCollabPeerCount(0);
+      return;
+    }
+
+    const roomName = `scriptsketch-room-${collabConfig.roomId}`;
+    const peers = new Set<string>();
+    const handleIncoming = (raw: any) => {
+      if (!raw || raw.senderId === collabClientIdRef.current) return;
+      if (raw.type === 'hello') {
+        peers.add(raw.senderId);
+        setCollabPeerCount(peers.size);
+        sendPacket({ type: 'welcome', senderId: collabClientIdRef.current, name: collabConfig.displayName });
+      } else if (raw.type === 'welcome') {
+        peers.add(raw.senderId);
+        setCollabPeerCount(peers.size);
+      } else if (raw.type === 'bye') {
+        peers.delete(raw.senderId);
+        setCollabPeerCount(peers.size);
+      } else if (raw.type === 'panels_sync' && Array.isArray(raw.panels)) {
+        suppressCollabBroadcastRef.current = true;
+        setProject((proj) => ({ ...proj, panels: raw.panels }));
+        setTimeout(() => {
+          suppressCollabBroadcastRef.current = false;
+        }, 60);
+      }
+    };
+
+    const sendPacket = (payload: any) => {
+      try {
+        collabChannelRef.current?.postMessage(payload);
+      } catch {
+        // ignore
+      }
+      try {
+        if (collabWsRef.current && collabWsRef.current.readyState === WebSocket.OPEN) {
+          collabWsRef.current.send(JSON.stringify(payload));
+        }
+      } catch {
+        // ignore
+      }
+    };
+
+    if (typeof BroadcastChannel !== 'undefined') {
+      const bc = new BroadcastChannel(roomName);
+      bc.onmessage = (ev) => handleIncoming(ev.data);
+      collabChannelRef.current = bc;
+      bc.postMessage({ type: 'hello', senderId: collabClientIdRef.current, name: collabConfig.displayName });
+    }
+
+    if (collabConfig.relayUrl) {
+      try {
+        const sep = collabConfig.relayUrl.includes('?') ? '&' : '?';
+        const ws = new WebSocket(`${collabConfig.relayUrl}${sep}room=${encodeURIComponent(collabConfig.roomId)}`);
+        ws.onopen = () => {
+          ws.send(JSON.stringify({ type: 'hello', senderId: collabClientIdRef.current, name: collabConfig.displayName }));
+        };
+        ws.onmessage = (ev) => {
+          try {
+            handleIncoming(JSON.parse(String(ev.data)));
+          } catch {
+            // ignore
+          }
+        };
+        collabWsRef.current = ws;
+      } catch {
+        // ignore invalid relay URL
+      }
+    }
+
+    return () => {
+      sendPacket({ type: 'bye', senderId: collabClientIdRef.current });
+      collabChannelRef.current?.close();
+      collabChannelRef.current = null;
+      collabWsRef.current?.close();
+      collabWsRef.current = null;
+    };
+  }, [collabConfig.active, collabConfig.roomId, collabConfig.relayUrl, collabConfig.displayName]);
+
+  // Broadcast panel edits to active Simultaneous Work room (debounced lightly)
+  useEffect(() => {
+    if (!collabConfig.active || suppressCollabBroadcastRef.current) return;
+    const timer = window.setTimeout(() => {
+      const payload = {
+        type: 'panels_sync',
+        senderId: collabClientIdRef.current,
+        panels: project.panels,
+      };
+      try {
+        collabChannelRef.current?.postMessage(payload);
+      } catch {
+        // ignore
+      }
+      try {
+        if (collabWsRef.current && collabWsRef.current.readyState === WebSocket.OPEN) {
+          collabWsRef.current.send(JSON.stringify(payload));
+        }
+      } catch {
+        // ignore
+      }
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [project.panels, collabConfig.active]);
+
+  // Track once the user leaves the Splash Screen so they can return to it anytime
+  useEffect(() => {
+    if (!showSplash) setHasEnteredWorkspace(true);
+  }, [showSplash]);
 
   // Reset activeDrawLayer to character if project-wide Sketch Mode is disabled
   useEffect(() => {
@@ -2160,9 +2320,51 @@ export const App: React.FC = () => {
       {/* SPLASH SCREEN */}
       {showSplash && (
         <SplashScreen
+          hasActiveProject={hasEnteredWorkspace}
+          activeProjectName={project.name}
+          onResumeCurrent={() => setShowSplash(false)}
           recentFiles={recentFiles}
           cloudConfig={cloudConfig}
           onUpdateCloudConfig={handleUpdateCloudConfig}
+          collabConfig={collabConfig}
+          collabPeerCount={collabPeerCount}
+          onStartCollabSession={(displayName, relayUrl) => {
+            const roomId = `SKSK-${Math.floor(1000 + Math.random() * 9000)}`;
+            const next: CollabSessionConfig = { active: true, roomId, displayName, relayUrl };
+            setCollabConfig(next);
+            try {
+              localStorage.setItem('scriptsketch_collab_profile_v1', JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            setShowSplash(false);
+            showToast(`Live Session started: ${roomId}`);
+          }}
+          onJoinCollabSession={(roomInput, displayName, relayUrl) => {
+            let roomId = roomInput.trim();
+            try {
+              if (roomId.includes('room=')) {
+                const u = new URL(roomId);
+                roomId = u.searchParams.get('room') || roomId;
+              }
+            } catch {
+              // treat as raw code
+            }
+            roomId = roomId.toUpperCase();
+            const next: CollabSessionConfig = { active: true, roomId, displayName, relayUrl };
+            setCollabConfig(next);
+            try {
+              localStorage.setItem('scriptsketch_collab_profile_v1', JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            setShowSplash(false);
+            showToast(`Joined Live Session: ${roomId}`);
+          }}
+          onLeaveCollabSession={() => {
+            setCollabConfig((prev) => ({ ...prev, active: false }));
+            showToast('Left Live Session');
+          }}
           onOpenRecentFile={handleOpenRecentFile}
           onOpenProject={handleOpenProject}
           onImportScript={() => handleImportScript(false)}
@@ -2389,8 +2591,21 @@ export const App: React.FC = () => {
             flexWrap: 'nowrap',
           }}
         >
+          {/* Home / Splash Screen & Accounts button */}
+          <button
+            className="ss-btn"
+            onClick={() => {
+              setShowFileMenu(false);
+              setShowSplash(true);
+            }}
+            style={{ padding: '4px 7px' }}
+            title="Home / Splash Screen — Manage Accounts, Google Drive & Simultaneous Work"
+          >
+            <Home size={14} />
+          </button>
+
           {/* File menu button */}
-          <div style={{ position: 'relative' }}>
+          <div ref={fileMenuWrapRef} style={{ position: 'relative' }}>
             <button
               className={`ss-btn ${showFileMenu ? 'ss-btn-active' : ''}`}
               onClick={() => setShowFileMenu((v) => !v)}
@@ -2416,7 +2631,27 @@ export const App: React.FC = () => {
                   zIndex: 60,
                 }}
               >
-                <button className="ss-btn" style={{ justifyContent: 'flex-start' }} onClick={handleOpenProject}>
+                <button
+                  className="ss-btn"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setShowFileMenu(false);
+                    setShowSplash(true);
+                  }}
+                >
+                  <Home size={14} /> Splash Screen / Accounts / Collab...
+                </button>
+
+                <div style={{ height: 1, background: 'rgba(255,255,255,0.08)', margin: '4px 0' }} />
+
+                <button
+                  className="ss-btn"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setShowFileMenu(false);
+                    handleOpenProject();
+                  }}
+                >
                   <FolderOpen size={14} /> Open / Merge Project (.sksk)...
                 </button>
                 <button
@@ -2502,6 +2737,23 @@ export const App: React.FC = () => {
               </div>
             )}
           </div>
+
+          {collabConfig.active && (
+            <button
+              className="ss-btn"
+              onClick={() => setShowSplash(true)}
+              style={{
+                padding: '3px 7px',
+                fontSize: 10.5,
+                color: '#4ade80',
+                borderColor: 'rgba(74, 222, 128, 0.4)',
+                fontWeight: 700,
+              }}
+              title={`Simultaneous Work Live Session (${collabConfig.roomId}) — Click to manage or copy invite link`}
+            >
+              <Users size={12} /> {collabConfig.roomId} ({collabPeerCount + 1})
+            </button>
+          )}
 
           <div className="ss-divider" />
 

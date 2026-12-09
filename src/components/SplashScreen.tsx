@@ -1,13 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   Check,
   Clock,
   Cloud,
+  Copy,
   ExternalLink,
   FilePlus,
   FolderOpen,
+  LogOut,
   PenTool,
   Sparkles,
+  Users,
   X,
 } from 'lucide-react';
 
@@ -29,10 +33,25 @@ export interface CloudStorageConfig {
   icloudConnected?: boolean;
 }
 
+export interface CollabSessionConfig {
+  active: boolean;
+  roomId: string;
+  displayName: string;
+  relayUrl?: string;
+}
+
 interface SplashScreenProps {
+  hasActiveProject?: boolean;
+  activeProjectName?: string;
+  onResumeCurrent?: () => void;
   recentFiles: RecentProjectEntry[];
   cloudConfig: CloudStorageConfig;
   onUpdateCloudConfig: (next: CloudStorageConfig) => void;
+  collabConfig: CollabSessionConfig;
+  collabPeerCount?: number;
+  onStartCollabSession: (displayName: string, relayUrl?: string) => void;
+  onJoinCollabSession: (roomInput: string, displayName: string, relayUrl?: string) => void;
+  onLeaveCollabSession: () => void;
   onOpenRecentFile: (filePath: string) => void;
   onOpenProject: () => void;
   onImportScript: () => void;
@@ -40,9 +59,17 @@ interface SplashScreenProps {
 }
 
 export const SplashScreen: React.FC<SplashScreenProps> = ({
+  hasActiveProject = false,
+  activeProjectName,
+  onResumeCurrent,
   recentFiles,
   cloudConfig,
   onUpdateCloudConfig,
+  collabConfig,
+  collabPeerCount = 0,
+  onStartCollabSession,
+  onJoinCollabSession,
+  onLeaveCollabSession,
   onOpenRecentFile,
   onOpenProject,
   onImportScript,
@@ -57,6 +84,10 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   const [icloudAppleIdDraft, setIcloudAppleIdDraft] = useState(
     cloudConfig.icloudAppleId || ''
   );
+  const [collabNameDraft, setCollabNameDraft] = useState(collabConfig.displayName || 'Artist');
+  const [collabJoinDraft, setCollabJoinDraft] = useState(collabConfig.roomId || '');
+  const [collabRelayDraft, setCollabRelayDraft] = useState(collabConfig.relayUrl || '');
+  const [copiedInvite, setCopiedInvite] = useState(false);
 
   // Capture Google OAuth #access_token=... callback automatically and remember it across launches!
   useEffect(() => {
@@ -193,40 +224,62 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           gap: 20,
         }}
       >
-        {/* Header Emblem */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-          <div
-            style={{
-              width: 48,
-              height: 48,
-              borderRadius: 12,
-              background: 'rgba(255, 255, 255, 0.08)',
-              border: '1px solid rgba(255, 255, 255, 0.2)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#e5e5e5',
-              flexShrink: 0,
-            }}
-          >
-            <PenTool size={22} />
-          </div>
-          <div>
-            <h1
+        {/* Header Emblem + Return to Current Project */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 14,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+            <div
               style={{
-                fontSize: 22,
-                fontWeight: 700,
-                letterSpacing: '-0.02em',
-                color: '#f0f0f0',
-                margin: 0,
+                width: 48,
+                height: 48,
+                borderRadius: 12,
+                background: 'rgba(255, 255, 255, 0.08)',
+                border: '1px solid rgba(255, 255, 255, 0.2)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#e5e5e5',
+                flexShrink: 0,
               }}
             >
-              ScriptSketch
-            </h1>
-            <p style={{ fontSize: 12.5, color: '#a3a3a3', margin: '3px 0 0' }}>
-              Vector thumbnail storyboarding from Fountain, Final Draft &amp; PDF screenplays.
-            </p>
+              <PenTool size={22} />
+            </div>
+            <div>
+              <h1
+                style={{
+                  fontSize: 22,
+                  fontWeight: 700,
+                  letterSpacing: '-0.02em',
+                  color: '#f0f0f0',
+                  margin: 0,
+                }}
+              >
+                ScriptSketch
+              </h1>
+              <p style={{ fontSize: 12.5, color: '#a3a3a3', margin: '3px 0 0' }}>
+                Vector thumbnail storyboarding, accounts &amp; simultaneous work.
+              </p>
+            </div>
           </div>
+
+          {hasActiveProject && onResumeCurrent && (
+            <button
+              type="button"
+              className="ss-btn ss-btn-active"
+              onClick={onResumeCurrent}
+              style={{ padding: '8px 13px', fontSize: 12, fontWeight: 600 }}
+              title="Return to your currently open project"
+            >
+              <ArrowLeft size={14} /> Return to {activeProjectName || 'Project'}
+            </button>
+          )}
         </div>
 
         {/* Two-column body: Left = Start / Open Actions + Cloud Storage, Right = Recent 5 Files */}
@@ -338,12 +391,32 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <Cloud size={13} /> Cloud Storage
+                  <Cloud size={13} /> Accounts &amp; Cloud Storage
                 </span>
                 {cloudConfig.provider !== 'none' && (
-                  <span className="font-script" style={{ fontSize: 10, color: '#4ade80' }}>
-                    {cloudConfig.provider === 'google-drive' ? 'Google Drive' : 'iCloud Drive'}
-                  </span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <span className="font-script" style={{ fontSize: 10, color: '#4ade80' }}>
+                      {cloudConfig.provider === 'google-drive' ? 'Google Drive' : 'iCloud Drive'}
+                    </span>
+                    <button
+                      type="button"
+                      className="ss-btn"
+                      style={{ padding: '1px 5px', fontSize: 10, color: '#f87171' }}
+                      onClick={() =>
+                        onUpdateCloudConfig({
+                          ...cloudConfig,
+                          provider: 'none',
+                          googleConnected: false,
+                          googleAccessToken: undefined,
+                          googleTokenExpiresAt: undefined,
+                          icloudConnected: false,
+                        })
+                      }
+                      title="Sign out / disconnect cloud account"
+                    >
+                      <LogOut size={10} /> Sign Out
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -506,106 +579,235 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
             </div>
           </div>
 
-          {/* Right Column: Recent 5 Opened Files */}
-          <div
-            style={{
-              background: '#1a1a1a',
-              border: '1px solid rgba(255,255,255,0.08)',
-              borderRadius: 10,
-              padding: 14,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-            }}
-          >
+          {/* Right Column: Recent 5 Opened Files + Simultaneous Work (Live Collaboration) */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div
               style={{
+                background: '#1a1a1a',
+                border: '1px solid rgba(255,255,255,0.08)',
+                borderRadius: 10,
+                padding: 14,
                 display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                fontSize: 12,
-                fontWeight: 700,
-                color: '#d4d4d4',
-                marginBottom: 2,
+                flexDirection: 'column',
+                gap: 8,
               }}
             >
-              <Clock size={13} /> Recent Projects (Last 5)
-            </div>
-
-            {visibleRecents.length === 0 ? (
               <div
                 style={{
-                  flex: 1,
                   display: 'flex',
                   alignItems: 'center',
-                  justifyContent: 'center',
-                  textAlign: 'center',
-                  fontSize: 11.5,
-                  color: '#7a7a7a',
-                  padding: '24px 10px',
+                  gap: 6,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  color: '#d4d4d4',
+                  marginBottom: 2,
                 }}
               >
-                No recently opened .sksk files yet. Open or save a project and it will appear here.
+                <Clock size={13} /> Recent Projects (Last 5)
               </div>
-            ) : (
-              visibleRecents.map((item) => (
-                <button
-                  key={item.filePath}
-                  type="button"
-                  onClick={() => onOpenRecentFile(item.filePath)}
+
+              {visibleRecents.length === 0 ? (
+                <div
                   style={{
-                    width: '100%',
-                    textAlign: 'left',
-                    padding: '9px 11px',
-                    borderRadius: 8,
-                    background: '#242424',
-                    border: '1px solid rgba(255,255,255,0.07)',
                     display: 'flex',
-                    flexDirection: 'column',
-                    gap: 3,
-                    cursor: 'pointer',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    textAlign: 'center',
+                    fontSize: 11.5,
+                    color: '#7a7a7a',
+                    padding: '16px 10px',
                   }}
-                  title={item.filePath}
                 >
-                  <div
+                  No recently opened .sksk files yet. Open or save a project and it will appear here.
+                </div>
+              ) : (
+                visibleRecents.map((item) => (
+                  <button
+                    key={item.filePath}
+                    type="button"
+                    onClick={() => onOpenRecentFile(item.filePath)}
                     style={{
+                      width: '100%',
+                      textAlign: 'left',
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      background: '#242424',
+                      border: '1px solid rgba(255,255,255,0.07)',
                       display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
+                      flexDirection: 'column',
+                      gap: 3,
+                      cursor: 'pointer',
                     }}
+                    title={item.filePath}
                   >
-                    <span
+                    <div
                       style={{
-                        fontSize: 12.5,
-                        fontWeight: 600,
-                        color: '#f0f0f0',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          color: '#f0f0f0',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {item.name}
+                      </span>
+                      <span className="font-script" style={{ fontSize: 9.5, color: '#888888', flexShrink: 0 }}>
+                        {new Date(item.lastOpenedAt).toLocaleDateString()}
+                      </span>
+                    </div>
+                    <div
+                      className="font-script"
+                      style={{
+                        fontSize: 10,
+                        color: '#888888',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      {item.name}
-                    </span>
-                    <span className="font-script" style={{ fontSize: 9.5, color: '#888888', flexShrink: 0 }}>
-                      {new Date(item.lastOpenedAt).toLocaleDateString()}
-                    </span>
+                      {item.filePath}
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+
+            {/* Simultaneous Work (Live Collaboration Session) */}
+            <div
+              style={{
+                background: '#1a1a1a',
+                border: collabConfig.active
+                  ? '1px solid rgba(74, 222, 128, 0.45)'
+                  : '1px solid rgba(255,255,255,0.08)',
+                borderRadius: 10,
+                padding: 13,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  color: '#d4d4d4',
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Users size={13} /> Simultaneous Work
+                </span>
+                {collabConfig.active && (
+                  <span className="font-script" style={{ fontSize: 10, color: '#4ade80' }}>
+                    LIVE &middot; {collabConfig.roomId} ({collabPeerCount + 1})
+                  </span>
+                )}
+              </div>
+
+              <input
+                className="ss-input"
+                placeholder="Your Name (e.g. Patrick)"
+                value={collabNameDraft}
+                onChange={(e) => setCollabNameDraft(e.target.value)}
+                style={{ fontSize: 11, padding: '5px 8px' }}
+              />
+
+              {collabConfig.active ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ fontSize: 11, color: '#a3a3a3' }}>
+                    Room Code: <strong className="font-script" style={{ color: '#f0f0f0' }}>{collabConfig.roomId}</strong>
                   </div>
-                  <div
-                    className="font-script"
-                    style={{
-                      fontSize: 10,
-                      color: '#888888',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {item.filePath}
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="ss-btn ss-btn-active"
+                      style={{ flex: 1, justifyContent: 'center', fontSize: 11 }}
+                      onClick={() => {
+                        const base =
+                          typeof window !== 'undefined'
+                            ? `${window.location.origin}${window.location.pathname}`
+                            : 'https://patricktosborne.github.io/ScriptSketch_repo/';
+                        const link = `${base}?room=${encodeURIComponent(collabConfig.roomId)}`;
+                        navigator.clipboard?.writeText(link).catch(() => {});
+                        setCopiedInvite(true);
+                        setTimeout(() => setCopiedInvite(false), 1800);
+                      }}
+                    >
+                      {copiedInvite ? <Check size={12} /> : <Copy size={12} />}
+                      {copiedInvite ? 'Copied Invite Link' : 'Copy Invite Link'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ss-btn"
+                      style={{ fontSize: 11, color: '#f87171' }}
+                      onClick={onLeaveCollabSession}
+                    >
+                      Leave
+                    </button>
                   </div>
-                </button>
-              ))
-            )}
+                </div>
+              ) : (
+                <>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="ss-btn ss-btn-active"
+                      style={{ flex: 1, justifyContent: 'center', fontSize: 11 }}
+                      onClick={() =>
+                        onStartCollabSession(
+                          collabNameDraft.trim() || 'Artist',
+                          collabRelayDraft.trim() || undefined
+                        )
+                      }
+                    >
+                      <Users size={12} /> Start Live Session
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      className="ss-input font-script"
+                      placeholder="Room Code or Invite Link..."
+                      value={collabJoinDraft}
+                      onChange={(e) => setCollabJoinDraft(e.target.value)}
+                      style={{ flex: 1, fontSize: 11, padding: '4px 7px' }}
+                    />
+                    <button
+                      type="button"
+                      className="ss-btn"
+                      style={{ fontSize: 11 }}
+                      disabled={!collabJoinDraft.trim()}
+                      onClick={() =>
+                        onJoinCollabSession(
+                          collabJoinDraft.trim(),
+                          collabNameDraft.trim() || 'Artist',
+                          collabRelayDraft.trim() || undefined
+                        )
+                      }
+                    >
+                      Join
+                    </button>
+                  </div>
+                  <input
+                    className="ss-input"
+                    placeholder="Optional Relay WebSocket URL (wss://... for remote)"
+                    value={collabRelayDraft}
+                    onChange={(e) => setCollabRelayDraft(e.target.value)}
+                    style={{ fontSize: 10.5, padding: '4px 7px', color: '#a3a3a3' }}
+                  />
+                </>
+              )}
+            </div>
           </div>
         </div>
 
