@@ -297,23 +297,35 @@ function drawCharcoalStroke(
   ctx.save();
   ctx.lineCap = 'square';
   ctx.lineJoin = 'bevel';
-  ctx.strokeStyle = pattern || color;
-  ctx.lineWidth = baseW;
 
-  ctx.beginPath();
-  ctx.moveTo(pts[0].x, pts[0].y);
-  if (pts.length === 1) {
-    ctx.lineTo(pts[0].x + 0.2, pts[0].y + 0.2);
-  } else {
-    for (let i = 1; i < pts.length - 1; i++) {
-      const mx = (pts[i].x + pts[i + 1].x) * 0.5;
-      const my = (pts[i].y + pts[i + 1].y) * 0.5;
-      ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+  const tracePath = () => {
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    if (pts.length === 1) {
+      ctx.lineTo(pts[0].x + 0.2, pts[0].y + 0.2);
+    } else {
+      for (let i = 1; i < pts.length - 1; i++) {
+        const mx = (pts[i].x + pts[i + 1].x) * 0.5;
+        const my = (pts[i].y + pts[i + 1].y) * 0.5;
+        ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+      }
+      const last = pts[pts.length - 1];
+      ctx.lineTo(last.x, last.y);
     }
-    const last = pts[pts.length - 1];
-    ctx.lineTo(last.x, last.y);
-  }
+  };
+
+  // Pass 1: Subtle paper-tooth textured outer rim ONLY
+  ctx.strokeStyle = pattern || color;
+  ctx.lineWidth = baseW * 1.08;
+  tracePath();
   ctx.stroke();
+
+  // Pass 2: Solid, fully opaque squared-off center core
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(1.5, baseW * 0.72);
+  tracePath();
+  ctx.stroke();
+
   ctx.restore();
 }
 
