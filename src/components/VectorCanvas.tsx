@@ -60,6 +60,9 @@ interface VectorCanvasProps {
   perspectiveGuide?: PerspectiveGuide;
   isEditingPerspective?: boolean;
   onChangePerspectiveGuide?: (next: PerspectiveGuide) => void;
+  /** Optional Undo / Redo callbacks for iPad 2-finger tap Undo & 3-finger tap Redo */
+  onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 export const VectorCanvas: React.FC<VectorCanvasProps> = ({
@@ -94,6 +97,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   perspectiveGuide,
   isEditingPerspective = false,
   onChangePerspectiveGuide,
+  onUndo,
+  onRedo,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -115,6 +120,25 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   const shiftEraseFilterRef = useRef<'line' | 'fill' | 'gradient' | null>(null);
   const draggingVPIndexRef = useRef<number | null>(null);
   const straightLineModeRef = useRef(false);
+  // Multi-touch iPad gesture tracking: 2-finger pinch-zoom + pan, 2-finger tap Undo, 3-finger tap Redo
+  const activeTouchesRef = useRef<
+    Map<number, { x: number; y: number; startX: number; startY: number }>
+  >(new Map());
+  const touchGestureRef = useRef<{
+    maxFingers: number;
+    startTime: number;
+    moved: boolean;
+    prevDist: number | null;
+    prevMidX: number | null;
+    prevMidY: number | null;
+  }>({
+    maxFingers: 0,
+    startTime: 0,
+    moved: false,
+    prevDist: null,
+    prevMidX: null,
+    prevMidY: null,
+  });
   const elementsRef = useRef(elements);
   elementsRef.current = elements;
   const backgroundElementsRef = useRef(backgroundElements);
@@ -654,6 +678,43 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
 
+    // Multi-touch tracking for iPad gestures (2-finger pan & pinch-zoom, 2-finger tap Undo, 3-finger tap Redo)
+    if (e.pointerType === 'touch') {
+      activeTouchesRef.current.set(e.pointerId, {
+        x: e.clientX,
+        y: e.clientY,
+        startX: e.clientX,
+        startY: e.clientY,
+      });
+      const count = activeTouchesRef.current.size;
+      if (count === 1) {
+        touchGestureRef.current = {
+          maxFingers: 1,
+          startTime: performance.now(),
+          moved: false,
+          prevDist: null,
+          prevMidX: null,
+          prevMidY: null,
+        };
+      } else {
+        touchGestureRef.current.maxFingers = Math.max(touchGestureRef.current.maxFingers, count);
+        // Cancel any accidental 1-finger stroke/lasso/erase that began just before the 2nd finger landed
+        activeStrokeRef.current = null;
+        activeLassoRef.current = null;
+        activeGradientLineRef.current = null;
+        isErasingRef.current = false;
+        isDraggingSelectionRef.current = false;
+        if (count === 2) {
+          const pts = Array.from(activeTouchesRef.current.values());
+          touchGestureRef.current.prevDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          touchGestureRef.current.prevMidX = (pts[0].x + pts[1].x) / 2;
+          touchGestureRef.current.prevMidY = (pts[0].y + pts[1].y) / 2;
+        }
+        render();
+        return;
+      }
+    }
+
     // Middle mouse, right-click, pan tool, or Spacebar+drag -> pan
     if (e.button === 1 || e.button === 2 || tool === 'pan' || spaceHeldRef.current) {
       isPanningRef.current = true;
@@ -764,6 +825,52 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'touch' && activeTouchesRef.current.has(e.pointerId)) {
+      const t = activeTouchesRef.current.get(e.pointerId)!;
+      t.x = e.clientX;
+      t.y = e.clientY;
+      if (Math.hypot(t.x - t.startX, t.y - t.startY) > 14) {
+        touchGestureRef.current.moved = true;
+      }
+
+      if (activeTouchesRef.current.size === 2) {
+        const pts = Array.from(activeTouchesRef.current.values());
+        const currDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const currMidX = (pts[0].x + pts[1].x) / 2;
+        const currMidY = (pts[0].y + pts[1].y) / 2;
+        const g = touchGestureRef.current;
+
+        if (g.prevDist && g.prevMidX !== null && g.prevMidY !== null) {
+          const scaleFactor = currDist / Math.max(12, g.prevDist);
+          const nextZoom = Math.max(0.25, Math.min(8, zoom * scaleFactor));
+          const zoomRatio = nextZoom / zoom;
+          const canvas = canvasRef.current;
+          const rect = canvas ? canvas.getBoundingClientRect() : { left: 0, top: 0 };
+          const midRelX = currMidX - rect.left - viewport.width / 2;
+          const midRelY = currMidY - rect.top - viewport.height / 2;
+          const dx = currMidX - g.prevMidX;
+          const dy = currMidY - g.prevMidY;
+          const nextPanX = midRelX - (midRelX - pan.x) * zoomRatio + dx;
+          const nextPanY = midRelY - (midRelY - pan.y) * zoomRatio + dy;
+
+          if (Math.abs(currDist - g.prevDist) > 1.5 || Math.hypot(dx, dy) > 1) {
+            touchGestureRef.current.moved = true;
+          }
+          onZoomChange(nextZoom);
+          onPanChange({ x: nextPanX, y: nextPanY });
+        }
+
+        g.prevDist = currDist;
+        g.prevMidX = currMidX;
+        g.prevMidY = currMidY;
+        return;
+      }
+
+      if (activeTouchesRef.current.size > 2) {
+        return;
+      }
+    }
+
     if (isPanningRef.current && panStartRef.current) {
       const dx = e.clientX - panStartRef.current.x;
       const dy = e.clientY - panStartRef.current.y;
@@ -894,7 +1001,36 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e?: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e && e.pointerType === 'touch') {
+      activeTouchesRef.current.delete(e.pointerId);
+      touchGestureRef.current.prevDist = null;
+      touchGestureRef.current.prevMidX = null;
+      touchGestureRef.current.prevMidY = null;
+
+      if (activeTouchesRef.current.size === 0) {
+        const g = touchGestureRef.current;
+        const elapsed = performance.now() - g.startTime;
+        if (!g.moved && elapsed < 360) {
+          if (g.maxFingers === 2) {
+            onUndo?.();
+          } else if (g.maxFingers === 3) {
+            onRedo?.();
+          }
+        }
+        const wasMulti = g.maxFingers >= 2;
+        touchGestureRef.current.maxFingers = 0;
+        if (wasMulti) {
+          activeStrokeRef.current = null;
+          activeLassoRef.current = null;
+          render();
+          return;
+        }
+      } else {
+        return;
+      }
+    }
+
     if (draggingVPIndexRef.current !== null) {
       draggingVPIndexRef.current = null;
       return;

@@ -2111,6 +2111,8 @@ export const App: React.FC = () => {
           perspectiveGuide={currentPanel.perspectiveGuide}
           isEditingPerspective={isEditingPerspective}
           onChangePerspectiveGuide={handleUpdateCurrentPerspectiveGuide}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
         />
       )}
 

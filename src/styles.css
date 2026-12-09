@@ -14,6 +14,35 @@ body,
   color: #ebebeb;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  overscroll-behavior: none;
+}
+
+/* Consistent cross-platform range sliders (identical on iPad Safari, macOS, and Windows) */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 99px;
+  height: 4px;
+  width: 4px;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #e5e5e5;
+  border: 2px solid #1c1c1c;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  margin-top: -4.5px;
 }
 
 .font-script {

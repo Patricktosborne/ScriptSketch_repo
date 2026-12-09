@@ -179,6 +179,15 @@ export const GridView: React.FC<GridViewProps> = ({
   const activeScreenPointsRef = useRef<ScreenPoint[] | null>(null);
   const isErasingRef = useRef(false);
   const shiftEraseFilterRef = useRef<'line' | 'fill' | 'gradient' | null>(null);
+  const gridTouchesRef = useRef<Map<number, { x: number; y: number; startX: number; startY: number }>>(
+    new Map()
+  );
+  const gridGestureRef = useRef<{
+    maxFingers: number;
+    startTime: number;
+    moved: boolean;
+    prevMidY: number | null;
+  }>({ maxFingers: 0, startTime: 0, moved: false, prevMidY: null });
   const panelsRef = useRef(panels);
   panelsRef.current = panels;
 
@@ -549,8 +558,9 @@ export const GridView: React.FC<GridViewProps> = ({
     const canvas = overlayCanvasRef.current;
     if (!canvas) return;
     const dpr = window.devicePixelRatio || 1;
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const cRect = canvas.getBoundingClientRect();
+    const w = Math.max(1, cRect.width);
+    const h = Math.max(1, cRect.height);
     if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
       canvas.width = Math.floor(w * dpr);
       canvas.height = Math.floor(h * dpr);
@@ -561,6 +571,9 @@ export const GridView: React.FC<GridViewProps> = ({
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, w, h);
+    // Align clientX/clientY coordinates strictly to the overlay canvas's actual bounding rect
+    // (fixes iPad Safari viewport-offset line jump after pen release!)
+    ctx.translate(-cRect.left, -cRect.top);
 
     const frame = getFrameBounds(aspectRatio);
 
@@ -856,6 +869,37 @@ export const GridView: React.FC<GridViewProps> = ({
       return;
     }
 
+    // Multi-touch iPad gestures in Grid Mode: 2-finger scroll, 2-finger tap Undo, 3-finger tap Redo
+    if (e.pointerType === 'touch') {
+      gridTouchesRef.current.set(e.pointerId, {
+        x: e.clientX,
+        y: e.clientY,
+        startX: e.clientX,
+        startY: e.clientY,
+      });
+      const count = gridTouchesRef.current.size;
+      if (count === 1) {
+        gridGestureRef.current = {
+          maxFingers: 1,
+          startTime: performance.now(),
+          moved: false,
+          prevMidY: null,
+        };
+      } else {
+        gridGestureRef.current.maxFingers = Math.max(gridGestureRef.current.maxFingers, count);
+        activeScreenPointsRef.current = null;
+        isErasingRef.current = false;
+        marqueeStartRef.current = null;
+        setMarqueeRect(null);
+        if (count === 2) {
+          const pts = Array.from(gridTouchesRef.current.values());
+          gridGestureRef.current.prevMidY = (pts[0].y + pts[1].y) / 2;
+        }
+        renderOverlay();
+        return;
+      }
+    }
+
     const isPenEraser = e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32) !== 0);
     if (e.button !== 0 && !isPenEraser) return;
     const target = e.target as HTMLElement;
@@ -939,6 +983,27 @@ export const GridView: React.FC<GridViewProps> = ({
   };
 
   const handleGridPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch' && gridTouchesRef.current.has(e.pointerId)) {
+      const t = gridTouchesRef.current.get(e.pointerId)!;
+      t.x = e.clientX;
+      t.y = e.clientY;
+      if (Math.hypot(t.x - t.startX, t.y - t.startY) > 14) {
+        gridGestureRef.current.moved = true;
+      }
+      if (gridTouchesRef.current.size === 2) {
+        const pts = Array.from(gridTouchesRef.current.values());
+        const midY = (pts[0].y + pts[1].y) / 2;
+        if (gridGestureRef.current.prevMidY !== null && scrollAreaRef.current) {
+          const dy = gridGestureRef.current.prevMidY - midY;
+          if (Math.abs(dy) > 1) gridGestureRef.current.moved = true;
+          scrollAreaRef.current.scrollTop += dy;
+        }
+        gridGestureRef.current.prevMidY = midY;
+        return;
+      }
+      if (gridTouchesRef.current.size > 2) return;
+    }
+
     if (isPanScrollingRef.current && scrollAreaRef.current) {
       const dy = isPanScrollingRef.current.lastY - e.clientY;
       scrollAreaRef.current.scrollTop += dy;
@@ -1019,7 +1084,29 @@ export const GridView: React.FC<GridViewProps> = ({
     renderOverlay();
   };
 
-  const handleGridPointerUp = () => {
+  const handleGridPointerUp = (e?: React.PointerEvent<HTMLDivElement>) => {
+    if (e && e.pointerType === 'touch') {
+      gridTouchesRef.current.delete(e.pointerId);
+      gridGestureRef.current.prevMidY = null;
+      if (gridTouchesRef.current.size === 0) {
+        const g = gridGestureRef.current;
+        const elapsed = performance.now() - g.startTime;
+        if (!g.moved && elapsed < 360) {
+          if (g.maxFingers === 2) onUndo();
+          else if (g.maxFingers === 3) onRedo();
+        }
+        const wasMulti = g.maxFingers >= 2;
+        gridGestureRef.current.maxFingers = 0;
+        if (wasMulti) {
+          activeScreenPointsRef.current = null;
+          renderOverlay();
+          return;
+        }
+      } else {
+        return;
+      }
+    }
+
     if (isPanScrollingRef.current) {
       isPanScrollingRef.current = null;
       if (Math.abs(momentumVelYRef.current) > 0.5) {
@@ -2037,8 +2124,8 @@ export const GridView: React.FC<GridViewProps> = ({
         style={{
           position: 'fixed',
           inset: 0,
-          width: '100vw',
-          height: '100vh',
+          width: '100%',
+          height: '100%',
           pointerEvents: 'none',
           zIndex: 60,
         }}
