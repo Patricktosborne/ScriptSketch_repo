@@ -124,6 +124,9 @@ export const GridView: React.FC<GridViewProps> = ({
   onClose,
 }) => {
   const [columns, setColumns] = useState(3);
+  const [gridZoom, setGridZoom] = useState(1);
+  const gridZoomRef = useRef(1);
+  gridZoomRef.current = gridZoom;
   const [collapsedSequences, setCollapsedSequences] = useState<Set<string>>(() => new Set());
   const [collapsedScenes, setCollapsedScenes] = useState<Set<number>>(() => new Set());
   // Selection in Grid View is optional (used for Shift-click / Marquee multi-select actions like Group Shot, Duplicate, Delete)
@@ -186,8 +189,10 @@ export const GridView: React.FC<GridViewProps> = ({
     maxFingers: number;
     startTime: number;
     moved: boolean;
+    prevDist: number | null;
+    prevMidX: number | null;
     prevMidY: number | null;
-  }>({ maxFingers: 0, startTime: 0, moved: false, prevMidY: null });
+  }>({ maxFingers: 0, startTime: 0, moved: false, prevDist: null, prevMidX: null, prevMidY: null });
   const panelsRef = useRef(panels);
   panelsRef.current = panels;
 
@@ -883,6 +888,8 @@ export const GridView: React.FC<GridViewProps> = ({
           maxFingers: 1,
           startTime: performance.now(),
           moved: false,
+          prevDist: null,
+          prevMidX: null,
           prevMidY: null,
         };
       } else {
@@ -893,6 +900,8 @@ export const GridView: React.FC<GridViewProps> = ({
         setMarqueeRect(null);
         if (count === 2) {
           const pts = Array.from(gridTouchesRef.current.values());
+          gridGestureRef.current.prevDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          gridGestureRef.current.prevMidX = (pts[0].x + pts[1].x) / 2;
           gridGestureRef.current.prevMidY = (pts[0].y + pts[1].y) / 2;
         }
         renderOverlay();
@@ -992,13 +1001,45 @@ export const GridView: React.FC<GridViewProps> = ({
       }
       if (gridTouchesRef.current.size === 2) {
         const pts = Array.from(gridTouchesRef.current.values());
-        const midY = (pts[0].y + pts[1].y) / 2;
-        if (gridGestureRef.current.prevMidY !== null && scrollAreaRef.current) {
-          const dy = gridGestureRef.current.prevMidY - midY;
-          if (Math.abs(dy) > 1) gridGestureRef.current.moved = true;
-          scrollAreaRef.current.scrollTop += dy;
+        const currDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const currMidX = (pts[0].x + pts[1].x) / 2;
+        const currMidY = (pts[0].y + pts[1].y) / 2;
+        const g = gridGestureRef.current;
+        const scroller = scrollAreaRef.current;
+
+        if (scroller && g.prevDist && g.prevMidX !== null && g.prevMidY !== null) {
+          const dx = g.prevMidX - currMidX;
+          const dy = g.prevMidY - currMidY;
+          const distDelta = Math.abs(currDist - g.prevDist);
+          if (Math.hypot(dx, dy) > 1 || distDelta > 1.5) {
+            g.moved = true;
+          }
+
+          // 2-finger pinch-to-zoom anchored around midpoint + 2-finger X/Y pan!
+          const oldZoom = gridZoomRef.current;
+          const nextZoom = Math.max(
+            0.45,
+            Math.min(2.5, oldZoom * (currDist / Math.max(12, g.prevDist)))
+          );
+          const zoomRatio = nextZoom / oldZoom;
+          const rect = scroller.getBoundingClientRect();
+          const relX = currMidX - rect.left;
+          const relY = currMidY - rect.top;
+
+          if (Math.abs(nextZoom - oldZoom) > 0.002) {
+            gridZoomRef.current = nextZoom;
+            setGridZoom(nextZoom);
+            scroller.scrollLeft = (scroller.scrollLeft + relX) * zoomRatio - relX + dx;
+            scroller.scrollTop = (scroller.scrollTop + relY) * zoomRatio - relY + dy;
+          } else {
+            scroller.scrollLeft += dx;
+            scroller.scrollTop += dy;
+          }
         }
-        gridGestureRef.current.prevMidY = midY;
+
+        g.prevDist = currDist;
+        g.prevMidX = currMidX;
+        g.prevMidY = currMidY;
         return;
       }
       if (gridTouchesRef.current.size > 2) return;
@@ -1087,6 +1128,8 @@ export const GridView: React.FC<GridViewProps> = ({
   const handleGridPointerUp = (e?: React.PointerEvent<HTMLDivElement>) => {
     if (e && e.pointerType === 'touch') {
       gridTouchesRef.current.delete(e.pointerId);
+      gridGestureRef.current.prevDist = null;
+      gridGestureRef.current.prevMidX = null;
       gridGestureRef.current.prevMidY = null;
       if (gridTouchesRef.current.size === 0) {
         const g = gridGestureRef.current;
@@ -1521,7 +1564,15 @@ export const GridView: React.FC<GridViewProps> = ({
         onScroll={handleGridScroll}
         onWheel={(e) => {
           e.preventDefault();
-          kickMomentumScroll(e.deltaY * 0.18);
+          if (e.ctrlKey || e.metaKey) {
+            const oldZoom = gridZoomRef.current;
+            const factor = e.deltaY < 0 ? 1.08 : 0.92;
+            const nextZoom = Math.max(0.45, Math.min(2.5, oldZoom * factor));
+            gridZoomRef.current = nextZoom;
+            setGridZoom(nextZoom);
+          } else {
+            kickMomentumScroll(e.deltaY * 0.18);
+          }
         }}
         onPointerDown={handleGridPointerDown}
         onPointerMove={handleGridPointerMove}
@@ -1542,7 +1593,16 @@ export const GridView: React.FC<GridViewProps> = ({
               : 'crosshair',
         }}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 18,
+            transform: `scale(${gridZoom})`,
+            transformOrigin: 'top left',
+            width: gridZoom < 1 ? `${100 / gridZoom}%` : '100%',
+          }}
+        >
           {groupedHierarchy.map((seqGroup) => {
             const isSeqCollapsed = Boolean(
               seqGroup.sequenceCode && collapsedSequences.has(seqGroup.sequenceCode)
