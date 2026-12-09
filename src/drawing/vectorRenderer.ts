@@ -155,7 +155,9 @@ function hexToRgba(hex: string, alpha: number): string {
 }
 
 /**
- * Draw a soft, textured vector charcoal stroke (deterministic grain seeded by stroke ID).
+ * Draw a soft, organic vector charcoal stroke (Moiré-free at all zoom levels).
+ * Uses a continuous smooth soft under-stroke + jittered organic tooth grain so
+ * there is no periodic dab spacing that can alias into Moiré patterns.
  */
 function drawCharcoalStroke(
   ctx: CanvasRenderingContext2D,
@@ -170,54 +172,75 @@ function drawCharcoalStroke(
 
   ctx.save();
   const baseAlpha = ctx.globalAlpha;
-
-  // Soft outer pastel/charcoal body pass
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  for (let i = 0; i < pts.length; i++) {
+  // Pass 1: Continuous soft under-body (eliminates periodic gaps & Moiré at every zoom level)
+  ctx.strokeStyle = color;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(b.x) || !Number.isFinite(b.y)) {
+      continue;
+    }
+    const pa = stroke.pressureEnabled && Number.isFinite(a.pressure) ? Math.max(0.08, Math.min(1, a.pressure)) : 0.7;
+    const pb = stroke.pressureEnabled && Number.isFinite(b.pressure) ? Math.max(0.08, Math.min(1, b.pressure)) : 0.7;
+    const pMid = (pa + pb) * 0.5;
+    const bodyWidth = Math.max(2.2, stroke.size * (0.45 + Math.pow(pMid, 0.55) * 1.05));
+
+    // Soft outer halo
+    ctx.globalAlpha = baseAlpha * (0.12 + pMid * 0.14);
+    ctx.lineWidth = bodyWidth * 1.32;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+
+    // Rich inner core
+    ctx.globalAlpha = baseAlpha * (0.28 + pMid * 0.34);
+    ctx.lineWidth = bodyWidth * 0.78;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  }
+
+  // Pass 2: Jittered organic charcoal paper-tooth texture (aperiodic spacing = zero Moiré)
+  ctx.fillStyle = color;
+  let accum = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
     const curr = pts[i];
-    const next = i < pts.length - 1 ? pts[i + 1] : curr;
+    const next = pts[i + 1];
+    if (!Number.isFinite(curr.x) || !Number.isFinite(curr.y) || !Number.isFinite(next.x) || !Number.isFinite(next.y)) {
+      continue;
+    }
     const segLen = Math.hypot(next.x - curr.x, next.y - curr.y);
-    const p = stroke.pressureEnabled ? Math.max(0.08, Math.min(1, curr.pressure)) : 0.7;
-    const radius = Math.max(1.5, (stroke.size * (0.35 + Math.pow(p, 0.8) * 0.95)) / 2);
+    if (segLen < 0.01) continue;
+    const p = stroke.pressureEnabled && Number.isFinite(curr.pressure)
+      ? Math.max(0.08, Math.min(1, curr.pressure))
+      : 0.7;
+    const radius = Math.max(1.8, (stroke.size * (0.45 + Math.pow(p, 0.55) * 1.05)) / 2);
 
-    // Step along segment with soft overlapping charcoal dabs + tooth grain
-    const step = Math.max(1.8, radius * 0.48);
-    const steps = Math.max(1, Math.ceil(segLen / step));
-
-    for (let s = 0; s < steps; s++) {
-      const t = steps === 1 ? 0 : s / steps;
+    // Aperiodic jittered spacing breaks up any regular frequency
+    let cursor = accum;
+    while (cursor < segLen) {
+      const t = cursor / segLen;
       const x = curr.x + (next.x - curr.x) * t;
       const y = curr.y + (next.y - curr.y) * t;
 
-      // 1. Soft atmospheric core dab
-      const grad = ctx.createRadialGradient(x, y, 0, x, y, radius * 1.25);
-      const coreOpacity = (0.14 + p * 0.24) * baseAlpha;
-      grad.addColorStop(0, hexToRgba(color, coreOpacity));
-      grad.addColorStop(0.6, hexToRgba(color, coreOpacity * 0.45));
-      grad.addColorStop(1, hexToRgba(color, 0));
-      ctx.fillStyle = grad;
+      const angle = rand() * Math.PI * 2;
+      const dist = Math.sqrt(rand()) * radius * 0.85;
+      const gx = x + Math.cos(angle) * dist;
+      const gy = y + Math.sin(angle) * dist;
+      const gr = Math.max(0.9, radius * (0.18 + rand() * 0.24));
+      ctx.globalAlpha = baseAlpha * (0.14 + p * 0.24) * (0.45 + rand() * 0.55);
       ctx.beginPath();
-      ctx.arc(x, y, radius * 1.25, 0, Math.PI * 2);
+      ctx.arc(gx, gy, gr, 0, Math.PI * 2);
       ctx.fill();
 
-      // 2. Deterministic charcoal paper-tooth grains
-      const grains = 3;
-      ctx.fillStyle = color;
-      for (let g = 0; g < grains; g++) {
-        const angle = rand() * Math.PI * 2;
-        const dist = Math.sqrt(rand()) * radius * 0.95;
-        const gx = x + Math.cos(angle) * dist;
-        const gy = y + Math.sin(angle) * dist;
-        const gr = Math.max(0.6, radius * (0.12 + rand() * 0.2));
-        ctx.globalAlpha = baseAlpha * (0.12 + p * 0.32) * (0.5 + rand() * 0.5);
-        ctx.beginPath();
-        ctx.arc(gx, gy, gr, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalAlpha = baseAlpha;
+      cursor += Math.max(2.2, radius * (0.45 + rand() * 0.7));
     }
+    accum = cursor - segLen;
   }
 
   ctx.restore();
@@ -270,29 +293,53 @@ export function drawVectorStroke(
     return;
   }
 
-  // Pressure-sensitive variable-width smooth round-capped segments
-  // (100% immune to ribbon self-intersection stutter on iPad Apple Pencil 240Hz input!)
+  // Pressure-sensitive variable-width smooth quadratic Bézier segments
+  // Tuned with a fuller pressure curve (0.35 + p^0.55 * 1.05) so Apple Pencil & Wacom
+  // produce consistent, confident line weights with zero stutter or faceting!
   ctx.save();
   ctx.strokeStyle = color;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i];
-    const b = pts[i + 1];
-    if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(b.x) || !Number.isFinite(b.y)) {
+  const getWidth = (pressure: number) => {
+    const p = Number.isFinite(pressure) ? Math.max(0.05, Math.min(1, pressure)) : 0.6;
+    return Math.max(1.6, stroke.size * (0.35 + Math.pow(p, 0.55) * 1.05));
+  };
+
+  if (pts.length === 2) {
+    const a = pts[0];
+    const b = pts[1];
+    if (Number.isFinite(a.x) && Number.isFinite(a.y) && Number.isFinite(b.x) && Number.isFinite(b.y)) {
+      ctx.lineWidth = getWidth((a.pressure + b.pressure) * 0.5);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  let prevMidX = pts[0].x;
+  let prevMidY = pts[0].y;
+
+  for (let i = 1; i < pts.length; i++) {
+    const curr = pts[i];
+    const next = i < pts.length - 1 ? pts[i + 1] : curr;
+    if (!Number.isFinite(curr.x) || !Number.isFinite(curr.y) || !Number.isFinite(next.x) || !Number.isFinite(next.y)) {
       continue;
     }
-    const pa = Number.isFinite(a.pressure) ? Math.max(0.05, Math.min(1, a.pressure)) : 0.5;
-    const pb = Number.isFinite(b.pressure) ? Math.max(0.05, Math.min(1, b.pressure)) : 0.5;
-    const pMid = (pa + pb) * 0.5;
-    const width = Math.max(1.2, stroke.size * (0.18 + Math.pow(pMid, 0.85) * 1.15));
+    const midX = i < pts.length - 1 ? (curr.x + next.x) * 0.5 : curr.x;
+    const midY = i < pts.length - 1 ? (curr.y + next.y) * 0.5 : curr.y;
 
-    ctx.lineWidth = width;
+    ctx.lineWidth = getWidth(curr.pressure);
     ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
+    ctx.moveTo(prevMidX, prevMidY);
+    ctx.quadraticCurveTo(curr.x, curr.y, midX, midY);
     ctx.stroke();
+
+    prevMidX = midX;
+    prevMidY = midY;
   }
   ctx.restore();
 }
