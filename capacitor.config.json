@@ -1,0 +1,10 @@
+{
+  "appId": "com.scriptsketch.app",
+  "appName": "ScriptSketch",
+  "webDir": "dist",
+  "ios": {
+    "contentInset": "automatic",
+    "allowsLinkPreview": false,
+    "scrollEnabled": false
+  }
+}

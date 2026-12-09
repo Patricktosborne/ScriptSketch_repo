@@ -1,0 +1,4097 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { v4 as uuidv4 } from 'uuid';
+import {
+  Archive,
+  Blend,
+  Brush,
+  ChevronLeft,
+  ChevronRight,
+  Circle,
+  ClipboardPaste,
+  Compass,
+  Copy,
+  CopyPlus,
+  Eraser,
+  Eye,
+  EyeOff,
+  FileDown,
+  FilePlus,
+  FileText,
+  Film,
+  FolderOpen,
+  GitBranch,
+  Grid2x2,
+  Hand,
+  Images,
+  Lasso,
+  Layers,
+  ListTodo,
+  ListTree,
+  Maximize2,
+  Minimize2,
+  Mountain,
+  Paintbrush,
+  Pencil,
+  PenTool,
+  Play,
+  Plus,
+  Presentation,
+  Redo2,
+  Save,
+  Square,
+  StickyNote,
+  Trash2,
+  Undo2,
+  User,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import {
+  ASPECT_RATIOS,
+  AspectRatioId,
+  createDefaultToolSettings,
+  DEFAULT_ONION_SKIN,
+  DEFAULT_PALETTE,
+  DEFAULT_PDF_OPTIONS,
+  DeletedPanelItem,
+  DrawingToolId,
+  getAspectRatioPreset,
+  OnionSkinSettings,
+  PdfExportOptions,
+  PerspectiveGuide,
+  ProjectNote,
+  ProjectPalette,
+  ProjectToolSettings,
+  ScrapItem,
+  ScriptChangeEntry,
+  ScriptChangeKind,
+  ScriptSketchProject,
+  StoryboardPanel,
+  ToolType,
+  VectorElement,
+} from './types';
+import {
+  assignCharacterColors,
+  formatSequenceCode,
+  makeNormalizedKey,
+  parseScreenplay,
+} from './parsers/screenplayParser';
+import { mergeRevisedScript } from './parsers/scriptDiff';
+import { cloneVectorElements } from './drawing/vectorRenderer';
+import { exportMiyazakiPdf } from './exporters/miyazakiPdfExporter';
+import {
+  DEFAULT_EDIT_EXPORT_OPTIONS,
+  EditTimelineExportOptions,
+  exportEditTimeline,
+} from './exporters/editTimelineExporter';
+import {
+  DEFAULT_IMAGE_SEQ_OPTIONS,
+  exportImageSequence,
+  ImageSequenceExportOptions,
+} from './exporters/imageSequenceExporter';
+import { VectorCanvas } from './components/VectorCanvas';
+import { ScratchPad, ScratchPadRect } from './components/ScratchPad';
+import { GridView } from './components/GridView';
+import { FlipCarousel } from './components/FlipCarousel';
+import { OutlineView } from './components/OutlineView';
+import { computeSceneSpans, ScriptModeView, WorkingSectionRange } from './components/ScriptModeView';
+import { PitchModeView } from './components/PitchModeView';
+import { ProgressWidget, SceneTimeSlice } from './components/ProgressWidget';
+import { NotesWidget } from './components/NotesWidget';
+import { ScrapBinModal } from './components/ScrapBinModal';
+import { RecycleBinModal } from './components/RecycleBinModal';
+import { PdfExportModal } from './components/PdfExportModal';
+import { ImageSequenceExportModal } from './components/ImageSequenceExportModal';
+import { EditExportModal } from './components/EditExportModal';
+import {
+  MergeProjectModal,
+  ProjectMergeStrategy,
+  SequenceMergeItem,
+} from './components/MergeProjectModal';
+import {
+  CloudStorageConfig,
+  RecentProjectEntry,
+  SplashScreen,
+} from './components/SplashScreen';
+import { SAMPLE_FOUNTAIN_SCRIPT } from './sampleScript';
+
+const SCENE_PIE_COLORS = [
+  '#38bdf8', // sky
+  '#f472b6', // pink
+  '#facc15', // yellow
+  '#4ade80', // green
+  '#c084fc', // purple
+  '#fb923c', // orange
+  '#2dd4bf', // teal
+  '#fb7185', // rose
+  '#818cf8', // indigo
+  '#a3e635', // lime
+];
+
+function createInitialProject(): ScriptSketchProject {
+  const parsed = parseScreenplay(SAMPLE_FOUNTAIN_SCRIPT, 'sample.fountain');
+  const characterColors = assignCharacterColors(parsed.lines, {});
+  const panels: StoryboardPanel[] = parsed.lines.map((line) => ({
+    id: uuidv4(),
+    scriptType: line.scriptType,
+    character: line.character,
+    isFirstDialogueLine: line.isFirstDialogueLine,
+    text: line.text,
+    normalizedKey: line.normalizedKey,
+    paragraphId: line.paragraphId,
+    sequenceCode: line.sequenceCode,
+    elements: [],
+    durationSeconds: 2.0,
+  }));
+
+  const palette: ProjectPalette = {
+    greys: [...DEFAULT_PALETTE.greys] as ProjectPalette['greys'],
+    colors: [...DEFAULT_PALETTE.colors] as ProjectPalette['colors'],
+  };
+
+  return {
+    schemaVersion: 1,
+    name: parsed.title || 'Untitled Storyboard',
+    fps: 24,
+    aspectRatioId: 'scope_239',
+    palette,
+    toolSettings: createDefaultToolSettings(palette),
+    characterColors,
+    panels,
+    scrapBin: [],
+    deletedPanels: [],
+    scriptChanges: [],
+    scratchPadElements: [],
+    drawingTimeSeconds: 0,
+    sceneDrawingTimeSeconds: {},
+  };
+}
+
+export const App: React.FC = () => {
+  const [project, setProject] = useState<ScriptSketchProject>(() => createInitialProject());
+  const [currentFilePath, setCurrentFilePath] = useState<string | null>(null);
+  const [currentIndex, setCurrentIndex] = useState(0);
+
+  // Drawing tool state: color, size, and smoothing are remembered per brush/tool AND saved with the project file!
+  const [tool, setTool] = useState<ToolType>('pen');
+  const activeDrawingTool: DrawingToolId =
+    tool === 'charcoal' || tool === 'lasso-fill' || tool === 'gradient-lasso'
+      ? tool
+      : 'pen';
+
+  const toolSettings: ProjectToolSettings = useMemo(() => {
+    const defaults = createDefaultToolSettings(project.palette);
+    return {
+      pen: { ...defaults.pen, ...project.toolSettings?.pen },
+      charcoal: { ...defaults.charcoal, ...project.toolSettings?.charcoal },
+      'lasso-fill': { ...defaults['lasso-fill'], ...project.toolSettings?.['lasso-fill'] },
+      'gradient-lasso': { ...defaults['gradient-lasso'], ...project.toolSettings?.['gradient-lasso'] },
+    };
+  }, [project.palette, project.toolSettings]);
+
+  const currentToolPreset = toolSettings[activeDrawingTool];
+  const color = currentToolPreset.color;
+  const brushSize = currentToolPreset.size;
+  const smoothing = currentToolPreset.smoothing;
+  const fillOpacity = currentToolPreset.opacity ?? 1;
+
+  const updateActiveToolSetting = useCallback(
+    (patch: Partial<{ color: string; size: number; smoothing: number; opacity: number }>) => {
+      setProject((proj) => {
+        const defaults = createDefaultToolSettings(proj.palette);
+        const existing = proj.toolSettings || defaults;
+        const curr = { ...defaults[activeDrawingTool], ...existing[activeDrawingTool] };
+        return {
+          ...proj,
+          toolSettings: {
+            ...defaults,
+            ...existing,
+            [activeDrawingTool]: { ...curr, ...patch },
+          },
+        };
+      });
+    },
+    [activeDrawingTool]
+  );
+
+  const setColor = useCallback(
+    (nextColor: string) => updateActiveToolSetting({ color: nextColor }),
+    [updateActiveToolSetting]
+  );
+  const setBrushSize = useCallback(
+    (nextSize: number) => updateActiveToolSetting({ size: nextSize }),
+    [updateActiveToolSetting]
+  );
+  const setSmoothing = useCallback(
+    (nextSmoothing: number) => updateActiveToolSetting({ smoothing: nextSmoothing }),
+    [updateActiveToolSetting]
+  );
+  const setFillOpacity = useCallback(
+    (nextOpacity: number) => updateActiveToolSetting({ opacity: nextOpacity }),
+    [updateActiveToolSetting]
+  );
+  const [pressureEnabled, setPressureEnabled] = useState<boolean>(true);
+  const [onionSkin, setOnionSkin] = useState<OnionSkinSettings>(DEFAULT_ONION_SKIN);
+
+  // Viewport & selection
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [clipboard, setClipboard] = useState<VectorElement[]>([]);
+
+  // Unified storyboard-level Undo / Redo stacks (works in both single-panel and Grid View for drawing & reordering!)
+  const [undoStack, setUndoStack] = useState<StoryboardPanel[][]>([]);
+  const [redoStack, setRedoStack] = useState<StoryboardPanel[][]>([]);
+
+  const pushUndoSnapshot = useCallback((panelsSnapshot: StoryboardPanel[]) => {
+    setUndoStack((prev) => [...prev.slice(-59), panelsSnapshot]);
+    setRedoStack([]);
+  }, []);
+
+  // UI visibility & modals
+  const [showSplash, setShowSplash] = useState(true);
+  const [sparseMode, setSparseMode] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showScratchPad, setShowScratchPad] = useState(false);
+  const [scratchPadRect, setScratchPadRect] = useState<ScratchPadRect>(() => {
+    try {
+      const raw = localStorage.getItem('scriptsketch_scratchpad_rect');
+      if (raw) {
+        const parsed = JSON.parse(raw) as ScratchPadRect;
+        if (
+          typeof parsed.x === 'number' &&
+          typeof parsed.y === 'number' &&
+          typeof parsed.width === 'number' &&
+          typeof parsed.height === 'number'
+        ) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return { x: 76, y: 92, width: 340, height: 280 };
+  });
+  const handleScratchPadRectChange = useCallback((next: ScratchPadRect) => {
+    setScratchPadRect(next);
+    try {
+      localStorage.setItem('scriptsketch_scratchpad_rect', JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const [showGridView, setShowGridView] = useState(false);
+  const [gridNeighborRadius, setGridNeighborRadius] = useState(12);
+  const [showOutlineView, setShowOutlineView] = useState(false);
+  const [showScriptMode, setShowScriptMode] = useState(false);
+  const [showPitchMode, setShowPitchMode] = useState(false);
+  const [workingSection, setWorkingSection] = useState<WorkingSectionRange | null>(null);
+  const [showScrapBin, setShowScrapBin] = useState(false);
+  // Offloaded Scrap Bin: keep ONLY count in live memory; load drawings from disk ONLY when user opens Scrap Bin!
+  const [scrapCount, setScrapCount] = useState(0);
+  const [loadedScrapItems, setLoadedScrapItems] = useState<ScrapItem[]>([]);
+  const [showRecycleBin, setShowRecycleBin] = useState(false);
+  const [showPdfModal, setShowPdfModal] = useState(false);
+  const [showImageSeqModal, setShowImageSeqModal] = useState(false);
+  const [showEditExportModal, setShowEditExportModal] = useState(false);
+  const [editExportOptions, setEditExportOptions] = useState<EditTimelineExportOptions>(
+    DEFAULT_EDIT_EXPORT_OPTIONS
+  );
+  const [recentFiles, setRecentFiles] = useState<RecentProjectEntry[]>(() => {
+    try {
+      const raw = localStorage.getItem('scriptsketch_recent_files_v1');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [cloudConfig, setCloudConfig] = useState<CloudStorageConfig>(() => {
+    try {
+      const raw = localStorage.getItem('scriptsketch_cloud_config_v1');
+      return raw ? JSON.parse(raw) : { provider: 'none' };
+    } catch {
+      return { provider: 'none' };
+    }
+  });
+  const [showPerspectivePopover, setShowPerspectivePopover] = useState(false);
+  const [isEditingPerspective, setIsEditingPerspective] = useState(false);
+  const [showSketchPopover, setShowSketchPopover] = useState(false);
+  const [activeDrawLayer, setActiveDrawLayer] = useState<'background' | 'character' | 'sketch'>('character');
+  const [showPanelNotePopover, setShowPanelNotePopover] = useState(false);
+  const [panelNoteDraft, setPanelNoteDraft] = useState('');
+  const [panelNoteExcerpt, setPanelNoteExcerpt] = useState<string | undefined>(undefined);
+  const [imageSeqOptions, setImageSeqOptions] = useState<ImageSequenceExportOptions>(
+    DEFAULT_IMAGE_SEQ_OPTIONS
+  );
+  const onionPopoverWrapRef = useRef<HTMLDivElement>(null);
+  const perspectivePopoverWrapRef = useRef<HTMLDivElement>(null);
+  const sketchPopoverWrapRef = useRef<HTMLDivElement>(null);
+  const scratchBtnRef = useRef<HTMLButtonElement>(null);
+  const scratchPullRef = useRef<{
+    startX: number;
+    startY: number;
+    btnLeft: number;
+    btnBottom: number;
+    dragging: boolean;
+  } | null>(null);
+  const [pdfOptions, setPdfOptions] = useState<PdfExportOptions>(DEFAULT_PDF_OPTIONS);
+  const [pendingMergeFile, setPendingMergeFile] = useState<{
+    project: ScriptSketchProject;
+    filePath: string | null;
+    fileName: string;
+  } | null>(null);
+  const [showOnionPopover, setShowOnionPopover] = useState(false);
+  const [showFileMenu, setShowFileMenu] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [isEditingBottomScript, setIsEditingBottomScript] = useState(false);
+  const [bottomTextDraft, setBottomTextDraft] = useState('');
+  const [bottomCharDraft, setBottomCharDraft] = useState('');
+  const [showAddPanelMenu, setShowAddPanelMenu] = useState(false);
+  const wordDragAnchorRef = useRef<number | null>(null);
+  const [showSaveReminder, setShowSaveReminder] = useState(false);
+  const lastSaveTimeRef = useRef<number>(Date.now());
+
+  // Record Timing & Playback mode
+  const [isRecordingTiming, setIsRecordingTiming] = useState(false);
+  const recordStepStartRef = useRef<number>(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const playTimerRef = useRef<number | null>(null);
+
+  // Hidden file inputs for non-Electron / web / iOS fallback
+  const scriptInputRef = useRef<HTMLInputElement>(null);
+  const revisionInputRef = useRef<HTMLInputElement>(null);
+  const projectInputRef = useRef<HTMLInputElement>(null);
+  const colorPickerRef = useRef<HTMLInputElement>(null);
+  const [editingSwatch, setEditingSwatch] = useState<{
+    group: 'greys' | 'colors';
+    index: number;
+  } | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  // Sync initial offloaded scrap count without loading scrap drawings into memory
+  useEffect(() => {
+    if (window.scriptSketchAPI?.getScrapCount) {
+      window.scriptSketchAPI.getScrapCount().then((n) => setScrapCount(n));
+    } else {
+      try {
+        const raw = localStorage.getItem('scriptsketch_scrapbin');
+        if (raw) setScrapCount((JSON.parse(raw) as ScrapItem[]).length);
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const appendOffloadedScrap = useCallback(async (newItems: ScrapItem[]) => {
+    if (newItems.length === 0) return;
+    if (window.scriptSketchAPI?.appendScrapBin) {
+      const total = await window.scriptSketchAPI.appendScrapBin(newItems);
+      setScrapCount(total);
+    } else {
+      try {
+        const raw = localStorage.getItem('scriptsketch_scrapbin');
+        const existing = raw ? (JSON.parse(raw) as ScrapItem[]) : [];
+        const merged = [...newItems, ...existing];
+        localStorage.setItem('scriptsketch_scrapbin', JSON.stringify(merged));
+        setScrapCount(merged.length);
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const saveOffloadedScrap = useCallback(async (items: ScrapItem[]) => {
+    setLoadedScrapItems(items);
+    if (window.scriptSketchAPI?.saveScrapBin) {
+      const total = await window.scriptSketchAPI.saveScrapBin(items);
+      setScrapCount(total);
+    } else {
+      try {
+        localStorage.setItem('scriptsketch_scrapbin', JSON.stringify(items));
+        setScrapCount(items.length);
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const openScrapBinOnDemand = useCallback(async () => {
+    if (window.scriptSketchAPI?.loadScrapBin) {
+      const items = await window.scriptSketchAPI.loadScrapBin();
+      setLoadedScrapItems(items);
+      setScrapCount(items.length);
+    } else {
+      try {
+        const raw = localStorage.getItem('scriptsketch_scrapbin');
+        const items = raw ? (JSON.parse(raw) as ScrapItem[]) : [];
+        setLoadedScrapItems(items);
+        setScrapCount(items.length);
+      } catch {
+        setLoadedScrapItems([]);
+      }
+    }
+    setShowScrapBin(true);
+  }, []);
+
+  const closeScrapBinAndReleaseMemory = useCallback(() => {
+    setShowScrapBin(false);
+    // Immediately free scrap drawings from React memory!
+    setLoadedScrapItems([]);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 3200);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  // Save reminder every 10 minutes
+  useEffect(() => {
+    if (showSplash) return;
+    lastSaveTimeRef.current = Date.now();
+    const timer = window.setInterval(() => {
+      if (Date.now() - lastSaveTimeRef.current >= 10 * 60 * 1000) {
+        setShowSaveReminder(true);
+      }
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [showSplash]);
+
+  // Derive scenes defined by sluglines and find which scene the current panel belongs to
+  const sceneMeta = useMemo(() => {
+    const scenes: { sceneId: string; sceneNumber: number; startIndex: number; label: string; color: string }[] = [];
+    project.panels.forEach((p, idx) => {
+      if (p.scriptType === 'slugline') {
+        const num = scenes.length + 1;
+        scenes.push({
+          sceneId: p.id,
+          sceneNumber: num,
+          startIndex: idx,
+          label: p.text,
+          color: SCENE_PIE_COLORS[(num - 1) % SCENE_PIE_COLORS.length],
+        });
+      }
+    });
+    if (scenes.length === 0 && project.panels.length > 0) {
+      scenes.push({
+        sceneId: project.panels[0].id,
+        sceneNumber: 1,
+        startIndex: 0,
+        label: 'SCENE 1',
+        color: SCENE_PIE_COLORS[0],
+      });
+    }
+    return scenes;
+  }, [project.panels]);
+
+  const currentSceneIdRef = useRef<string | null>(null);
+  const currentSceneId = useMemo(() => {
+    let active: string | null = sceneMeta[0]?.sceneId ?? null;
+    for (const s of sceneMeta) {
+      if (s.startIndex <= currentIndex) active = s.sceneId;
+      else break;
+    }
+    return active;
+  }, [sceneMeta, currentIndex]);
+  currentSceneIdRef.current = currentSceneId;
+
+  // Track active time spent drawing in this project & per scene (stops after 1 minute of inactivity)
+  const lastActivityRef = useRef<number>(Date.now());
+  useEffect(() => {
+    const bump = () => {
+      lastActivityRef.current = Date.now();
+    };
+    window.addEventListener('pointerdown', bump);
+    window.addEventListener('pointermove', bump);
+    window.addEventListener('keydown', bump);
+    return () => {
+      window.removeEventListener('pointerdown', bump);
+      window.removeEventListener('pointermove', bump);
+      window.removeEventListener('keydown', bump);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (showSplash) return;
+    const interval = window.setInterval(() => {
+      const isVisible = document.visibilityState === 'visible';
+      const isActiveRecently = Date.now() - lastActivityRef.current < 60_000;
+      if (isVisible && isActiveRecently) {
+        const sceneId = currentSceneIdRef.current;
+        setProject((p) => {
+          const prevSceneMap = p.sceneDrawingTimeSeconds || {};
+          const nextSceneMap = sceneId
+            ? { ...prevSceneMap, [sceneId]: (prevSceneMap[sceneId] || 0) + 1 }
+            : prevSceneMap;
+          return {
+            ...p,
+            drawingTimeSeconds: (p.drawingTimeSeconds || 0) + 1,
+            sceneDrawingTimeSeconds: nextSceneMap,
+          };
+        });
+      }
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [showSplash]);
+
+  const sceneTimeSlices = useMemo<SceneTimeSlice[]>(() => {
+    const map = project.sceneDrawingTimeSeconds || {};
+    return sceneMeta.map((s, sIdx) => {
+      const nextStart =
+        sIdx + 1 < sceneMeta.length ? sceneMeta[sIdx + 1].startIndex : project.panels.length;
+      let drawnInScene = 0;
+      const totalInScene = Math.max(0, nextStart - s.startIndex);
+      for (let i = s.startIndex; i < nextStart; i++) {
+        if (project.panels[i]?.elements.length > 0) drawnInScene++;
+      }
+      return {
+        sceneId: s.sceneId,
+        sceneNumber: s.sceneNumber,
+        label: s.label,
+        color: s.color,
+        seconds: map[s.sceneId] || 0,
+        drawnPanels: drawnInScene,
+        totalPanels: totalInScene,
+      };
+    });
+  }, [sceneMeta, project.sceneDrawingTimeSeconds, project.panels]);
+
+  const drawnPanelCount = useMemo(
+    () => project.panels.filter((p) => p.elements.length > 0).length,
+    [project.panels]
+  );
+
+  // Count distinct shots (consecutive panels sharing a shotId = 1 shot; ungrouped panels = 1 shot each)
+  const shotCount = useMemo(() => {
+    let count = 0;
+    for (let i = 0; i < project.panels.length; i++) {
+      const currShot = project.panels[i].shotId;
+      const prevShot = i > 0 ? project.panels[i - 1].shotId : undefined;
+      if (!currShot || currShot !== prevShot) {
+        count++;
+      }
+    }
+    return count;
+  }, [project.panels]);
+
+  const totalRuntimeSeconds = useMemo(
+    () => project.panels.reduce((acc, p) => acc + (p.durationSeconds || 0), 0),
+    [project.panels]
+  );
+
+  const aspectPreset = useMemo(
+    () => getAspectRatioPreset(project.aspectRatioId),
+    [project.aspectRatioId]
+  );
+
+  // Active navigation bounds (scoped to Working Section when set, otherwise full script)
+  const navMinIndex = workingSection ? Math.max(0, Math.min(workingSection.startIndex, project.panels.length - 1)) : 0;
+  const navMaxIndex = workingSection
+    ? Math.max(navMinIndex, Math.min(workingSection.endIndex, project.panels.length - 1))
+    : Math.max(0, project.panels.length - 1);
+
+  const safeIndex = Math.max(navMinIndex, Math.min(currentIndex, navMaxIndex));
+  const currentPanel = project.panels[safeIndex];
+  const prevPanel = safeIndex > navMinIndex ? project.panels[safeIndex - 1] : undefined;
+  const nextPanel = safeIndex < navMaxIndex ? project.panels[safeIndex + 1] : undefined;
+
+  // Update elements on current panel with unified undo history
+  const handleUpdateCurrentElements = useCallback(
+    (nextElements: VectorElement[], commitHistory = true) => {
+      if (!currentPanel) return;
+      const panelId = currentPanel.id;
+
+      setProject((proj) => {
+        if (commitHistory) {
+          pushUndoSnapshot(proj.panels);
+        }
+        return {
+          ...proj,
+          panels: proj.panels.map((p) =>
+            p.id === panelId ? { ...p, elements: nextElements } : p
+          ),
+        };
+      });
+    },
+    [currentPanel, pushUndoSnapshot]
+  );
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const previousPanels = prev[prev.length - 1];
+      setProject((proj) => {
+        setRedoStack((r) => [proj.panels, ...r.slice(0, 59)]);
+        setCurrentIndex((idx) => Math.max(0, Math.min(idx, previousPanels.length - 1)));
+        return { ...proj, panels: previousPanels };
+      });
+      setSelectedIds(new Set());
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const nextPanels = prev[0];
+      setProject((proj) => {
+        setUndoStack((u) => [...u.slice(-59), proj.panels]);
+        setCurrentIndex((idx) => Math.max(0, Math.min(idx, nextPanels.length - 1)));
+        return { ...proj, panels: nextPanels };
+      });
+      setSelectedIds(new Set());
+      return prev.slice(1);
+    });
+  }, []);
+
+  // Copy & Paste (selected vector elements OR entire panel)
+  const handleCopy = useCallback(() => {
+    if (!currentPanel || currentPanel.elements.length === 0) return;
+    const toCopy =
+      selectedIds.size > 0
+        ? currentPanel.elements.filter((el) => selectedIds.has(el.id))
+        : currentPanel.elements;
+    if (toCopy.length === 0) return;
+    setClipboard(cloneVectorElements(toCopy, uuidv4, 0, 0));
+    showToast(
+      selectedIds.size > 0
+        ? `Copied ${toCopy.length} vector element(s)`
+        : `Copied entire panel (${toCopy.length} vectors)`
+    );
+  }, [currentPanel, selectedIds, showToast]);
+
+  const handlePaste = useCallback(() => {
+    if (!currentPanel || clipboard.length === 0) return;
+    const cloned = cloneVectorElements(clipboard, uuidv4, 18, 18);
+    handleUpdateCurrentElements([...currentPanel.elements, ...cloned], true);
+    setSelectedIds(new Set(cloned.map((c) => c.id)));
+    showToast(`Pasted ${cloned.length} vector element(s)`);
+  }, [currentPanel, clipboard, handleUpdateCurrentElements, showToast]);
+
+  const handleDeleteSelected = useCallback(() => {
+    if (!currentPanel || selectedIds.size === 0) return;
+    const next = currentPanel.elements.filter((el) => !selectedIds.has(el.id));
+    handleUpdateCurrentElements(next, true);
+    setSelectedIds(new Set());
+  }, [currentPanel, selectedIds, handleUpdateCurrentElements]);
+
+  // Jump to a panel from Script Mode or Outline View:
+  // If the target panel is outside the active Working Section, shift the Working Section
+  // to begin with the scene containing that panel (preserving the current scene span, defaulting to 3 scenes)!
+  const handleJumpToPanelWithSection = useCallback(
+    (idx: number) => {
+      const clamped = Math.max(0, Math.min(idx, project.panels.length - 1));
+      if (workingSection && (clamped < workingSection.startIndex || clamped > workingSection.endIndex)) {
+        const scenes = computeSceneSpans(project.panels);
+        if (scenes.length > 0) {
+          let targetSceneIdx = 0;
+          let prevStartScene = 0;
+          let prevEndScene = Math.min(scenes.length - 1, 2);
+          for (let i = 0; i < scenes.length; i++) {
+            if (clamped >= scenes[i].startIndex && clamped <= scenes[i].endIndex) {
+              targetSceneIdx = i;
+            }
+            if (workingSection.startIndex >= scenes[i].startIndex && workingSection.startIndex <= scenes[i].endIndex) {
+              prevStartScene = i;
+            }
+            if (workingSection.endIndex >= scenes[i].startIndex && workingSection.endIndex <= scenes[i].endIndex) {
+              prevEndScene = i;
+            }
+          }
+          const span = Math.max(0, prevEndScene - prevStartScene);
+          const nextEndScene = Math.min(scenes.length - 1, targetSceneIdx + span);
+          setWorkingSection({
+            startIndex: scenes[targetSceneIdx].startIndex,
+            endIndex: scenes[nextEndScene].endIndex,
+          });
+        }
+      }
+      setCurrentIndex(clamped);
+      setSelectedIds(new Set());
+    },
+    [project.panels, workingSection]
+  );
+
+  // Navigation (respects active Working Section range when set)
+  const goToPanel = useCallback(
+    (idx: number) => {
+      const clamped = Math.max(navMinIndex, Math.min(idx, navMaxIndex));
+      setCurrentIndex(clamped);
+      setSelectedIds(new Set());
+    },
+    [navMinIndex, navMaxIndex]
+  );
+
+  const makeChangeEntry = (
+    kind: ScriptChangeKind,
+    summary: string,
+    beforeText?: string,
+    afterText?: string
+  ): ScriptChangeEntry => ({
+    id: uuidv4(),
+    kind,
+    timestamp: new Date().toISOString(),
+    summary,
+    beforeText,
+    afterText,
+  });
+
+  // Update a panel's script text / dialogue / character (from Drawing Mode or Grid Mode) and log the change
+  const handleUpdatePanelScript = useCallback(
+    (panelId: string, patch: { text: string; character?: string }) => {
+      setProject((proj) => {
+        const idx = proj.panels.findIndex((p) => p.id === panelId);
+        if (idx === -1) return proj;
+        const target = proj.panels[idx];
+        const nextText = patch.text.trim();
+        const nextChar =
+          target.scriptType === 'dialogue'
+            ? (patch.character ?? target.character ?? '').trim().toUpperCase() || undefined
+            : target.character;
+
+        if (nextText === target.text && nextChar === target.character) return proj;
+
+        pushUndoSnapshot(proj.panels);
+        const beforeLabel = target.character ? `${target.character}: ${target.text}` : target.text;
+        const afterLabel = nextChar ? `${nextChar}: ${nextText}` : nextText;
+        const change = makeChangeEntry(
+          'altered',
+          `Edited panel #${idx + 1} (${target.scriptType})`,
+          beforeLabel,
+          afterLabel
+        );
+
+        const nextColors = nextChar
+          ? assignCharacterColors(
+              [{ scriptType: 'dialogue', character: nextChar, text: nextText, normalizedKey: '' }],
+              proj.characterColors
+            )
+          : proj.characterColors;
+
+        return {
+          ...proj,
+          characterColors: nextColors,
+          panels: proj.panels.map((p) =>
+            p.id === panelId
+              ? {
+                  ...p,
+                  text: nextText,
+                  character: nextChar,
+                  normalizedKey: makeNormalizedKey(p.scriptType, nextText, nextChar),
+                }
+              : p
+          ),
+          scriptChanges: [change, ...(proj.scriptChanges || [])],
+        };
+      });
+      showToast('Updated panel script text');
+    },
+    [pushUndoSnapshot, showToast]
+  );
+
+  // Helper to evenly partition word indices across `count` panels sharing one line of text
+  const computeAutoWordRanges = (
+    text: string,
+    count: number
+  ): { startWord: number; endWord: number }[] => {
+    const words = text.trim().split(/\s+/).filter(Boolean);
+    const n = words.length;
+    if (n === 0 || count <= 1) {
+      return Array.from({ length: Math.max(1, count) }, () => ({
+        startWord: 0,
+        endWord: Math.max(0, n - 1),
+      }));
+    }
+    const ranges: { startWord: number; endWord: number }[] = [];
+    for (let i = 0; i < count; i++) {
+      const start = Math.floor((i * n) / count);
+      const end = Math.max(start, Math.floor(((i + 1) * n) / count) - 1);
+      ranges.push({ startWord: Math.min(start, n - 1), endWord: Math.min(end, n - 1) });
+    }
+    return ranges;
+  };
+
+  // Add a new panel AFTER the current panel:
+  // - mode === 'same-line' (default): shares the current line of text and auto-splits highlighted words
+  //   into halves (2 panels), thirds (3 panels), quarters (4 panels), etc.
+  // - mode === 'blank': not associated with any text (left blank)
+  const handleAddPanelAfter = useCallback(
+    (mode: 'same-line' | 'blank' = 'same-line') => {
+      setShowAddPanelMenu(false);
+      const insertAt = safeIndex + 1;
+
+      if (mode === 'blank' || !currentPanel || !currentPanel.text.trim()) {
+        const newPanel: StoryboardPanel = {
+          id: uuidv4(),
+          scriptType: 'action',
+          text: '',
+          normalizedKey: `action||extra-${Date.now()}`,
+          elements: [],
+          durationSeconds: 2.0,
+        };
+        setProject((proj) => {
+          pushUndoSnapshot(proj.panels);
+          const next = [...proj.panels];
+          next.splice(insertAt, 0, newPanel);
+          return {
+            ...proj,
+            panels: next,
+          };
+        });
+        setCurrentIndex(insertAt);
+        setSelectedIds(new Set());
+        showToast(`Added blank panel #${insertAt + 1}`);
+        return;
+      }
+
+      // Same-line mode: group current panel + any existing siblings on this line + the new panel
+      const groupId = currentPanel.lineGroupId || uuidv4();
+      const newPanel: StoryboardPanel = {
+        id: uuidv4(),
+        scriptType: currentPanel.scriptType,
+        character: currentPanel.character,
+        isFirstDialogueLine: false,
+        text: currentPanel.text,
+        normalizedKey: `${currentPanel.normalizedKey}-part-${Date.now()}`,
+        elements: [],
+        durationSeconds: 2.0,
+        lineGroupId: groupId,
+      };
+
+      setProject((proj) => {
+        pushUndoSnapshot(proj.panels);
+        const next = proj.panels.map((p, idx) =>
+          idx === safeIndex && !p.lineGroupId ? { ...p, lineGroupId: groupId } : p
+        );
+        next.splice(insertAt, 0, newPanel);
+
+        // Find all panels belonging to this lineGroupId in order and auto-divide word highlights (1/2, 1/3, 1/4...)
+        const groupIndices: number[] = [];
+        next.forEach((p, idx) => {
+          if (p.lineGroupId === groupId) groupIndices.push(idx);
+        });
+        const ranges = computeAutoWordRanges(currentPanel.text, groupIndices.length);
+        groupIndices.forEach((pIdx, slot) => {
+          next[pIdx] = {
+            ...next[pIdx],
+            highlightRange: ranges[slot],
+          };
+        });
+
+        return {
+          ...proj,
+          panels: next,
+        };
+      });
+      setCurrentIndex(insertAt);
+      setSelectedIds(new Set());
+      showToast(`Added panel #${insertAt + 1} on same line (drag words to adjust highlight)`);
+    },
+    [safeIndex, currentPanel, pushUndoSnapshot, showToast]
+  );
+
+  // Update the artist-selected highlighted word range for the current panel
+  const handleSetCurrentHighlightRange = useCallback(
+    (startWord: number, endWord: number) => {
+      if (!currentPanel) return;
+      const s = Math.min(startWord, endWord);
+      const e = Math.max(startWord, endWord);
+      setProject((proj) => ({
+        ...proj,
+        panels: proj.panels.map((p) =>
+          p.id === currentPanel.id ? { ...p, highlightRange: { startWord: s, endWord: e } } : p
+        ),
+      }));
+    },
+    [currentPanel]
+  );
+
+  // Duplicate current panel (including its drawing, script text, and timing) right after it
+  const handleDuplicateCurrentPanel = useCallback(() => {
+    if (!currentPanel) return;
+    const duplicated: StoryboardPanel = {
+      ...currentPanel,
+      id: uuidv4(),
+      normalizedKey: `${currentPanel.normalizedKey}-dup-${Date.now()}`,
+      elements: cloneVectorElements(currentPanel.elements, uuidv4, 0, 0),
+    };
+    const insertAt = safeIndex + 1;
+    setProject((proj) => {
+      pushUndoSnapshot(proj.panels);
+      const next = [...proj.panels];
+      next.splice(insertAt, 0, duplicated);
+      return { ...proj, panels: next };
+    });
+    setCurrentIndex(insertAt);
+    setSelectedIds(new Set());
+    showToast(`Duplicated panel -> #${insertAt + 1}`);
+  }, [currentPanel, safeIndex, pushUndoSnapshot, showToast]);
+
+  // Duplicate one or more panels (used in Grid View multi-select)
+  const handleDuplicatePanels = useCallback(
+    (panelIndices: number[]) => {
+      const sorted = [...new Set(panelIndices)].sort((a, b) => a - b);
+      if (sorted.length === 0) return;
+      const insertAfter = sorted[sorted.length - 1] + 1;
+      setProject((proj) => {
+        pushUndoSnapshot(proj.panels);
+        const clones: StoryboardPanel[] = sorted
+          .map((idx) => proj.panels[idx])
+          .filter(Boolean)
+          .map((p) => ({
+            ...p,
+            id: uuidv4(),
+            normalizedKey: `${p.normalizedKey}-dup-${Date.now()}`,
+            elements: cloneVectorElements(p.elements, uuidv4, 0, 0),
+          }));
+        const next = [...proj.panels];
+        next.splice(insertAfter, 0, ...clones);
+        return { ...proj, panels: next };
+      });
+      setCurrentIndex(insertAfter);
+      showToast(`Duplicated ${sorted.length} panel${sorted.length === 1 ? '' : 's'}`);
+    },
+    [pushUndoSnapshot, showToast]
+  );
+
+  // Send one or more panels to the Recycle Bin (used in Grid View multi-select)
+  const handleDeletePanelsToBin = useCallback(
+    (panelIndices: number[]) => {
+      const idxSet = new Set(panelIndices);
+      if (idxSet.size === 0) return;
+      const now = new Date().toISOString();
+      setProject((proj) => {
+        pushUndoSnapshot(proj.panels);
+        const deletedItems: DeletedPanelItem[] = [];
+        const remaining: StoryboardPanel[] = [];
+        proj.panels.forEach((p, idx) => {
+          if (idxSet.has(idx)) {
+            deletedItems.push({
+              id: uuidv4(),
+              originalIndex: idx,
+              panel: p,
+              deletedAt: now,
+            });
+          } else {
+            remaining.push(p);
+          }
+        });
+        const nextPanels =
+          remaining.length > 0
+            ? remaining
+            : [
+                {
+                  id: uuidv4(),
+                  scriptType: 'action' as const,
+                  text: '',
+                  normalizedKey: `action||blank-${Date.now()}`,
+                  elements: [],
+                  durationSeconds: 2.0,
+                },
+              ];
+        const deletedWithText = deletedItems.filter((d) => d.panel.text && d.panel.text.trim());
+        return {
+          ...proj,
+          panels: nextPanels,
+          deletedPanels: [...deletedItems.reverse(), ...(proj.deletedPanels || [])],
+          scriptChanges:
+            deletedWithText.length > 0
+              ? [
+                  makeChangeEntry(
+                    'deleted',
+                    `Deleted ${deletedWithText.length} script line${deletedWithText.length === 1 ? '' : 's'} from Grid View`
+                  ),
+                  ...(proj.scriptChanges || []),
+                ]
+              : proj.scriptChanges || [],
+        };
+      });
+      setCurrentIndex((idx) => Math.max(0, Math.min(idx, project.panels.length - idxSet.size - 1)));
+      showToast(`Moved ${idxSet.size} panel${idxSet.size === 1 ? '' : 's'} to Recycle Bin`);
+    },
+    [pushUndoSnapshot, project.panels.length, showToast]
+  );
+
+  // Group selected panels in Grid View into a single camera Shot (undoable!)
+  const handleGroupShot = useCallback(
+    (panelIndices: number[]) => {
+      if (panelIndices.length < 2) return;
+      const newShotId = uuidv4();
+      const idxSet = new Set(panelIndices);
+      setProject((proj) => {
+        pushUndoSnapshot(proj.panels);
+        return {
+          ...proj,
+          panels: proj.panels.map((p, idx) =>
+            idxSet.has(idx) ? { ...p, shotId: newShotId } : p
+          ),
+        };
+      });
+      showToast(`Grouped ${panelIndices.length} panels into one Shot`);
+    },
+    [pushUndoSnapshot, showToast]
+  );
+
+  // Remove selected panels from their Shot group (undoable!)
+  const handleUngroupShot = useCallback(
+    (panelIndices: number[]) => {
+      if (panelIndices.length === 0) return;
+      const idxSet = new Set(panelIndices);
+      setProject((proj) => {
+        pushUndoSnapshot(proj.panels);
+        return {
+          ...proj,
+          panels: proj.panels.map((p, idx) =>
+            idxSet.has(idx) ? { ...p, shotId: undefined } : p
+          ),
+        };
+      });
+      showToast('Ungrouped panel(s) from Shot');
+    },
+    [pushUndoSnapshot, showToast]
+  );
+
+  // Clicking outside of the Onion Skin / Perspective / Sketch popovers hides them
+  useEffect(() => {
+    if (!showOnionPopover && !showPerspectivePopover && !showSketchPopover) return;
+    const onPointerDownOutside = (e: PointerEvent) => {
+      if (!(e.target instanceof Node)) return;
+      if (showOnionPopover && onionPopoverWrapRef.current && !onionPopoverWrapRef.current.contains(e.target)) {
+        setShowOnionPopover(false);
+      }
+      if (
+        showPerspectivePopover &&
+        perspectivePopoverWrapRef.current &&
+        !perspectivePopoverWrapRef.current.contains(e.target)
+      ) {
+        setShowPerspectivePopover(false);
+      }
+      if (
+        showSketchPopover &&
+        sketchPopoverWrapRef.current &&
+        !sketchPopoverWrapRef.current.contains(e.target)
+      ) {
+        setShowSketchPopover(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDownOutside, true);
+    return () => window.removeEventListener('pointerdown', onPointerDownOutside, true);
+  }, [showOnionPopover, showPerspectivePopover, showSketchPopover]);
+
+  // Reset activeDrawLayer to character if project-wide Sketch Mode is disabled
+  useEffect(() => {
+    if (!project.sketchModeEnabled && activeDrawLayer === 'sketch') {
+      setActiveDrawLayer('character');
+    }
+  }, [project.sketchModeEnabled, activeDrawLayer]);
+
+  const recordRecentFile = useCallback((filePath: string, name?: string) => {
+    if (!filePath) return;
+    const baseName = name || filePath.split(/[\\/]/).pop() || filePath;
+    setRecentFiles((prev) => {
+      const filtered = prev.filter((item) => item.filePath !== filePath);
+      const next: RecentProjectEntry[] = [
+        { name: baseName, filePath, lastOpenedAt: new Date().toISOString() },
+        ...filtered,
+      ].slice(0, 5);
+      try {
+        localStorage.setItem('scriptsketch_recent_files_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  const handleUpdateCloudConfig = useCallback((next: CloudStorageConfig) => {
+    setCloudConfig(next);
+    try {
+      localStorage.setItem('scriptsketch_cloud_config_v1', JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleUpdateCurrentBackgroundElements = useCallback(
+    (nextElements: VectorElement[], commitHistory = true) => {
+      if (!currentPanel) return;
+      setProject((proj) => {
+        if (commitHistory) pushUndoSnapshot(proj.panels);
+        return {
+          ...proj,
+          panels: proj.panels.map((p) =>
+            p.id === currentPanel.id ? { ...p, backgroundElements: nextElements } : p
+          ),
+        };
+      });
+    },
+    [currentPanel, pushUndoSnapshot]
+  );
+
+  const handleUpdateCurrentSketchElements = useCallback(
+    (nextElements: VectorElement[], commitHistory = true) => {
+      if (!currentPanel) return;
+      setProject((proj) => {
+        if (commitHistory) pushUndoSnapshot(proj.panels);
+        return {
+          ...proj,
+          panels: proj.panels.map((p) =>
+            p.id === currentPanel.id ? { ...p, sketchElements: nextElements } : p
+          ),
+        };
+      });
+    },
+    [currentPanel, pushUndoSnapshot]
+  );
+
+  const handleUpdateCurrentPerspectiveGuide = useCallback(
+    (nextGuide: PerspectiveGuide) => {
+      if (!currentPanel) return;
+      setProject((proj) => ({
+        ...proj,
+        panels: proj.panels.map((p) =>
+          p.id === currentPanel.id ? { ...p, perspectiveGuide: nextGuide } : p
+        ),
+      }));
+    },
+    [currentPanel]
+  );
+
+  // Assign or clear a 4-digit Sequence code across selected scenes (undoable!)
+  const handleAssignSequence = useCallback(
+    (sceneStartIndices: number[], sequenceCode: string | undefined) => {
+      if (sceneStartIndices.length === 0) return;
+      const startSet = new Set(sceneStartIndices);
+      setProject((proj) => {
+        pushUndoSnapshot(proj.panels);
+        const spans = computeSceneSpans(proj.panels);
+        const targetPanelIndices = new Set<number>();
+        for (const sp of spans) {
+          if (startSet.has(sp.startIndex)) {
+            for (let i = sp.startIndex; i <= sp.endIndex; i++) {
+              targetPanelIndices.add(i);
+            }
+          }
+        }
+        return {
+          ...proj,
+          panels: proj.panels.map((p, idx) =>
+            targetPanelIndices.has(idx) ? { ...p, sequenceCode } : p
+          ),
+        };
+      });
+      showToast(
+        sequenceCode
+          ? `Assigned ${sceneStartIndices.length} scene${sceneStartIndices.length === 1 ? '' : 's'} to SEQ ${sequenceCode}`
+          : `Removed Sequence from ${sceneStartIndices.length} scene${sceneStartIndices.length === 1 ? '' : 's'}`
+      );
+    },
+    [pushUndoSnapshot, showToast]
+  );
+
+  // Insert a 4-digit Sequence marker starting at a panel/scene in Script Mode (flows until next sequence change)
+  const handleInsertSequenceMarker = useCallback(
+    (startPanelIndex: number, sequenceCode: string) => {
+      setProject((proj) => {
+        if (proj.panels.length === 0) return proj;
+        pushUndoSnapshot(proj.panels);
+        const clamped = Math.max(0, Math.min(startPanelIndex, proj.panels.length - 1));
+        const existingSeqAtStart = proj.panels[clamped]?.sequenceCode;
+        const nextPanels = proj.panels.map((p, idx) => {
+          if (idx < clamped) return p;
+          return p;
+        });
+        for (let i = clamped; i < nextPanels.length; i++) {
+          if (i > clamped && nextPanels[i].sequenceCode && nextPanels[i].sequenceCode !== existingSeqAtStart) {
+            break;
+          }
+          nextPanels[i] = { ...nextPanels[i], sequenceCode };
+        }
+        return {
+          ...proj,
+          panels: nextPanels,
+        };
+      });
+      showToast(`Inserted SEQ ${sequenceCode} marker`);
+    },
+    [pushUndoSnapshot, showToast]
+  );
+
+  // Rename a Sequence with optional sequential cascade rule for following sequences (e.g. +10, +100, +1)
+  const handleRenameSequence = useCallback(
+    (oldCode: string, newCode: string, cascadeFuture: boolean, step: number) => {
+      const normalizedNew = formatSequenceCode(newCode);
+      setProject((proj) => {
+        pushUndoSnapshot(proj.panels);
+        const renameMap = new Map<string, string>();
+        renameMap.set(oldCode, normalizedNew);
+
+        if (cascadeFuture) {
+          let seenOld = false;
+          const futureCodes: string[] = [];
+          for (const p of proj.panels) {
+            if (p.sequenceCode === oldCode) {
+              seenOld = true;
+            } else if (seenOld && p.sequenceCode && !renameMap.has(p.sequenceCode)) {
+              renameMap.set(p.sequenceCode, '');
+              futureCodes.push(p.sequenceCode);
+            }
+          }
+          const baseNum = parseInt(normalizedNew.replace(/\D/g, ''), 10) || 0;
+          const safeStep = Math.max(1, step || 10);
+          futureCodes.forEach((fc, i) => {
+            renameMap.set(fc, formatSequenceCode(baseNum + safeStep * (i + 1)));
+          });
+        }
+
+        return {
+          ...proj,
+          panels: proj.panels.map((p) =>
+            p.sequenceCode && renameMap.has(p.sequenceCode)
+              ? { ...p, sequenceCode: renameMap.get(p.sequenceCode) }
+              : p
+          ),
+        };
+      });
+      showToast(
+        cascadeFuture
+          ? `Renamed SEQ ${oldCode} → ${normalizedNew} (+ cascaded following sequences)`
+          : `Renamed SEQ ${oldCode} → ${normalizedNew}`
+      );
+    },
+    [pushUndoSnapshot, showToast]
+  );
+
+  // Move a Sequence marker's starting boundary to any target panel/scene index (undoable!)
+  const handleMoveSequenceMarker = useCallback(
+    (sequenceCode: string, targetPanelIndex: number) => {
+      setProject((proj) => {
+        const oldStart = proj.panels.findIndex((p) => p.sequenceCode === sequenceCode);
+        if (oldStart < 0 || oldStart === targetPanelIndex) return proj;
+        pushUndoSnapshot(proj.panels);
+        const clampedTarget = Math.max(0, Math.min(targetPanelIndex, proj.panels.length - 1));
+        const nextPanels = [...proj.panels];
+
+        if (clampedTarget < oldStart) {
+          for (let i = clampedTarget; i < oldStart; i++) {
+            nextPanels[i] = { ...nextPanels[i], sequenceCode };
+          }
+        } else {
+          const prevSeq = oldStart > 0 ? proj.panels[oldStart - 1]?.sequenceCode : undefined;
+          for (let i = oldStart; i < clampedTarget; i++) {
+            nextPanels[i] = { ...nextPanels[i], sequenceCode: prevSeq };
+          }
+          const existingAtTarget = proj.panels[clampedTarget]?.sequenceCode;
+          for (let i = clampedTarget; i < nextPanels.length; i++) {
+            if (
+              i > clampedTarget &&
+              nextPanels[i].sequenceCode &&
+              nextPanels[i].sequenceCode !== existingAtTarget &&
+              nextPanels[i].sequenceCode !== sequenceCode
+            ) {
+              break;
+            }
+            nextPanels[i] = { ...nextPanels[i], sequenceCode };
+          }
+        }
+        return { ...proj, panels: nextPanels };
+      });
+      showToast(`Moved SEQ ${sequenceCode} marker`);
+    },
+    [pushUndoSnapshot, showToast]
+  );
+
+  // Project Notes / Checklist handlers
+  const handleAddNote = useCallback(
+    (text: string, panelId?: string, panelIndexHint?: number, excerpt?: string) => {
+      const note: ProjectNote = {
+        id: uuidv4(),
+        text,
+        done: false,
+        panelId,
+        panelIndexHint,
+        excerpt,
+        createdAt: new Date().toISOString(),
+      };
+      setProject((proj) => ({
+        ...proj,
+        notes: [note, ...(proj.notes || [])],
+      }));
+      showToast(
+        panelIndexHint !== undefined
+          ? `Added note to Panel #${panelIndexHint + 1}`
+          : 'Added note to checklist'
+      );
+    },
+    [showToast]
+  );
+
+  const handleToggleNoteDone = useCallback((noteId: string) => {
+    setProject((proj) => ({
+      ...proj,
+      notes: (proj.notes || []).map((n) =>
+        n.id === noteId
+          ? { ...n, done: !n.done, completedAt: !n.done ? new Date().toISOString() : undefined }
+          : n
+      ),
+    }));
+  }, []);
+
+  const handleDeleteNote = useCallback((noteId: string) => {
+    setProject((proj) => ({
+      ...proj,
+      notes: (proj.notes || []).filter((n) => n.id !== noteId),
+    }));
+  }, []);
+
+  const handleClearCompletedNotes = useCallback(() => {
+    setProject((proj) => ({
+      ...proj,
+      notes: (proj.notes || []).filter((n) => !n.done),
+    }));
+    showToast('Cleared completed notes bin');
+  }, [showToast]);
+
+  // Per-Sequence Compare & Merge handler (replace, append, or insert sequences one at a time!)
+  const handleApplySequenceMerge = useCallback(
+    (items: SequenceMergeItem[], incomingCharacterColors: Record<string, string>) => {
+      if (items.length === 0) return;
+      setProject((proj) => {
+        pushUndoSnapshot(proj.panels);
+        let nextPanels = [...proj.panels];
+        let insertCursor = Math.min(safeIndex + 1, nextPanels.length);
+
+        for (const item of items) {
+          const clonedPanels: StoryboardPanel[] = item.incomingPanels.map((p) => ({
+            ...p,
+            id: uuidv4(),
+            elements: cloneVectorElements(p.elements, uuidv4, 0, 0),
+          }));
+
+          if (item.action === 'replace') {
+            if (item.sequenceCode) {
+              const firstIdx = nextPanels.findIndex((p) => p.sequenceCode === item.sequenceCode);
+              if (firstIdx >= 0) {
+                let lastIdx = firstIdx;
+                while (
+                  lastIdx + 1 < nextPanels.length &&
+                  nextPanels[lastIdx + 1].sequenceCode === item.sequenceCode
+                ) {
+                  lastIdx++;
+                }
+                nextPanels.splice(firstIdx, lastIdx - firstIdx + 1, ...clonedPanels);
+                continue;
+              }
+            }
+            nextPanels.push(...clonedPanels);
+          } else if (item.action === 'insert-after-current') {
+            nextPanels.splice(insertCursor, 0, ...clonedPanels);
+            insertCursor += clonedPanels.length;
+          } else if (item.action === 'append') {
+            nextPanels.push(...clonedPanels);
+          }
+        }
+
+        return {
+          ...proj,
+          characterColors: { ...incomingCharacterColors, ...proj.characterColors },
+          panels: nextPanels,
+        };
+      });
+      showToast(`Merged ${items.length} sequence${items.length === 1 ? '' : 's'} into project`);
+    },
+    [pushUndoSnapshot, safeIndex, showToast]
+  );
+
+  // Reorder panels via Grid View drag-and-drop (fully undoable!)
+  const handleReorderPanels = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      if (fromIndex === toIndex) return;
+      setProject((proj) => {
+        if (
+          fromIndex < 0 ||
+          toIndex < 0 ||
+          fromIndex >= proj.panels.length ||
+          toIndex >= proj.panels.length
+        ) {
+          return proj;
+        }
+        pushUndoSnapshot(proj.panels);
+        const next = [...proj.panels];
+        const [moved] = next.splice(fromIndex, 1);
+        next.splice(toIndex, 0, moved);
+        // Only log in Script Change Log when a panel with actual script text is rearranged
+        const hasScriptText = Boolean(moved.text && moved.text.trim());
+        const nextChanges = hasScriptText
+          ? [
+              makeChangeEntry(
+                'rearranged',
+                `Moved line #${fromIndex + 1} -> #${toIndex + 1}: "${moved.text.trim().slice(0, 60)}"`
+              ),
+              ...(proj.scriptChanges || []),
+            ]
+          : proj.scriptChanges || [];
+        return {
+          ...proj,
+          panels: next,
+          scriptChanges: nextChanges,
+        };
+      });
+      setCurrentIndex((curr) => {
+        if (curr === fromIndex) return toIndex;
+        if (fromIndex < curr && curr <= toIndex) return curr - 1;
+        if (toIndex <= curr && curr < fromIndex) return curr + 1;
+        return curr;
+      });
+      showToast(`Moved panel #${fromIndex + 1} -> #${toIndex + 1}`);
+    },
+    [pushUndoSnapshot, showToast]
+  );
+
+  // Delete current panel -> move its script text & drawing safely into Recycle Bin
+  const handleDeleteCurrentPanel = useCallback(() => {
+    if (!currentPanel) return;
+    const deletedItem: DeletedPanelItem = {
+      id: uuidv4(),
+      originalIndex: safeIndex,
+      panel: currentPanel,
+      deletedAt: new Date().toISOString(),
+    };
+    setProject((proj) => {
+      pushUndoSnapshot(proj.panels);
+      const remaining = proj.panels.filter((_, idx) => idx !== safeIndex);
+      // Keep at least one blank panel so the workspace is never empty
+      const nextPanels =
+        remaining.length > 0
+          ? remaining
+          : [
+              {
+                id: uuidv4(),
+                scriptType: 'action' as const,
+                text: '',
+                normalizedKey: `action||blank-${Date.now()}`,
+                elements: [],
+                durationSeconds: 2.0,
+              },
+            ];
+      const deletedHasText = Boolean(currentPanel.text && currentPanel.text.trim());
+      return {
+        ...proj,
+        panels: nextPanels,
+        deletedPanels: [deletedItem, ...(proj.deletedPanels || [])],
+        scriptChanges: deletedHasText
+          ? [
+              makeChangeEntry(
+                'deleted',
+                `Deleted script line #${safeIndex + 1}`,
+                currentPanel.character
+                  ? `${currentPanel.character}: ${currentPanel.text}`
+                  : currentPanel.text
+              ),
+              ...(proj.scriptChanges || []),
+            ]
+          : proj.scriptChanges || [],
+      };
+    });
+    setCurrentIndex((idx) => Math.max(0, Math.min(idx, project.panels.length - 2)));
+    setSelectedIds(new Set());
+    showToast('Moved panel to Recycle Bin');
+  }, [currentPanel, safeIndex, project.panels.length, showToast]);
+
+  // Restore a deleted panel from Recycle Bin back into the storyboard
+  const handleRestoreDeletedPanel = useCallback(
+    (item: DeletedPanelItem) => {
+      let restoredIdx = 0;
+      setProject((proj) => {
+        const next = [...proj.panels];
+        const targetIdx = Math.max(0, Math.min(item.originalIndex, next.length));
+        restoredIdx = targetIdx;
+        next.splice(targetIdx, 0, item.panel);
+        return {
+          ...proj,
+          panels: next,
+          deletedPanels: (proj.deletedPanels || []).filter((d) => d.id !== item.id),
+        };
+      });
+      setCurrentIndex(restoredIdx);
+      setSelectedIds(new Set());
+      showToast(`Restored panel #${restoredIdx + 1}`);
+    },
+    [showToast]
+  );
+
+  // Record Timing Mode: tap to record duration of current panel and advance to next
+  const startTimingRecording = () => {
+    setIsPlaying(false);
+    setIsRecordingTiming(true);
+    recordStepStartRef.current = performance.now();
+    showToast('Recording timing — tap Space or Right Arrow to advance each panel');
+  };
+
+  const stopTimingRecording = useCallback(() => {
+    if (!isRecordingTiming) return;
+    // Stop immediately without overwriting the current panel or any unrecorded panels
+    setIsRecordingTiming(false);
+    showToast('Timing recording stopped — unrecorded panels kept their timing');
+  }, [isRecordingTiming, showToast]);
+
+  const advanceTimingTap = useCallback(() => {
+    if (!isRecordingTiming) return;
+    const now = performance.now();
+    const elapsedSec = Math.max(0.1, (now - recordStepStartRef.current) / 1000);
+    // Round to tenths decimal place (e.g. 2.4s)
+    const rounded = Math.round(elapsedSec * 10) / 10;
+    recordStepStartRef.current = now;
+
+    setProject((proj) => ({
+      ...proj,
+      panels: proj.panels.map((p, idx) =>
+        idx === safeIndex ? { ...p, durationSeconds: rounded } : p
+      ),
+    }));
+
+    if (safeIndex < project.panels.length - 1) {
+      setCurrentIndex(safeIndex + 1);
+      setSelectedIds(new Set());
+    } else {
+      setIsRecordingTiming(false);
+      showToast('Recorded timing for all panels!');
+    }
+  }, [isRecordingTiming, safeIndex, project.panels.length, showToast]);
+
+  // Playback preview using recorded panel timings
+  useEffect(() => {
+    if (!isPlaying || !currentPanel) return;
+    const ms = Math.max(150, currentPanel.durationSeconds * 1000);
+    playTimerRef.current = window.setTimeout(() => {
+      if (safeIndex < project.panels.length - 1) {
+        setCurrentIndex(safeIndex + 1);
+      } else {
+        setIsPlaying(false);
+      }
+    }, ms);
+    return () => {
+      if (playTimerRef.current) window.clearTimeout(playTimerRef.current);
+    };
+  }, [isPlaying, safeIndex, currentPanel, project.panels.length]);
+
+  // Fullscreen toggle
+  const handleToggleFullscreen = useCallback(async () => {
+    if (window.scriptSketchAPI?.isElectron) {
+      const next = await window.scriptSketchAPI.toggleFullscreen();
+      setIsFullscreen(next);
+    } else {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen?.();
+        setIsFullscreen(true);
+      } else {
+        await document.exitFullscreen?.();
+        setIsFullscreen(false);
+      }
+    }
+  }, []);
+
+  // File actions: Save, Save As, Version Up, Open, Import Script, Import Revised Script
+  const handleSave = useCallback(async () => {
+    const content = JSON.stringify(project, null, 2);
+    if (window.scriptSketchAPI?.isElectron) {
+      const res = await window.scriptSketchAPI.saveProject({
+        filePath: currentFilePath,
+        content,
+      });
+      if (res?.filePath) {
+        setCurrentFilePath(res.filePath);
+        recordRecentFile(res.filePath, project.name);
+        lastSaveTimeRef.current = Date.now();
+        setShowSaveReminder(false);
+        showToast(`Saved: ${res.filePath.split(/[\\/]/).pop()}`);
+      }
+    } else {
+      downloadTextFile(content, `${project.name.replace(/\s+/g, '_')}.sksk`);
+      lastSaveTimeRef.current = Date.now();
+      setShowSaveReminder(false);
+      showToast('Downloaded .sksk project');
+    }
+  }, [project, currentFilePath, showToast]);
+
+  const handleSaveAs = useCallback(async () => {
+    const content = JSON.stringify(project, null, 2);
+    const defaultName = `${project.name.replace(/[^a-zA-Z0-9_-]/g, '_')}_v001.sksk`;
+    if (window.scriptSketchAPI?.isElectron) {
+      const res = await window.scriptSketchAPI.saveProjectAs({ content, defaultName });
+      if (res?.filePath) {
+        setCurrentFilePath(res.filePath);
+        recordRecentFile(res.filePath, project.name);
+        lastSaveTimeRef.current = Date.now();
+        setShowSaveReminder(false);
+        showToast(`Saved As: ${res.filePath.split(/[\\/]/).pop()}`);
+      }
+    } else {
+      downloadTextFile(content, defaultName);
+      lastSaveTimeRef.current = Date.now();
+      setShowSaveReminder(false);
+      showToast('Downloaded .sksk project');
+    }
+  }, [project, showToast]);
+
+  const handleVersionUp = useCallback(async () => {
+    const content = JSON.stringify(project, null, 2);
+    if (window.scriptSketchAPI?.isElectron) {
+      const res = await window.scriptSketchAPI.versionUp({
+        currentFilePath,
+        content,
+        projectName: project.name,
+      });
+      if (res?.filePath) {
+        setCurrentFilePath(res.filePath);
+        lastSaveTimeRef.current = Date.now();
+        setShowSaveReminder(false);
+        showToast(`Versioned up -> ${res.filePath.split(/[\\/]/).pop()}`);
+      }
+    } else {
+      const match = (currentFilePath || `${project.name}_v001.sksk`).match(/^(.*)_v(\d+)/i);
+      const nextNum = match ? parseInt(match[2], 10) + 1 : 2;
+      const base = match ? match[1] : project.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const nextName = `${base}_v${String(nextNum).padStart(3, '0')}.sksk`;
+      setCurrentFilePath(nextName);
+      lastSaveTimeRef.current = Date.now();
+      setShowSaveReminder(false);
+      downloadTextFile(content, nextName);
+      showToast(`Versioned up -> ${nextName}`);
+    }
+  }, [project, currentFilePath, showToast]);
+
+  const applyOpenedProject = (
+    parsed: ScriptSketchProject,
+    filePath: string | null,
+    strategy: ProjectMergeStrategy
+  ) => {
+    const loadedPalette: ProjectPalette =
+      parsed.palette?.greys?.length === 6 && parsed.palette?.colors?.length === 6
+        ? parsed.palette
+        : {
+            greys: [...DEFAULT_PALETTE.greys] as ProjectPalette['greys'],
+            colors: [...DEFAULT_PALETTE.colors] as ProjectPalette['colors'],
+          };
+    const defaultTools = createDefaultToolSettings(loadedPalette);
+    const mergedToolSettings: ProjectToolSettings = {
+      pen: { ...defaultTools.pen, ...parsed.toolSettings?.pen },
+      charcoal: { ...defaultTools.charcoal, ...parsed.toolSettings?.charcoal },
+      'lasso-fill': { ...defaultTools['lasso-fill'], ...parsed.toolSettings?.['lasso-fill'] },
+      'gradient-lasso': { ...defaultTools['gradient-lasso'], ...parsed.toolSettings?.['gradient-lasso'] },
+    };
+
+    if (strategy === 'replace') {
+      setProject({
+        ...parsed,
+        palette: loadedPalette,
+        toolSettings: mergedToolSettings,
+      });
+      setCurrentFilePath(filePath);
+      setWorkingSection(null);
+      setCurrentIndex(0);
+      setSelectedIds(new Set());
+      setUndoStack([]);
+      setRedoStack([]);
+      setShowSplash(false);
+      showToast(`Opened "${parsed.name}" (${parsed.panels.length} panels)`);
+      return;
+    }
+
+    // Merge / Append / Insert strategies (all undoable!)
+    setProject((curr) => {
+      pushUndoSnapshot(curr.panels);
+      const mergedCharColors = { ...parsed.characterColors, ...curr.characterColors };
+      const incomingClones = parsed.panels.map((p) => ({
+        ...p,
+        id: uuidv4(),
+        elements: cloneVectorElements(p.elements, uuidv4, 0, 0),
+      }));
+
+      if (strategy === 'append-end') {
+        return {
+          ...curr,
+          characterColors: mergedCharColors,
+          panels: [...curr.panels, ...incomingClones],
+          drawingTimeSeconds: (curr.drawingTimeSeconds || 0) + (parsed.drawingTimeSeconds || 0),
+        };
+      }
+
+      if (strategy === 'insert-after-current') {
+        const next = [...curr.panels];
+        next.splice(safeIndex + 1, 0, ...incomingClones);
+        return {
+          ...curr,
+          characterColors: mergedCharColors,
+          panels: next,
+          drawingTimeSeconds: (curr.drawingTimeSeconds || 0) + (parsed.drawingTimeSeconds || 0),
+        };
+      }
+
+      // Line-matched merge (keep-current or prefer-incoming)
+      const incomingByKey = new Map<string, StoryboardPanel[]>();
+      for (const ip of incomingClones) {
+        const list = incomingByKey.get(ip.normalizedKey) || [];
+        list.push(ip);
+        incomingByKey.set(ip.normalizedKey, list);
+      }
+
+      let updatedCount = 0;
+      const mergedPanels = curr.panels.map((cp) => {
+        const candidates = incomingByKey.get(cp.normalizedKey);
+        if (!candidates || candidates.length === 0) return cp;
+        const match = candidates.shift()!;
+        if (match.elements.length === 0) return cp;
+
+        if (strategy === 'merge-prefer-incoming' || cp.elements.length === 0) {
+          updatedCount++;
+          return {
+            ...cp,
+            elements: match.elements,
+            durationSeconds: match.durationSeconds || cp.durationSeconds,
+          };
+        }
+        return cp;
+      });
+
+      showToast(`Merged "${parsed.name}" — updated ${updatedCount} panel drawing(s)`);
+      return {
+        ...curr,
+        characterColors: mergedCharColors,
+        panels: mergedPanels,
+      };
+    });
+
+    if (strategy === 'append-end') {
+      showToast(`Appended ${parsed.panels.length} panels from "${parsed.name}"`);
+    } else if (strategy === 'insert-after-current') {
+      showToast(`Inserted ${parsed.panels.length} panels after #${safeIndex + 1}`);
+    }
+    setShowSplash(false);
+  };
+
+  const loadProjectContent = (content: string, filePath: string | null) => {
+    try {
+      const parsed = JSON.parse(content) as ScriptSketchProject;
+      if (!Array.isArray(parsed.panels)) throw new Error('Invalid project file');
+      const fileName = (filePath || parsed.name || 'Project.sksk').split(/[\\/]/).pop() || 'Project.sksk';
+
+      // If opened from Splash Screen, open directly; if a project is already open, offer Merge / Open options!
+      if (showSplash) {
+        applyOpenedProject(parsed, filePath, 'replace');
+      } else {
+        setPendingMergeFile({ project: parsed, filePath, fileName });
+      }
+    } catch (err) {
+      showToast(`Failed to open project: ${(err as Error).message}`);
+    }
+  };
+
+  const handleOpenProject = async () => {
+    setShowFileMenu(false);
+    if (window.scriptSketchAPI?.isElectron) {
+      const res = await window.scriptSketchAPI.openProject();
+      if (res) {
+        recordRecentFile(res.filePath);
+        loadProjectContent(res.content, res.filePath);
+      }
+    } else {
+      projectInputRef.current?.click();
+    }
+  };
+
+  const handleOpenRecentFile = async (filePath: string) => {
+    if (window.scriptSketchAPI?.openProjectByPath) {
+      const res = await window.scriptSketchAPI.openProjectByPath(filePath);
+      if (res) {
+        recordRecentFile(res.filePath);
+        loadProjectContent(res.content, res.filePath);
+      } else {
+        showToast('Recent file could not be found on disk');
+      }
+    } else {
+      showToast('Opening recent files by path requires the desktop app');
+    }
+  };
+
+  const applyImportedScript = (content: string, fileName: string, _isRevision: boolean) => {
+    const parsed = parseScreenplay(content, fileName);
+    if (parsed.lines.length === 0) {
+      showToast('No screenplay lines detected in file.');
+      return;
+    }
+
+    // Always compare against current script: imported script takes priority and becomes the true script,
+    // matching lines keep their existing drawings, and orphaned drawings are offloaded to the Scrap Bin (not kept in memory)!
+    const hasExistingDrawings = project.panels.some((p) => p.elements.length > 0);
+    if (hasExistingDrawings) {
+      const diff = mergeRevisedScript(project.panels, parsed.lines);
+      const nextColors = assignCharacterColors(parsed.lines, project.characterColors);
+      const titleFromFile = fileName.replace(/\.(fountain|fdx|txt)$/i, '');
+      setProject((proj) => {
+        pushUndoSnapshot(proj.panels);
+        return {
+          ...proj,
+          name: parsed.title || titleFromFile || proj.name,
+          characterColors: nextColors,
+          panels: diff.panels,
+          scrapBin: [], // kept offloaded on disk, not in live project memory
+        };
+      });
+      if (diff.newScrapItems.length > 0) {
+        void appendOffloadedScrap(diff.newScrapItems);
+      }
+      setWorkingSection(null);
+      setCurrentIndex(0);
+      setSelectedIds(new Set());
+      setShowSplash(false);
+      showToast(
+        `Imported "${fileName}": ${diff.stats.matched} drawings matched, ${diff.stats.added} new lines, ${diff.stats.movedToScrap} sent to Scrap Bin`
+      );
+      return;
+    }
+
+    const nextColors = assignCharacterColors(parsed.lines, {});
+    const panels: StoryboardPanel[] = parsed.lines.map((line) => ({
+      id: uuidv4(),
+      scriptType: line.scriptType,
+      character: line.character,
+      isFirstDialogueLine: line.isFirstDialogueLine,
+      text: line.text,
+      normalizedKey: line.normalizedKey,
+      paragraphId: line.paragraphId,
+      sequenceCode: line.sequenceCode,
+      elements: [],
+      durationSeconds: 2.0,
+    }));
+    const titleFromFile = fileName.replace(/\.(fountain|fdx|pdf|txt)$/i, '');
+    setProject((proj) => ({
+      ...proj,
+      name: parsed.title || titleFromFile || proj.name,
+      characterColors: nextColors,
+      panels,
+      scrapBin: [],
+      drawingTimeSeconds: 0,
+      sceneDrawingTimeSeconds: {},
+    }));
+    setCurrentFilePath(null);
+    setWorkingSection(null);
+    setCurrentIndex(0);
+    setSelectedIds(new Set());
+    setUndoStack([]);
+    setRedoStack([]);
+    setShowSplash(false);
+    showToast(`Imported "${fileName}" -> ${panels.length} storyboard panels`);
+  };
+
+  const handleImportScript = async (isRevision: boolean) => {
+    setShowFileMenu(false);
+    if (window.scriptSketchAPI?.isElectron) {
+      const res = await window.scriptSketchAPI.openScript();
+      if (res) applyImportedScript(res.content, res.fileName, isRevision);
+    } else {
+      if (isRevision) revisionInputRef.current?.click();
+      else scriptInputRef.current?.click();
+    }
+  };
+
+  const handleExportPdf = async (opts: PdfExportOptions) => {
+    setShowPdfModal(false);
+    setPdfOptions(opts);
+    showToast('Rendering Miyazaki Storyboard PDF...');
+    const res = await exportMiyazakiPdf(project, opts);
+    if (res?.filePath) showToast(`Exported PDF: ${res.filePath.split(/[\\/]/).pop()}`);
+    else if (res?.downloaded) showToast('Exported Miyazaki Storyboard PDF');
+  };
+
+  const handleExportImageSequence = async (opts: ImageSequenceExportOptions) => {
+    setShowImageSeqModal(false);
+    setImageSeqOptions(opts);
+    showToast(`Exporting ${project.panels.length} PNG frames...`);
+    const res = await exportImageSequence(project, opts);
+    if (res?.exportDir) {
+      showToast(`Exported ${res.count} PNGs to: ${res.exportDir.split(/[\\/]/).pop()}`);
+    } else if (res?.downloaded) {
+      showToast('Downloaded PNG frame');
+    }
+  };
+
+  const handleExportEditTimeline = async (opts: EditTimelineExportOptions) => {
+    setShowEditExportModal(false);
+    setEditExportOptions(opts);
+    showToast('Exporting edit timeline (.otio / .xml) & frames...');
+    const res = await exportEditTimeline(project, opts);
+    if (res?.exportDir) {
+      showToast(`Exported edit to: ${res.exportDir.split(/[\\/]/).pop()}`);
+    } else if (res?.downloaded) {
+      showToast('Downloaded edit timeline file(s)');
+    }
+  };
+
+  // Keyboard shortcuts (Left/Right arrows, Tab sparse mode, Ctrl+C/V/Z/Y/S, tools)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isTypingElement(e.target)) return;
+
+      // Timing record mode capture
+      if (isRecordingTiming) {
+        if (e.code === 'Space' || e.key === 'ArrowRight') {
+          e.preventDefault();
+          advanceTimingTap();
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          stopTimingRecording();
+          return;
+        }
+      }
+
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        goToPanel(safeIndex + 1);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goToPanel(safeIndex - 1);
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        setSparseMode((v) => !v);
+      } else if (e.key === 'F5') {
+        e.preventDefault();
+        setShowPitchMode((v) => !v);
+      } else if (e.key === 'F11') {
+        e.preventDefault();
+        handleToggleFullscreen();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        handleCopy();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        handlePaste();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if (
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z')
+      ) {
+        e.preventDefault();
+        handleRedo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (e.shiftKey) handleSaveAs();
+        else handleSave();
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedIds.size > 0) {
+          e.preventDefault();
+          handleDeleteSelected();
+        }
+      } else if (!e.ctrlKey && !e.metaKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'b' || k === 'p') setTool('pen');
+        else if (k === 'c') setTool('charcoal');
+        else if (k === 'l') setTool('lasso-fill');
+        else if (k === 'd') setTool('gradient-lasso');
+        else if (k === 'e') setTool('eraser');
+        else if (k === 's') setTool('select');
+        else if (k === 'h') setTool('pan');
+        else if (k === 'o') setOnionSkin((o) => ({ ...o, enabled: !o.enabled }));
+        else if (k === 'g') setShowGridView((v) => !v);
+        else if (k === 'u') setShowOutlineView((v) => !v);
+        else if (k === 't') setShowScriptMode((v) => !v);
+        else if (k === '=' || k === '+') setZoom((z) => Math.min(8, z * 1.15));
+        else if (k === '-') setZoom((z) => Math.max(0.25, z * 0.87));
+        else if (k === '0') {
+          setZoom(1);
+          setPan({ x: 0, y: 0 });
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    isRecordingTiming,
+    advanceTimingTap,
+    stopTimingRecording,
+    goToPanel,
+    safeIndex,
+    handleToggleFullscreen,
+    handleCopy,
+    handlePaste,
+    handleUndo,
+    handleRedo,
+    handleSave,
+    handleSaveAs,
+    handleDeleteSelected,
+    selectedIds.size,
+  ]);
+
+  const openSwatchEditor = (group: 'greys' | 'colors', index: number) => {
+    setEditingSwatch({ group, index });
+    setTimeout(() => colorPickerRef.current?.click(), 0);
+  };
+
+  const handleSwatchColorPick = (newHex: string) => {
+    if (!editingSwatch) return;
+    setProject((proj) => {
+      const nextPalette: ProjectPalette = {
+        greys: [...proj.palette.greys] as ProjectPalette['greys'],
+        colors: [...proj.palette.colors] as ProjectPalette['colors'],
+      };
+      nextPalette[editingSwatch.group][editingSwatch.index] = newHex;
+      return { ...proj, palette: nextPalette };
+    });
+    setColor(newHex);
+  };
+
+  const currentCharColor =
+    currentPanel?.character ? project.characterColors[currentPanel.character] : undefined;
+
+  return (
+    <div style={{ position: 'relative', width: '100vw', height: '100vh', overflow: 'hidden' }}>
+      {/* SPLASH SCREEN */}
+      {showSplash && (
+        <SplashScreen
+          recentFiles={recentFiles}
+          cloudConfig={cloudConfig}
+          onUpdateCloudConfig={handleUpdateCloudConfig}
+          onOpenRecentFile={handleOpenRecentFile}
+          onOpenProject={handleOpenProject}
+          onImportScript={() => handleImportScript(false)}
+          onStartSample={() => {
+            setProject(createInitialProject());
+            setCurrentFilePath(null);
+            setCurrentIndex(0);
+            setSelectedIds(new Set());
+            setUndoStack([]);
+            setRedoStack([]);
+            setShowSplash(false);
+          }}
+        />
+      )}
+
+      {/* MAIN VECTOR DRAWING CANVAS */}
+      {currentPanel && (
+        <VectorCanvas
+          elements={currentPanel.elements}
+          prevElements={prevPanel?.elements}
+          nextElements={nextPanel?.elements}
+          aspectRatio={aspectPreset.ratio}
+          tool={tool}
+          color={color}
+          brushSize={brushSize}
+          smoothing={smoothing}
+          fillOpacity={fillOpacity}
+          pressureEnabled={pressureEnabled}
+          onionSkin={onionSkin}
+          selectedIds={selectedIds}
+          onSelectedIdsChange={setSelectedIds}
+          onChangeElements={handleUpdateCurrentElements}
+          zoom={zoom}
+          pan={pan}
+          onZoomChange={setZoom}
+          onPanChange={setPan}
+          durationSeconds={currentPanel.durationSeconds}
+          isRecordingTiming={isRecordingTiming}
+          backgroundElements={currentPanel.backgroundElements || []}
+          onChangeBackgroundElements={handleUpdateCurrentBackgroundElements}
+          sketchElements={currentPanel.sketchElements || []}
+          sketchLayerEnabled={Boolean(project.sketchModeEnabled)}
+          sketchLayerOpacity={project.sketchLayerOpacity ?? 0.35}
+          activeLayer={
+            activeDrawLayer === 'sketch' && !project.sketchModeEnabled
+              ? 'character'
+              : activeDrawLayer
+          }
+          onChangeSketchElements={handleUpdateCurrentSketchElements}
+          perspectiveGuide={currentPanel.perspectiveGuide}
+          isEditingPerspective={isEditingPerspective}
+          onChangePerspectiveGuide={handleUpdateCurrentPerspectiveGuide}
+        />
+      )}
+
+      {/* HIDDEN INPUTS FOR BROWSER FALLBACK & PALETTE SWATCH CUSTOMIZATION */}
+      <input
+        ref={scriptInputRef}
+        type="file"
+        accept=".fountain,.fdx,.pdf,.txt"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (!f) return;
+          f.text().then((txt) => applyImportedScript(txt, f.name, false));
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={revisionInputRef}
+        type="file"
+        accept=".fountain,.fdx,.pdf,.txt"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (!f) return;
+          f.text().then((txt) => applyImportedScript(txt, f.name, true));
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={projectInputRef}
+        type="file"
+        accept=".sksk,.scriptsketch,.json"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (!f) return;
+          f.text().then((txt) => loadProjectContent(txt, f.name));
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={colorPickerRef}
+        type="color"
+        style={{ position: 'fixed', opacity: 0, pointerEvents: 'none' }}
+        value={
+          editingSwatch
+            ? project.palette[editingSwatch.group][editingSwatch.index]
+            : color
+        }
+        onChange={(e) => handleSwatchColorPick(e.target.value)}
+      />
+
+      {/* CONSISTENT TOP-RIGHT MODE SWITCHER ACROSS DRAW, GRID, OUTLINE, SCRIPT, AND PITCH */}
+      {!showSplash && !showPitchMode && (
+        <div
+          className="ss-panel-bar"
+          style={{
+            position: 'fixed',
+            top: 10,
+            right: 14,
+            zIndex: 55,
+            borderRadius: 9,
+            padding: '3px 4px',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 2,
+          }}
+        >
+          <button
+            className={`ss-btn ${
+              !showGridView && !showOutlineView && !showScriptMode ? 'ss-btn-active' : ''
+            }`}
+            style={{ padding: '4px 8px', fontSize: 11.5, fontWeight: 600 }}
+            onClick={() => {
+              setShowGridView(false);
+              setShowOutlineView(false);
+              setShowScriptMode(false);
+            }}
+            title="Draw Mode"
+          >
+            <PenTool size={13} /> Draw
+          </button>
+          <button
+            className={`ss-btn ${showGridView ? 'ss-btn-active' : ''}`}
+            style={{ padding: '4px 8px', fontSize: 11.5, fontWeight: 600 }}
+            onClick={() => {
+              setShowOutlineView(false);
+              setShowScriptMode(false);
+              setShowGridView(true);
+            }}
+            title="Grid Mode (G)"
+          >
+            <Grid2x2 size={13} /> Grid
+          </button>
+          <button
+            className={`ss-btn ${showOutlineView ? 'ss-btn-active' : ''}`}
+            style={{ padding: '4px 8px', fontSize: 11.5, fontWeight: 600 }}
+            onClick={() => {
+              setShowGridView(false);
+              setShowScriptMode(false);
+              setShowOutlineView(true);
+            }}
+            title="Outline Mode (U)"
+          >
+            <ListTree size={13} /> Outline
+          </button>
+          <button
+            className={`ss-btn ${showScriptMode ? 'ss-btn-active' : ''}`}
+            style={{ padding: '4px 8px', fontSize: 11.5, fontWeight: 600 }}
+            onClick={() => {
+              setShowGridView(false);
+              setShowOutlineView(false);
+              setShowScriptMode(true);
+            }}
+            title="Script Mode (T)"
+          >
+            <FileText size={13} /> Script
+          </button>
+          <button
+            className="ss-btn"
+            style={{ padding: '4px 8px', fontSize: 11.5, fontWeight: 600 }}
+            onClick={() => {
+              setIsPlaying(false);
+              setIsRecordingTiming(false);
+              setShowPitchMode(true);
+            }}
+            title="Pitch Mode (F5)"
+          >
+            <Presentation size={13} /> Pitch
+          </button>
+        </div>
+      )}
+
+      {/* SPARSE / ZEN MODE FLOATING UNHIDE BUTTON */}
+      {sparseMode && !showGridView && (
+        <button
+          className="ss-panel-bar ss-btn"
+          style={{ position: 'fixed', top: 13, right: 110, zIndex: 35, borderRadius: 8 }}
+          onClick={() => setSparseMode(false)}
+          title="Show Interface (Tab)"
+        >
+          <Eye size={14} /> Show UI (Tab)
+        </button>
+      )}
+
+      {/* UNIFIED TOP BAR — IDENTICAL ACROSS DRAW, GRID, OUTLINE, AND SCRIPT MODES! */}
+      {!sparseMode && !showSplash && !showPitchMode && (
+        <div
+          className="ss-panel-bar"
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 52,
+            zIndex: 52,
+            borderRadius: 0,
+            borderTop: 'none',
+            borderLeft: 'none',
+            borderRight: 'none',
+            borderBottom: '1px solid rgba(255,255,255,0.09)',
+            padding: '5px 345px 5px 12px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            flexWrap: 'nowrap',
+          }}
+        >
+          {/* File menu button */}
+          <div style={{ position: 'relative' }}>
+            <button
+              className={`ss-btn ${showFileMenu ? 'ss-btn-active' : ''}`}
+              onClick={() => setShowFileMenu((v) => !v)}
+              style={{ fontWeight: 600 }}
+            >
+              <FileText size={14} /> ScriptSketch
+            </button>
+
+            {showFileMenu && (
+              <div
+                className="ss-panel-bar"
+                style={{
+                  position: 'absolute',
+                  top: '115%',
+                  left: 0,
+                  width: 245,
+                  borderRadius: 9,
+                  padding: 6,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                  boxShadow: '0 14px 36px rgba(0,0,0,0.6)',
+                  zIndex: 60,
+                }}
+              >
+                <button className="ss-btn" style={{ justifyContent: 'flex-start' }} onClick={handleOpenProject}>
+                  <FolderOpen size={14} /> Open / Merge Project (.sksk)...
+                </button>
+                <button
+                  className="ss-btn"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setShowFileMenu(false);
+                    handleSave();
+                  }}
+                >
+                  <Save size={14} /> Save (Ctrl+S)
+                </button>
+                <button
+                  className="ss-btn"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setShowFileMenu(false);
+                    handleSaveAs();
+                  }}
+                >
+                  <Save size={14} /> Save As... (Ctrl+Shift+S)
+                </button>
+                <button
+                  className="ss-btn"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setShowFileMenu(false);
+                    handleVersionUp();
+                  }}
+                >
+                  <GitBranch size={14} /> Version Up (_v++)
+                </button>
+
+                <div style={{ height: 1, background: 'rgba(255,255,255,0.08)', margin: '4px 0' }} />
+
+                <button
+                  className="ss-btn"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => handleImportScript(false)}
+                >
+                  <FilePlus size={14} /> Import Screenplay (.fountain / .fdx / .pdf)
+                </button>
+                <button
+                  className="ss-btn"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => handleImportScript(true)}
+                >
+                  <GitBranch size={14} /> Import Revised Script (Diff)
+                </button>
+
+                <div style={{ height: 1, background: 'rgba(255,255,255,0.08)', margin: '4px 0' }} />
+
+                <button
+                  className="ss-btn"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setShowFileMenu(false);
+                    setShowPdfModal(true);
+                  }}
+                >
+                  <FileDown size={14} /> Export Miyazaki PDF...
+                </button>
+                <button
+                  className="ss-btn"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setShowFileMenu(false);
+                    setShowImageSeqModal(true);
+                  }}
+                >
+                  <Images size={14} /> Export PNG Image Sequence...
+                </button>
+                <button
+                  className="ss-btn"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setShowFileMenu(false);
+                    setShowEditExportModal(true);
+                  }}
+                >
+                  <Film size={14} /> Export Edit (.otio / .xml)...
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="ss-divider" />
+
+          {/* Project Title */}
+          <input
+            className="ss-input"
+            value={project.name}
+            onChange={(e) => setProject((p) => ({ ...p, name: e.target.value }))}
+            style={{ width: 155, fontWeight: 600 }}
+            title="Project Title"
+          />
+
+          {/* Aspect Ratio Selector */}
+          <select
+            className="ss-select"
+            value={project.aspectRatioId}
+            onChange={(e) =>
+              setProject((p) => ({ ...p, aspectRatioId: e.target.value as AspectRatioId }))
+            }
+            title="Hollywood Aspect Ratio"
+          >
+            {ASPECT_RATIOS.map((ar) => (
+              <option key={ar.id} value={ar.id}>
+                {ar.label}
+              </option>
+            ))}
+          </select>
+
+          <div className="ss-divider" />
+
+          {/* Quick Version Up */}
+          <button className="ss-btn" onClick={handleVersionUp} title="Version Up Project File">
+            <GitBranch size={14} /> v++
+          </button>
+
+          <div style={{ flex: 1 }} />
+
+          {/* Working Section indicator pill (click to clear and return to full script) */}
+          {workingSection && (
+            <button
+              className="ss-btn ss-btn-active font-script"
+              onClick={() => {
+                setWorkingSection(null);
+                showToast('Cleared Working Section — showing full script');
+              }}
+              style={{ fontSize: 11, color: '#4ade80' }}
+              title="Active Working Section — click to return to full script"
+            >
+              Section #{navMinIndex + 1}–#{navMaxIndex + 1} ×
+            </button>
+          )}
+
+          {/* Recycle Bin, Scrap Bin, Fullscreen, Hide UI (Mode Switcher lives consistently at top-right!) */}
+          <button
+            className={`ss-btn ${showRecycleBin ? 'ss-btn-active' : ''}`}
+            onClick={() => setShowRecycleBin(true)}
+            title="Recycle Bin (deleted panels & script text)"
+          >
+            <Trash2 size={14} /> Bin
+            {(project.deletedPanels?.length || 0) > 0 && (
+              <span
+                style={{
+                  background: '#f59e0b',
+                  color: '#111114',
+                  borderRadius: 99,
+                  padding: '0 5px',
+                  fontSize: 10,
+                  fontWeight: 700,
+                }}
+              >
+                {project.deletedPanels!.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            className={`ss-btn ${showScrapBin ? 'ss-btn-active' : ''}`}
+            onClick={() => void openScrapBinOnDemand()}
+            title="Scrap Bin (offloaded from memory until opened)"
+          >
+            <Archive size={14} /> Scrap
+            {scrapCount > 0 && (
+              <span
+                style={{
+                  background: '#ef4444',
+                  color: '#fff',
+                  borderRadius: 99,
+                  padding: '0 5px',
+                  fontSize: 10,
+                  fontWeight: 700,
+                }}
+              >
+                {scrapCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            className="ss-btn"
+            onClick={handleToggleFullscreen}
+            title="Full Screen Drawing (F11)"
+          >
+            {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+          </button>
+
+          <button
+            className="ss-btn"
+            onClick={() => setSparseMode(true)}
+            title="Hide UI / Focus Mode (Tab)"
+          >
+            <EyeOff size={14} />
+          </button>
+        </div>
+      )}
+
+      {/* LEFT SPARSE TOOL DOCK (stays in the exact same place in both Drawing Mode & Grid Mode!) */}
+      {!sparseMode && !showOutlineView && !showScriptMode && (
+        <div
+          className="ss-panel-bar"
+          style={{
+            position: 'fixed',
+            left: 12,
+            top: '50%',
+            transform: 'translateY(-50%)',
+            zIndex: 47,
+            borderRadius: 10,
+            padding: 6,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 4,
+          }}
+        >
+          <button
+            className={`ss-btn ${tool === 'pen' ? 'ss-btn-active' : ''}`}
+            onClick={() => setTool('pen')}
+            title="Vector Pen (B / P)"
+          >
+            <PenTool size={16} />
+          </button>
+          <button
+            className={`ss-btn ${tool === 'charcoal' ? 'ss-btn-active' : ''}`}
+            onClick={() => setTool('charcoal')}
+            title="Soft Charcoal Brush (C)"
+          >
+            <Brush size={16} />
+          </button>
+          <button
+            className={`ss-btn ${tool === 'lasso-fill' ? 'ss-btn-active' : ''}`}
+            onClick={() => setTool('lasso-fill')}
+            title="Lasso Fill — smoothed, always behind lines (L)"
+          >
+            <Paintbrush size={16} />
+          </button>
+          <button
+            className={`ss-btn ${tool === 'gradient-lasso' ? 'ss-btn-active' : ''}`}
+            onClick={() => setTool('gradient-lasso')}
+            title="Gradient Lasso — draw shape (hold Shift to add shapes), then drag start→end (D)"
+          >
+            <Blend size={16} />
+          </button>
+          <button
+            className={`ss-btn ${tool === 'eraser' ? 'ss-btn-active' : ''}`}
+            onClick={() => setTool('eraser')}
+            title="Whole-Vector Eraser (E)"
+          >
+            <Eraser size={16} />
+          </button>
+          <button
+            className={`ss-btn ${tool === 'select' ? 'ss-btn-active' : ''}`}
+            onClick={() => setTool('select')}
+            title="Lasso Select Parts for Move / Copy (S)"
+          >
+            <Lasso size={16} />
+          </button>
+          <button
+            className={`ss-btn ${tool === 'pan' ? 'ss-btn-active' : ''}`}
+            onClick={() => setTool('pan')}
+            title="Pan Canvas (H or hold Spacebar)"
+          >
+            <Hand size={16} />
+          </button>
+
+          <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
+
+          {/* Pressure Sensitivity Toggle */}
+          <button
+            className={`ss-btn ${pressureEnabled ? 'ss-btn-active' : ''}`}
+            onClick={() => setPressureEnabled((v) => !v)}
+            title="Wacom Pen Pressure Sensitivity (ON/OFF)"
+            style={{ fontSize: 10, fontWeight: 700, padding: '4px 5px' }}
+          >
+            {pressureEnabled ? 'PR:ON' : 'PR:OFF'}
+          </button>
+
+          {/* Brush Size (or Fill Opacity when Lasso Fill / Gradient Lasso is active) */}
+          {tool === 'lasso-fill' || tool === 'gradient-lasso' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '2px 0' }}>
+              <span style={{ fontSize: 9, color: '#9ca3af' }} title="Fill Opacity">
+                {Math.round(fillOpacity * 100)}%
+              </span>
+              <input
+                type="range"
+                min={0.1}
+                max={1}
+                step={0.05}
+                value={fillOpacity}
+                onChange={(e) => setFillOpacity(Number(e.target.value))}
+                style={{
+                  writingMode: 'vertical-lr',
+                  direction: 'rtl',
+                  height: 58,
+                  width: 18,
+                }}
+                title="Fill / Gradient Opacity (10%–100%)"
+              />
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '2px 0' }}>
+              <span style={{ fontSize: 9, color: '#9ca3af' }}>{brushSize}px</span>
+              <input
+                type="range"
+                min={2}
+                max={28}
+                value={brushSize}
+                onChange={(e) => setBrushSize(Number(e.target.value))}
+                style={{
+                  writingMode: 'vertical-lr',
+                  direction: 'rtl',
+                  height: 58,
+                  width: 18,
+                }}
+                title="Pen Size"
+              />
+            </div>
+          )}
+
+          {/* Vector Line Smoothing */}
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '2px 0' }}>
+            <span style={{ fontSize: 9, color: '#9ca3af' }} title="Vector Line Smoothing">
+              Sm:{smoothing}
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={10}
+              step={1}
+              value={smoothing}
+              onChange={(e) => setSmoothing(Number(e.target.value))}
+              style={{
+                writingMode: 'vertical-lr',
+                direction: 'rtl',
+                height: 54,
+                width: 18,
+              }}
+              title="Auto-Smooth Vector Lines (0 = off, 10 = max)"
+            />
+          </div>
+
+          {/* DRAW LAYERS RIGHT NEXT TO SMOOTHING: Character, Background, and Sketch Mode */}
+          {!showGridView && (
+            <>
+              <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
+
+              {/* Character Layer (primary draw layer, renders ON TOP of Background) */}
+              <button
+                className={`ss-btn ${activeDrawLayer === 'character' ? 'ss-btn-active' : ''}`}
+                onClick={() => setActiveDrawLayer('character')}
+                title="Character Layer (renders on top of Background)"
+                style={{ padding: '4px 5px' }}
+              >
+                <User size={15} />
+              </button>
+
+              {/* Background Layer (renders UNDERNEATH Character) */}
+              <button
+                className={`ss-btn ${activeDrawLayer === 'background' ? 'ss-btn-active' : ''}`}
+                onClick={() => setActiveDrawLayer('background')}
+                title="Background Layer (renders underneath Character)"
+                style={{ padding: '4px 5px' }}
+              >
+                <Mountain size={15} />
+              </button>
+
+              {/* Sketch Mode Layer (faded overlay over Character across all frames) */}
+              <div ref={sketchPopoverWrapRef} style={{ position: 'relative' }}>
+                <button
+                  className={`ss-btn ${
+                    activeDrawLayer === 'sketch' || project.sketchModeEnabled ? 'ss-btn-active' : ''
+                  }`}
+                  onClick={() => {
+                    if (project.sketchModeEnabled) {
+                      setActiveDrawLayer('sketch');
+                    }
+                    setShowSketchPopover((v) => !v);
+                  }}
+                  title="Sketch Layer / Sketch Mode (faded overlay across all frames)"
+                  style={{ padding: '4px 5px', position: 'relative' }}
+                >
+                  <Pencil size={14} />
+                  {project.sketchModeEnabled && (
+                    <span
+                      style={{
+                        position: 'absolute',
+                        top: 2,
+                        right: 2,
+                        width: 5,
+                        height: 5,
+                        borderRadius: '50%',
+                        background: activeDrawLayer === 'sketch' ? '#fde047' : '#a3a3a3',
+                      }}
+                    />
+                  )}
+                </button>
+                {showSketchPopover && currentPanel && (
+                  <div
+                    className="ss-panel-bar"
+                    style={{
+                      position: 'absolute',
+                      left: 'calc(100% + 10px)',
+                      top: -12,
+                      width: 244,
+                      borderRadius: 9,
+                      padding: 12,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 10,
+                      boxShadow: '0 14px 36px rgba(0,0,0,0.6)',
+                      zIndex: 60,
+                      fontSize: 12,
+                    }}
+                  >
+                    <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <span>Sketch Mode (All Frames)</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(project.sketchModeEnabled)}
+                        onChange={(e) => {
+                          const enabled = e.target.checked;
+                          setProject((proj) => ({
+                            ...proj,
+                            sketchModeEnabled: enabled,
+                            sketchLayerOpacity: proj.sketchLayerOpacity ?? 0.35,
+                          }));
+                          if (enabled) setActiveDrawLayer('sketch');
+                          else if (activeDrawLayer === 'sketch') setActiveDrawLayer('character');
+                        }}
+                      />
+                    </label>
+
+                    {project.sketchModeEnabled && (
+                      <>
+                        <div
+                          style={{
+                            display: 'grid',
+                            gridTemplateColumns: '1fr 1fr 1fr',
+                            gap: 3,
+                            background: '#161616',
+                            padding: 3,
+                            borderRadius: 7,
+                          }}
+                        >
+                          <button
+                            className={`ss-btn ${activeDrawLayer === 'background' ? 'ss-btn-active' : ''}`}
+                            style={{ justifyContent: 'center', fontSize: 10.5, padding: '3px 4px' }}
+                            onClick={() => setActiveDrawLayer('background')}
+                          >
+                            BG
+                          </button>
+                          <button
+                            className={`ss-btn ${activeDrawLayer === 'character' ? 'ss-btn-active' : ''}`}
+                            style={{ justifyContent: 'center', fontSize: 10.5, padding: '3px 4px' }}
+                            onClick={() => setActiveDrawLayer('character')}
+                          >
+                            Char
+                          </button>
+                          <button
+                            className={`ss-btn ${activeDrawLayer === 'sketch' ? 'ss-btn-active' : ''}`}
+                            style={{ justifyContent: 'center', fontSize: 10.5, padding: '3px 4px' }}
+                            onClick={() => setActiveDrawLayer('sketch')}
+                          >
+                            Sketch
+                          </button>
+                        </div>
+
+                        <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                            <span>Sketch Opacity</span>
+                            <span>{Math.round((project.sketchLayerOpacity ?? 0.35) * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.1}
+                            max={1}
+                            step={0.05}
+                            value={project.sketchLayerOpacity ?? 0.35}
+                            onChange={(e) => {
+                              const op = Number(e.target.value);
+                              setProject((proj) => ({
+                                ...proj,
+                                sketchLayerOpacity: op,
+                              }));
+                            }}
+                          />
+                        </label>
+
+                        {(currentPanel.sketchElements?.length || 0) > 0 && (
+                          <button
+                            className="ss-btn"
+                            style={{ color: '#f87171', justifyContent: 'center' }}
+                            onClick={() => handleUpdateCurrentSketchElements([], true)}
+                          >
+                            Clear Frame Sketch
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
+
+          <button className="ss-btn" onClick={handleUndo} title="Undo (Ctrl+Z)">
+            <Undo2 size={15} />
+          </button>
+          <button className="ss-btn" onClick={handleRedo} title="Redo (Ctrl+Y)">
+            <Redo2 size={15} />
+          </button>
+          <button className="ss-btn" onClick={handleCopy} title="Copy Selected or Entire Panel (Ctrl+C)">
+            <Copy size={15} />
+          </button>
+          <button
+            className="ss-btn"
+            onClick={handlePaste}
+            disabled={clipboard.length === 0}
+            title="Paste Vectors (Ctrl+V)"
+          >
+            <ClipboardPaste size={15} />
+          </button>
+
+          {/* DRAW-MODE-ONLY TOOLS ON THE LEFT VERTICAL TOOL BAR */}
+          {!showGridView && (
+            <>
+              <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
+
+              {/* Onion Skin Popover (opens to the right of the left tool bar) */}
+              <div ref={onionPopoverWrapRef} style={{ position: 'relative' }}>
+                <button
+                  className={`ss-btn ${onionSkin.enabled ? 'ss-btn-active' : ''}`}
+                  onClick={() => setShowOnionPopover((v) => !v)}
+                  title="Onion Skin Settings (O to toggle)"
+                >
+                  <Layers size={15} />
+                </button>
+                {showOnionPopover && (
+                  <div
+                    className="ss-panel-bar"
+                    style={{
+                      position: 'absolute',
+                      left: 'calc(100% + 10px)',
+                      top: 0,
+                      width: 230,
+                      borderRadius: 9,
+                      padding: 12,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 10,
+                      boxShadow: '0 14px 36px rgba(0,0,0,0.6)',
+                      zIndex: 60,
+                      fontSize: 12,
+                    }}
+                  >
+                    <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <span>Enable Onion Skin</span>
+                      <input
+                        type="checkbox"
+                        checked={onionSkin.enabled}
+                        onChange={(e) =>
+                          setOnionSkin((o) => ({ ...o, enabled: e.target.checked }))
+                        }
+                      />
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <span>
+                        <input
+                          type="checkbox"
+                          checked={onionSkin.showPrev}
+                          onChange={(e) =>
+                            setOnionSkin((o) => ({ ...o, showPrev: e.target.checked }))
+                          }
+                          style={{ marginRight: 6 }}
+                        />
+                        Previous Tint
+                      </span>
+                      <input
+                        type="color"
+                        value={onionSkin.prevColor}
+                        onChange={(e) =>
+                          setOnionSkin((o) => ({ ...o, prevColor: e.target.value }))
+                        }
+                      />
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <span>
+                        <input
+                          type="checkbox"
+                          checked={onionSkin.showNext}
+                          onChange={(e) =>
+                            setOnionSkin((o) => ({ ...o, showNext: e.target.checked }))
+                          }
+                          style={{ marginRight: 6 }}
+                        />
+                        Next Tint
+                      </span>
+                      <input
+                        type="color"
+                        value={onionSkin.nextColor}
+                        onChange={(e) =>
+                          setOnionSkin((o) => ({ ...o, nextColor: e.target.value }))
+                        }
+                      />
+                    </label>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span>Opacity</span>
+                        <span>{Math.round(onionSkin.opacity * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.05}
+                        max={0.85}
+                        step={0.05}
+                        value={onionSkin.opacity}
+                        onChange={(e) =>
+                          setOnionSkin((o) => ({ ...o, opacity: Number(e.target.value) }))
+                        }
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              {/* Per-Panel 1/2/3-Point Perspective Guide */}
+              <div ref={perspectivePopoverWrapRef} style={{ position: 'relative' }}>
+                <button
+                  className={`ss-btn ${
+                    currentPanel?.perspectiveGuide?.visible || isEditingPerspective ? 'ss-btn-active' : ''
+                  }`}
+                  onClick={() => setShowPerspectivePopover((v) => !v)}
+                  title="Per-panel 1/2/3-point Perspective Guide"
+                >
+                  <Compass size={15} />
+                </button>
+                {showPerspectivePopover && currentPanel && (
+                  <div
+                    className="ss-panel-bar"
+                    style={{
+                      position: 'absolute',
+                      left: 'calc(100% + 10px)',
+                      top: 0,
+                      width: 248,
+                      borderRadius: 9,
+                      padding: 12,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 10,
+                      boxShadow: '0 14px 36px rgba(0,0,0,0.6)',
+                      zIndex: 60,
+                      fontSize: 12,
+                    }}
+                  >
+                    <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <span>Show Perspective Guide</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(currentPanel.perspectiveGuide?.visible)}
+                        onChange={(e) => {
+                          const prev = currentPanel.perspectiveGuide || {
+                            visible: false,
+                            opacity: 0.35,
+                            points: [],
+                          };
+                          handleUpdateCurrentPerspectiveGuide({
+                            ...prev,
+                            visible: e.target.checked,
+                          });
+                        }}
+                      />
+                    </label>
+
+                    <button
+                      className={`ss-btn ${isEditingPerspective ? 'ss-btn-active' : ''}`}
+                      style={{ justifyContent: 'center', fontWeight: 600 }}
+                      onClick={() => {
+                        const nextEdit = !isEditingPerspective;
+                        setIsEditingPerspective(nextEdit);
+                        if (nextEdit && !currentPanel.perspectiveGuide?.visible) {
+                          const prev = currentPanel.perspectiveGuide || {
+                            visible: true,
+                            opacity: 0.35,
+                            points: [],
+                          };
+                          handleUpdateCurrentPerspectiveGuide({ ...prev, visible: true });
+                        }
+                      }}
+                    >
+                      {isEditingPerspective ? 'Done Placing Points' : 'Place / Drag Vanishing Points'}
+                    </button>
+
+                    <div style={{ fontSize: 10.5, color: '#999999', lineHeight: 1.35 }}>
+                      Click canvas to add Point 1, 2, or 3. Drag any point handle to adjust.
+                    </div>
+
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span>Guide Fade</span>
+                        <span>{Math.round((currentPanel.perspectiveGuide?.opacity ?? 0.35) * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.05}
+                        max={1}
+                        step={0.05}
+                        value={currentPanel.perspectiveGuide?.opacity ?? 0.35}
+                        onChange={(e) => {
+                          const prev = currentPanel.perspectiveGuide || {
+                            visible: true,
+                            opacity: 0.35,
+                            points: [],
+                          };
+                          handleUpdateCurrentPerspectiveGuide({
+                            ...prev,
+                            opacity: Number(e.target.value),
+                          });
+                        }}
+                      />
+                    </label>
+
+                    {(currentPanel.perspectiveGuide?.points?.length || 0) > 0 && (
+                      <button
+                        className="ss-btn"
+                        style={{ color: '#f87171', justifyContent: 'center' }}
+                        onClick={() => {
+                          const prev = currentPanel.perspectiveGuide || {
+                            visible: false,
+                            opacity: 0.35,
+                            points: [],
+                          };
+                          handleUpdateCurrentPerspectiveGuide({ ...prev, points: [] });
+                        }}
+                      >
+                        Clear Vanishing Points
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
+
+              {/* Record Timing & Play Preview */}
+              {!isRecordingTiming ? (
+                <button
+                  className="ss-btn"
+                  onClick={startTimingRecording}
+                  title="Record Timing Mode — tap through drawings to record durations"
+                >
+                  <Circle size={14} color="#ef4444" fill="#ef4444" />
+                </button>
+              ) : (
+                <button
+                  className="ss-btn ss-btn-danger"
+                  onClick={stopTimingRecording}
+                  title="Stop Recording Timing"
+                >
+                  <Square size={14} />
+                </button>
+              )}
+
+              <button
+                className={`ss-btn ${isPlaying ? 'ss-btn-active' : ''}`}
+                onClick={() => {
+                  setIsRecordingTiming(false);
+                  setIsPlaying((v) => !v);
+                }}
+                title="Play Timed Animatic Preview"
+              >
+                {isPlaying ? <Square size={14} /> : <Play size={14} />}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* RIGHT SPARSE PALETTE DOCK: 6 SHADES OF GREY + 6 COLORS (same place in Drawing & Grid Mode!) */}
+      {!sparseMode && !showOutlineView && !showScriptMode && (
+        <div
+          className="ss-panel-bar"
+          style={{
+            position: 'fixed',
+            right: 12,
+            top: '50%',
+            transform: 'translateY(-50%)',
+            zIndex: 47,
+            borderRadius: 10,
+            padding: 8,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            alignItems: 'center',
+          }}
+          title="Click to select color. Double-click or right-click a swatch to customize (saved with project)."
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            {project.palette.greys.map((hex, i) => (
+              <button
+                key={`g-${i}`}
+                onClick={() => setColor(hex)}
+                onDoubleClick={() => openSwatchEditor('greys', i)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  openSwatchEditor('greys', i);
+                }}
+                style={{
+                  width: 22,
+                  height: 22,
+                  borderRadius: '50%',
+                  background: hex,
+                  border:
+                    color === hex
+                      ? '2.5px solid #38bdf8'
+                      : '1px solid rgba(255,255,255,0.28)',
+                  boxShadow: color === hex ? '0 0 0 2px rgba(56,189,248,0.35)' : 'none',
+                }}
+                title={`Grey ${i + 1} (${hex}) — double-click to edit`}
+              />
+            ))}
+          </div>
+
+          <div style={{ width: 18, height: 1, background: 'rgba(255,255,255,0.14)' }} />
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            {project.palette.colors.map((hex, i) => (
+              <button
+                key={`c-${i}`}
+                onClick={() => setColor(hex)}
+                onDoubleClick={() => openSwatchEditor('colors', i)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  openSwatchEditor('colors', i);
+                }}
+                style={{
+                  width: 22,
+                  height: 22,
+                  borderRadius: '50%',
+                  background: hex,
+                  border:
+                    color === hex
+                      ? '2.5px solid #38bdf8'
+                      : '1px solid rgba(255,255,255,0.28)',
+                  boxShadow: color === hex ? '0 0 0 2px rgba(56,189,248,0.35)' : 'none',
+                }}
+                title={`Color ${i + 1} (${hex}) — double-click to edit`}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* SOFT-FADING 5-PANEL FLIP CAROUSEL ABOVE BOTTOM SCRIPT BAR */}
+      {!showSplash && !showGridView && !showOutlineView && currentPanel && (
+        <FlipCarousel
+          panels={project.panels}
+          currentIndex={safeIndex}
+          aspectRatio={aspectPreset.ratio}
+          onSelectPanel={(idx) => goToPanel(idx)}
+        />
+      )}
+
+      {/* BOTTOM SCRIPT LINE & PANEL STEPPER (always visible even in sparse mode, ultra-clean) */}
+      {currentPanel && (
+        <div
+          className="ss-panel-bar"
+          style={{
+            position: 'fixed',
+            bottom: 12,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            width: 'min(860px, calc(100vw - 28px))',
+            zIndex: 25,
+            borderRadius: 10,
+            padding: '8px 12px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+          }}
+        >
+          {/* Prev / Next arrows */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+            <button
+              className="ss-btn"
+              onClick={() => goToPanel(safeIndex - 1)}
+              disabled={safeIndex === 0}
+              title="Previous Panel (Left Arrow)"
+            >
+              <ChevronLeft size={18} />
+            </button>
+            <span
+              className="font-script"
+              style={{ fontSize: 12, minWidth: 58, textAlign: 'center', color: '#a1a1aa' }}
+            >
+              {safeIndex + 1} / {project.panels.length}
+            </span>
+            <button
+              className="ss-btn"
+              onClick={() => goToPanel(safeIndex + 1)}
+              disabled={safeIndex >= project.panels.length - 1}
+              title="Next Panel (Right Arrow)"
+            >
+              <ChevronRight size={18} />
+            </button>
+            {!sparseMode && (
+              <>
+                <div className="ss-divider" />
+                <div style={{ position: 'relative' }}>
+                  <button
+                    className={`ss-btn ${showAddPanelMenu ? 'ss-btn-active' : ''}`}
+                    onClick={() => setShowAddPanelMenu((v) => !v)}
+                    title="Add Panel After Current (Same Line or Blank)"
+                  >
+                    <Plus size={15} />
+                  </button>
+                  {showAddPanelMenu && (
+                    <div
+                      className="ss-panel-bar"
+                      style={{
+                        position: 'absolute',
+                        bottom: '125%',
+                        left: 0,
+                        width: 220,
+                        borderRadius: 9,
+                        padding: 5,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 3,
+                        boxShadow: '0 12px 32px rgba(0,0,0,0.65)',
+                        zIndex: 60,
+                      }}
+                    >
+                      <button
+                        className="ss-btn ss-btn-active"
+                        style={{ justifyContent: 'flex-start', textAlign: 'left' }}
+                        onClick={() => handleAddPanelAfter('same-line')}
+                      >
+                        <Plus size={13} /> Same Line (split words)
+                      </button>
+                      <button
+                        className="ss-btn"
+                        style={{ justifyContent: 'flex-start', textAlign: 'left' }}
+                        onClick={() => handleAddPanelAfter('blank')}
+                      >
+                        <Plus size={13} /> Blank Panel (no text)
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <button
+                  className="ss-btn"
+                  onClick={handleDuplicateCurrentPanel}
+                  title="Duplicate Current Panel"
+                >
+                  <CopyPlus size={14} />
+                </button>
+                <div style={{ position: 'relative' }}>
+                  <button
+                    className={`ss-btn ${showPanelNotePopover ? 'ss-btn-active' : ''}`}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      const selText = window.getSelection()?.toString().trim() || '';
+                      setPanelNoteExcerpt(selText || currentPanel?.text?.slice(0, 72) || undefined);
+                      setShowPanelNotePopover((v) => !v);
+                    }}
+                    title="Add Note for this Panel or Highlighted Text"
+                  >
+                    <ListTodo size={14} />
+                  </button>
+                  {showPanelNotePopover && (
+                    <div
+                      className="ss-panel-bar"
+                      style={{
+                        position: 'absolute',
+                        bottom: '130%',
+                        left: 0,
+                        width: 270,
+                        borderRadius: 9,
+                        padding: 10,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 7,
+                        boxShadow: '0 12px 32px rgba(0,0,0,0.68)',
+                        zIndex: 62,
+                      }}
+                    >
+                      <div style={{ fontSize: 11, color: '#a3a3a3' }}>
+                        Note for Panel #{safeIndex + 1}
+                        {panelNoteExcerpt ? ` · “${panelNoteExcerpt.slice(0, 34)}”` : ''}
+                      </div>
+                      <textarea
+                        className="ss-input"
+                        value={panelNoteDraft}
+                        onChange={(e) => setPanelNoteDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey && panelNoteDraft.trim()) {
+                            e.preventDefault();
+                            handleAddNote(
+                              panelNoteDraft.trim(),
+                              currentPanel?.id,
+                              safeIndex,
+                              panelNoteExcerpt
+                            );
+                            setPanelNoteDraft('');
+                            setShowPanelNotePopover(false);
+                          } else if (e.key === 'Escape') {
+                            setShowPanelNotePopover(false);
+                          }
+                        }}
+                        rows={3}
+                        placeholder="Headline (first line)&#10;Details on next lines (Shift+Enter)..."
+                        autoFocus
+                        style={{ fontSize: 12, padding: '5px 8px', resize: 'vertical' }}
+                      />
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 5 }}>
+                        <button
+                          className="ss-btn"
+                          style={{ padding: '2px 8px', fontSize: 11 }}
+                          onClick={() => setShowPanelNotePopover(false)}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          className="ss-btn ss-btn-active"
+                          style={{ padding: '2px 9px', fontSize: 11 }}
+                          disabled={!panelNoteDraft.trim()}
+                          onClick={() => {
+                            if (!panelNoteDraft.trim()) return;
+                            handleAddNote(
+                              panelNoteDraft.trim(),
+                              currentPanel?.id,
+                              safeIndex,
+                              panelNoteExcerpt
+                            );
+                            setPanelNoteDraft('');
+                            setShowPanelNotePopover(false);
+                          }}
+                        >
+                          Add
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <button
+                  className="ss-btn"
+                  onClick={handleDeleteCurrentPanel}
+                  title="Delete Current Panel (moves to Recycle Bin)"
+                  style={{ color: '#f87171' }}
+                >
+                  <Trash2 size={14} />
+                </button>
+              </>
+            )}
+          </div>
+
+          {/* Script Line Display (double-click or click Pencil to edit text / dialogue / slugline inline) */}
+          <div
+            className="font-script"
+            onDoubleClick={() => {
+              if (!isEditingBottomScript) {
+                setBottomTextDraft(currentPanel.text);
+                setBottomCharDraft(currentPanel.character || '');
+                setIsEditingBottomScript(true);
+              }
+            }}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              paddingLeft: 10,
+              borderLeft: currentCharColor
+                ? `3px solid ${currentCharColor}`
+                : currentPanel.scriptType === 'slugline'
+                ? '3px solid #facc15'
+                : '3px solid rgba(255,255,255,0.2)',
+            }}
+          >
+            {isEditingBottomScript ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {currentPanel.scriptType === 'dialogue' && (
+                  <input
+                    className="ss-input font-script"
+                    value={bottomCharDraft}
+                    onChange={(e) => setBottomCharDraft(e.target.value)}
+                    placeholder="CHARACTER"
+                    style={{ width: 110, fontSize: 11.5, fontWeight: 700 }}
+                  />
+                )}
+                <input
+                  className="ss-input font-script"
+                  value={bottomTextDraft}
+                  onChange={(e) => setBottomTextDraft(e.target.value)}
+                  autoFocus
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setIsEditingBottomScript(false);
+                    } else if (e.key === 'Enter') {
+                      handleUpdatePanelScript(currentPanel.id, {
+                        text: bottomTextDraft,
+                        character:
+                          currentPanel.scriptType === 'dialogue' ? bottomCharDraft : undefined,
+                      });
+                      setIsEditingBottomScript(false);
+                    }
+                  }}
+                  style={{ flex: 1, fontSize: 12.5 }}
+                />
+                <button
+                  className="ss-btn ss-btn-active"
+                  style={{ padding: '4px 8px', fontSize: 11 }}
+                  onClick={() => {
+                    handleUpdatePanelScript(currentPanel.id, {
+                      text: bottomTextDraft,
+                      character:
+                        currentPanel.scriptType === 'dialogue' ? bottomCharDraft : undefined,
+                    });
+                    setIsEditingBottomScript(false);
+                  }}
+                >
+                  Save
+                </button>
+                <button
+                  className="ss-btn"
+                  style={{ padding: '4px 6px', fontSize: 11 }}
+                  onClick={() => setIsEditingBottomScript(false)}
+                >
+                  Esc
+                </button>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  {currentPanel.scriptType === 'dialogue' && currentPanel.character && (
+                    <div
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 700,
+                        color: currentCharColor || '#38bdf8',
+                        letterSpacing: '0.04em',
+                      }}
+                    >
+                      {currentPanel.character}
+                      {!currentPanel.isFirstDialogueLine && (
+                        <span style={{ opacity: 0.65, fontWeight: 400 }}> (cont.)</span>
+                      )}
+                    </div>
+                  )}
+                  <div
+                    onPointerUp={() => {
+                      wordDragAnchorRef.current = null;
+                    }}
+                    style={{
+                      fontSize: 13,
+                      color: currentPanel.scriptType === 'slugline' ? '#fde047' : '#f4f4f5',
+                      fontWeight: currentPanel.scriptType === 'slugline' ? 700 : 400,
+                      whiteSpace: currentPanel.lineGroupId ? 'normal' : 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      lineHeight: 1.4,
+                    }}
+                    title={
+                      currentPanel.lineGroupId
+                        ? 'Drag across words to highlight which words go with this panel • Double-click to edit text'
+                        : `${currentPanel.text || '(Blank)'} — double-click to edit`
+                    }
+                  >
+                    {currentPanel.text ? (
+                      currentPanel.lineGroupId || currentPanel.highlightRange ? (
+                        currentPanel.text.split(/\s+/).map((word, wIdx) => {
+                          const hi = currentPanel.highlightRange;
+                          const isHi = !hi || (wIdx >= hi.startWord && wIdx <= hi.endWord);
+                          return (
+                            <span
+                              key={wIdx}
+                              onPointerDown={(e) => {
+                                e.stopPropagation();
+                                wordDragAnchorRef.current = wIdx;
+                                handleSetCurrentHighlightRange(wIdx, wIdx);
+                              }}
+                              onPointerEnter={() => {
+                                if (wordDragAnchorRef.current !== null) {
+                                  handleSetCurrentHighlightRange(wordDragAnchorRef.current, wIdx);
+                                }
+                              }}
+                              style={{
+                                display: 'inline-block',
+                                marginRight: 5,
+                                padding: '0 3px',
+                                borderRadius: 3,
+                                cursor: 'pointer',
+                                background: isHi ? 'rgba(250, 204, 21, 0.26)' : 'transparent',
+                                color: isHi
+                                  ? currentPanel.scriptType === 'slugline'
+                                    ? '#fde047'
+                                    : '#ffffff'
+                                  : 'rgba(244, 244, 245, 0.36)',
+                              }}
+                            >
+                              {word}
+                            </span>
+                          );
+                        })
+                      ) : (
+                        currentPanel.text
+                      )
+                    ) : (
+                      <span style={{ color: '#777777' }}>(Blank panel)</span>
+                    )}
+                  </div>
+                </div>
+                {!sparseMode && (
+                  <button
+                    className="ss-btn"
+                    style={{ padding: 4, opacity: 0.65, flexShrink: 0 }}
+                    onClick={() => {
+                      setBottomTextDraft(currentPanel.text);
+                      setBottomCharDraft(currentPanel.character || '');
+                      setIsEditingBottomScript(true);
+                    }}
+                    title="Edit panel text / dialogue / slugline"
+                  >
+                    <Pencil size={13} />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Panel Duration & Zoom Controls */}
+          {!sparseMode && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <input
+                type="number"
+                className="ss-input font-script"
+                step={0.1}
+                min={0.1}
+                value={currentPanel.durationSeconds}
+                onChange={(e) => {
+                  const val = Math.max(0.1, Number(e.target.value) || 0.1);
+                  setProject((proj) => ({
+                    ...proj,
+                    panels: proj.panels.map((p, idx) =>
+                      idx === safeIndex ? { ...p, durationSeconds: val } : p
+                    ),
+                  }));
+                }}
+                style={{ width: 58, textAlign: 'right' }}
+                title="Panel Duration (seconds)"
+              />
+              <span style={{ fontSize: 11, color: '#9ca3af' }}>s</span>
+
+              <div className="ss-divider" />
+
+              <button
+                className="ss-btn"
+                onClick={() => setZoom((z) => Math.max(0.25, z * 0.85))}
+                title="Zoom Out (-)"
+              >
+                <ZoomOut size={14} />
+              </button>
+              <button
+                className="ss-btn"
+                onClick={() => {
+                  setZoom(1);
+                  setPan({ x: 0, y: 0 });
+                }}
+                style={{ fontSize: 11, minWidth: 42 }}
+                title="Reset Zoom & Pan (0)"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                className="ss-btn"
+                onClick={() => setZoom((z) => Math.min(8, z * 1.18))}
+                title="Zoom In (+)"
+              >
+                <ZoomIn size={14} />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TOP-RIGHT PROGRESS PIE CHART -> EXPANDS INTO PROJECT STATS PANEL */}
+      {!showSplash && !showPitchMode && (
+        <ProgressWidget
+          drawnCount={drawnPanelCount}
+          totalCount={project.panels.length}
+          sceneCount={sceneMeta.length}
+          shotCount={shotCount}
+          totalRuntimeSeconds={totalRuntimeSeconds}
+          fps={project.fps || 24}
+          drawingTimeSeconds={project.drawingTimeSeconds || 0}
+          sceneSlices={sceneTimeSlices}
+          topOffset={sparseMode ? 52 : 58}
+        />
+      )}
+
+      {/* EXPANDABLE NOTES BUBBLE DIRECTLY UNDER THE % DONE CIRCLE GRAPH */}
+      {!showSplash && !showPitchMode && (
+        <NotesWidget
+          notes={project.notes || []}
+          panels={project.panels}
+          topOffset={(sparseMode ? 52 : 58) + 64}
+          onAddNote={handleAddNote}
+          onToggleNoteDone={handleToggleNoteDone}
+          onDeleteNote={handleDeleteNote}
+          onClearCompletedBin={handleClearCompletedNotes}
+          onJumpToPanel={(idx) => {
+            setShowOutlineView(false);
+            setShowScriptMode(false);
+            setShowGridView(false);
+            handleJumpToPanelWithSection(idx);
+          }}
+        />
+      )}
+
+      {/* BOTTOM-LEFT SCRATCH PAD TOGGLE / DRAG-OUT BUTTON */}
+      {!sparseMode && (
+        <button
+          ref={scratchBtnRef}
+          className={`ss-panel-bar ss-btn ${showScratchPad ? 'ss-btn-active' : ''}`}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            const r = e.currentTarget.getBoundingClientRect();
+            scratchPullRef.current = {
+              startX: e.clientX,
+              startY: e.clientY,
+              btnLeft: r.left,
+              btnBottom: r.bottom,
+              dragging: false,
+            };
+          }}
+          onPointerMove={(e) => {
+            const p = scratchPullRef.current;
+            if (!p) return;
+            const dist = Math.hypot(e.clientX - p.startX, e.clientY - p.startY);
+            if (!p.dragging && dist > 10) {
+              p.dragging = true;
+              setShowScratchPad(true);
+            }
+            if (p.dragging) {
+              // Scale Scratch Pad dynamically to the exact size dragged out from the button!
+              const w = Math.max(220, Math.min(window.innerWidth - p.btnLeft - 16, Math.round(e.clientX - p.btnLeft + 18)));
+              const h = Math.max(180, Math.min(p.btnBottom - 16, Math.round(p.btnBottom - e.clientY + 18)));
+              handleScratchPadRectChange({
+                x: Math.max(8, Math.round(p.btnLeft)),
+                y: Math.max(8, Math.round(p.btnBottom - h)),
+                width: w,
+                height: h,
+              });
+            }
+          }}
+          onPointerUp={() => {
+            const p = scratchPullRef.current;
+            scratchPullRef.current = null;
+            if (p && !p.dragging) {
+              setShowScratchPad((v) => !v);
+            }
+          }}
+          onPointerCancel={() => {
+            scratchPullRef.current = null;
+          }}
+          title="Click to toggle or drag outward to pull & scale Scratch Pad (fling back to dock)"
+          style={{
+            position: 'fixed',
+            bottom: 12,
+            left: 12,
+            zIndex: 25,
+            borderRadius: 9,
+            padding: '8px 11px',
+            touchAction: 'none',
+          }}
+        >
+          <StickyNote size={15} /> Scratch Pad
+        </button>
+      )}
+
+      {/* MOVEABLE, RESIZEABLE, HIDEABLE SCRATCH PAD (pull out from button, fling back in to dock) */}
+      {showScratchPad && (
+        <ScratchPad
+          rect={scratchPadRect}
+          onRectChange={handleScratchPadRectChange}
+          dockTarget={{
+            x: (scratchBtnRef.current?.getBoundingClientRect().left ?? 12) + 48,
+            y: (scratchBtnRef.current?.getBoundingClientRect().top ?? window.innerHeight - 36) + 16,
+          }}
+          elements={project.scratchPadElements}
+          onChangeElements={(next) =>
+            setProject((p) => ({ ...p, scratchPadElements: next }))
+          }
+          tool={tool}
+          color={color}
+          brushSize={brushSize}
+          smoothing={smoothing}
+          fillOpacity={fillOpacity}
+          pressureEnabled={pressureEnabled}
+          hasClipboard={clipboard.length > 0}
+          onCopyFromScratch={(selIds) => {
+            const src =
+              selIds.size > 0
+                ? project.scratchPadElements.filter((e) => selIds.has(e.id))
+                : project.scratchPadElements;
+            if (src.length === 0) return;
+            setClipboard(cloneVectorElements(src, uuidv4, 0, 0));
+            showToast(`Copied ${src.length} vector(s) from Scratch Pad`);
+          }}
+          onPasteToScratch={() => {
+            if (clipboard.length === 0) return;
+            const cloned = cloneVectorElements(clipboard, uuidv4, 0, 0);
+            setProject((p) => ({
+              ...p,
+              scratchPadElements: [...p.scratchPadElements, ...cloned],
+            }));
+            showToast(`Pasted ${cloned.length} vector(s) into Scratch Pad`);
+          }}
+          onClose={() => setShowScratchPad(false)}
+        />
+      )}
+
+      {/* MULTI-FRAME GRID VIEW */}
+      {showGridView && (
+        <GridView
+          panels={project.panels}
+          currentIndex={safeIndex}
+          aspectRatio={aspectPreset.ratio}
+          characterColors={project.characterColors}
+          sectionRange={workingSection}
+          neighborRadius={gridNeighborRadius}
+          onNeighborRadiusChange={setGridNeighborRadius}
+          tool={tool}
+          onToolChange={setTool}
+          color={color}
+          onColorChange={setColor}
+          brushSize={brushSize}
+          onBrushSizeChange={setBrushSize}
+          smoothing={smoothing}
+          fillOpacity={fillOpacity}
+          onFillOpacityChange={setFillOpacity}
+          pressureEnabled={pressureEnabled}
+          palette={project.palette}
+          onBatchUpdatePanels={(updates) => {
+            const updateMap = new Map(updates.map((u) => [u.panelId, u.elements]));
+            setProject((proj) => {
+              pushUndoSnapshot(proj.panels);
+              return {
+                ...proj,
+                panels: proj.panels.map((p) =>
+                  updateMap.has(p.id) ? { ...p, elements: updateMap.get(p.id)! } : p
+                ),
+              };
+            });
+          }}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          canUndo={undoStack.length > 0}
+          canRedo={redoStack.length > 0}
+          onCopyVectors={(els) => {
+            if (els.length === 0) return;
+            setClipboard(cloneVectorElements(els, uuidv4, 0, 0));
+            showToast(`Copied ${els.length} vector element(s)`);
+          }}
+          onPasteToPanel={(panelId) => {
+            if (clipboard.length === 0) return;
+            const cloned = cloneVectorElements(clipboard, uuidv4, 16, 16);
+            setProject((proj) => {
+              pushUndoSnapshot(proj.panels);
+              return {
+                ...proj,
+                panels: proj.panels.map((p) =>
+                  p.id === panelId ? { ...p, elements: [...p.elements, ...cloned] } : p
+                ),
+              };
+            });
+            showToast(`Pasted ${cloned.length} vector element(s)`);
+          }}
+          hasClipboard={clipboard.length > 0}
+          onDuplicatePanels={handleDuplicatePanels}
+          onDeletePanelsToBin={handleDeletePanelsToBin}
+          onUpdatePanelScript={handleUpdatePanelScript}
+          onGroupShot={handleGroupShot}
+          onUngroupShot={handleUngroupShot}
+          onReorderPanels={handleReorderPanels}
+          onSelectPanel={(idx) => goToPanel(idx)}
+          onClose={() => setShowGridView(false)}
+        />
+      )}
+
+      {/* SCRIPT OUTLINE VIEW (SLUGLINES + PROPORTIONAL SCENES + SEQUENCE BUBBLES) */}
+      {showOutlineView && (
+        <OutlineView
+          panels={project.panels}
+          currentIndex={safeIndex}
+          workingSection={workingSection}
+          onSetWorkingSection={(range) => {
+            setWorkingSection(range);
+            if (range) {
+              setCurrentIndex((curr) =>
+                curr < range.startIndex || curr > range.endIndex ? range.startIndex : curr
+              );
+            }
+          }}
+          onJumpToPanel={handleJumpToPanelWithSection}
+          onAssignSequence={handleAssignSequence}
+          onRenameSequence={handleRenameSequence}
+          onMoveSequenceMarker={handleMoveSequenceMarker}
+          onClose={() => setShowOutlineView(false)}
+        />
+      )}
+
+      {/* SCRIPT MODE EDITOR (FORMATTED SCREENPLAY + WORD-PROCESSOR TYPING + WORKING SECTION) */}
+      {showScriptMode && (
+        <ScriptModeView
+          panels={project.panels}
+          currentIndex={safeIndex}
+          aspectRatio={aspectPreset.ratio}
+          characterColors={project.characterColors}
+          workingSection={workingSection}
+          onSetWorkingSection={(range) => {
+            setWorkingSection(range);
+            if (range) {
+              setCurrentIndex((curr) =>
+                curr < range.startIndex || curr > range.endIndex ? range.startIndex : curr
+              );
+            }
+          }}
+          onJumpToPanel={handleJumpToPanelWithSection}
+          onUpdatePanelScript={handleUpdatePanelScript}
+          onInsertSequenceMarker={handleInsertSequenceMarker}
+          onRenameSequence={handleRenameSequence}
+          onMoveSequenceMarker={handleMoveSequenceMarker}
+          onGroupShot={handleGroupShot}
+          onUngroupShot={handleUngroupShot}
+          onAddNote={handleAddNote}
+          scriptChanges={project.scriptChanges || []}
+          onClearChanges={() => setProject((p) => ({ ...p, scriptChanges: [] }))}
+          onApplyScript={(parsedLines) => {
+            const diff = mergeRevisedScript(project.panels, parsedLines);
+            const nextColors = assignCharacterColors(parsedLines, project.characterColors);
+            setProject((proj) => {
+              pushUndoSnapshot(proj.panels);
+              const change = makeChangeEntry(
+                'altered',
+                `Script Mode update: ${diff.stats.matched} matched, ${diff.stats.added} added, ${diff.stats.movedToScrap} to Scrap Bin`
+              );
+              return {
+                ...proj,
+                characterColors: nextColors,
+                panels: diff.panels,
+                scrapBin: [],
+                scriptChanges: [change, ...(proj.scriptChanges || [])],
+              };
+            });
+            if (diff.newScrapItems.length > 0) {
+              void appendOffloadedScrap(diff.newScrapItems);
+            }
+            setCurrentIndex((idx) => Math.max(0, Math.min(idx, Math.max(0, diff.panels.length - 1))));
+            setSelectedIds(new Set());
+            showToast(
+              `Script updated: ${diff.stats.matched} matched, ${diff.stats.added} added, ${diff.stats.movedToScrap} to Scrap Bin`
+            );
+          }}
+          onClose={() => setShowScriptMode(false)}
+        />
+      )}
+
+      {/* SCRAP BIN DRAWER (LAZY-LOADED ON DEMAND, FREED FROM MEMORY ON CLOSE) */}
+      {showScrapBin && (
+        <ScrapBinModal
+          items={loadedScrapItems}
+          aspectRatio={aspectPreset.ratio}
+          onCopyItem={(item: ScrapItem) => {
+            setClipboard(cloneVectorElements(item.elements, uuidv4, 0, 0));
+            showToast('Copied Scrap Bin drawing to clipboard');
+          }}
+          onRestoreToCurrentPanel={(item: ScrapItem) => {
+            if (!currentPanel) return;
+            const cloned = cloneVectorElements(item.elements, uuidv4, 0, 0);
+            handleUpdateCurrentElements([...currentPanel.elements, ...cloned], true);
+            showToast('Pasted Scrap Bin drawing onto current panel');
+          }}
+          onDeleteItem={(id: string) => {
+            void saveOffloadedScrap(loadedScrapItems.filter((s) => s.id !== id));
+          }}
+          onEmptyBin={() => {
+            void saveOffloadedScrap([]);
+            showToast('Scrap Bin emptied');
+          }}
+          onClose={closeScrapBinAndReleaseMemory}
+        />
+      )}
+
+      {/* FULL-SCREEN PITCH MODE (OPAQUE BLACK OUTSIDE FRAME + TELEPROMPTER + READ-ALONG + PACE RECORDING) */}
+      {showPitchMode && (
+        <PitchModeView
+          panels={project.panels}
+          currentIndex={safeIndex}
+          minIndex={navMinIndex}
+          maxIndex={navMaxIndex}
+          aspectRatio={aspectPreset.ratio}
+          characterColors={project.characterColors}
+          onSelectPanel={(idx) => goToPanel(idx)}
+          onRecordPanelDuration={(panelIdx, durationSeconds) => {
+            setProject((proj) => ({
+              ...proj,
+              panels: proj.panels.map((p, idx) =>
+                idx === panelIdx ? { ...p, durationSeconds } : p
+              ),
+            }));
+          }}
+          onClose={() => setShowPitchMode(false)}
+        />
+      )}
+
+      {/* RECYCLE BIN (DELETED PANELS) */}
+      {showRecycleBin && (
+        <RecycleBinModal
+          items={project.deletedPanels || []}
+          aspectRatio={aspectPreset.ratio}
+          characterColors={project.characterColors}
+          onRestoreItem={handleRestoreDeletedPanel}
+          onPermanentDeleteItem={(id: string) => {
+            setProject((p) => ({
+              ...p,
+              deletedPanels: (p.deletedPanels || []).filter((d) => d.id !== id),
+            }));
+          }}
+          onEmptyBin={() => {
+            setProject((p) => ({ ...p, deletedPanels: [] }));
+            showToast('Recycle Bin emptied');
+          }}
+          onClose={() => setShowRecycleBin(false)}
+        />
+      )}
+
+      {/* OPEN / COMPARE / MERGE PROJECT MODAL */}
+      {pendingMergeFile && (
+        <MergeProjectModal
+          currentProjectName={project.name}
+          currentPanels={project.panels}
+          incomingProject={pendingMergeFile.project}
+          incomingFileName={pendingMergeFile.fileName}
+          onConfirm={(strategy) => {
+            applyOpenedProject(pendingMergeFile.project, pendingMergeFile.filePath, strategy);
+            setPendingMergeFile(null);
+          }}
+          onConfirmSequenceMerge={(items) => {
+            handleApplySequenceMerge(items, pendingMergeFile.project.characterColors || {});
+            setPendingMergeFile(null);
+          }}
+          onCancel={() => setPendingMergeFile(null)}
+        />
+      )}
+
+      {/* PDF EXPORT PAGE SETUP MODAL WITH LIVE LAYOUT PREVIEW */}
+      {showPdfModal && (
+        <PdfExportModal
+          projectName={project.name}
+          fps={project.fps || 24}
+          aspectRatio={aspectPreset.ratio}
+          aspectShortLabel={aspectPreset.shortLabel}
+          panels={project.panels}
+          characterColors={project.characterColors}
+          initialOptions={pdfOptions}
+          onExport={handleExportPdf}
+          onClose={() => setShowPdfModal(false)}
+        />
+      )}
+
+      {/* PNG IMAGE SEQUENCE EXPORT MODAL WITH CUSTOMIZABLE BLACK-BAR TEXT */}
+      {showImageSeqModal && (
+        <ImageSequenceExportModal
+          project={project}
+          currentIndex={safeIndex}
+          initialOptions={imageSeqOptions}
+          onExport={handleExportImageSequence}
+          onClose={() => setShowImageSeqModal(false)}
+        />
+      )}
+
+      {/* EDIT TIMELINE EXPORT MODAL (.otio / .xml) */}
+      {showEditExportModal && (
+        <EditExportModal
+          projectName={project.name}
+          panelCount={project.panels.length}
+          fps={project.fps || 24}
+          initialOptions={editExportOptions}
+          onExport={handleExportEditTimeline}
+          onClose={() => setShowEditExportModal(false)}
+        />
+      )}
+
+      {/* 10-MINUTE SAVE REMINDER BANNER */}
+      {showSaveReminder && !showSplash && (
+        <div
+          className="ss-panel-bar"
+          style={{
+            position: 'fixed',
+            top: sparseMode ? 14 : 60,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 68,
+            padding: '8px 14px',
+            borderRadius: 10,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            border: '1px solid rgba(250, 204, 21, 0.45)',
+            boxShadow: '0 12px 32px rgba(0,0,0,0.55)',
+            fontSize: 12,
+          }}
+        >
+          <span style={{ color: '#fde047', fontWeight: 600 }}>
+            10 minutes since last save — save your progress?
+          </span>
+          <button
+            className="ss-btn ss-btn-active"
+            onClick={() => handleSave()}
+          >
+            <Save size={13} /> Save
+          </button>
+          <button
+            className="ss-btn"
+            onClick={() => handleVersionUp()}
+          >
+            <GitBranch size={13} /> v++
+          </button>
+          <button
+            className="ss-btn"
+            onClick={() => {
+              lastSaveTimeRef.current = Date.now();
+              setShowSaveReminder(false);
+            }}
+          >
+            Later
+          </button>
+        </div>
+      )}
+
+      {/* TOAST NOTIFICATION */}
+      {toast && (
+        <div
+          className="ss-panel-bar"
+          style={{
+            position: 'fixed',
+            top: sparseMode ? 14 : 58,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 70,
+            padding: '7px 14px',
+            borderRadius: 8,
+            fontSize: 12,
+            color: '#f4f4f5',
+            boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+          }}
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+};
+
+function isTypingElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return (
+    target.tagName === 'INPUT' ||
+    target.tagName === 'TEXTAREA' ||
+    target.tagName === 'SELECT' ||
+    target.isContentEditable
+  );
+}
+
+function downloadTextFile(content: string, filename: string) {
+  const blob = new Blob([content], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}

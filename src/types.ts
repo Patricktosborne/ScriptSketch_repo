@@ -1,0 +1,345 @@
+export type AspectRatioId =
+  | 'hd_16_9'
+  | 'flat_185'
+  | 'scope_239'
+  | 'scope_235'
+  | 'univisium_200'
+  | 'academy_4_3'
+  | 'imax_143';
+
+export interface AspectRatioPreset {
+  id: AspectRatioId;
+  label: string;
+  shortLabel: string;
+  ratio: number;
+  exportWidth: number;
+  exportHeight: number;
+}
+
+export const ASPECT_RATIOS: AspectRatioPreset[] = [
+  { id: 'hd_16_9', label: 'HD (16:9 / 1.78:1)', shortLabel: '16:9 HD', ratio: 16 / 9, exportWidth: 1920, exportHeight: 1080 },
+  { id: 'flat_185', label: 'Academy Flat (1.85:1)', shortLabel: '1.85 Flat', ratio: 1.85, exportWidth: 1998, exportHeight: 1080 },
+  { id: 'scope_239', label: 'Cinemascope (2.39:1)', shortLabel: '2.39 Scope', ratio: 2.39, exportWidth: 2048, exportHeight: 858 },
+  { id: 'scope_235', label: 'Scope Classic (2.35:1)', shortLabel: '2.35 Scope', ratio: 2.35, exportWidth: 2048, exportHeight: 872 },
+  { id: 'univisium_200', label: 'Univisium (2.00:1)', shortLabel: '2.00:1', ratio: 2.0, exportWidth: 2048, exportHeight: 1024 },
+  { id: 'academy_4_3', label: 'Academy / TV (4:3)', shortLabel: '4:3', ratio: 4 / 3, exportWidth: 1440, exportHeight: 1080 },
+  { id: 'imax_143', label: 'IMAX (1.43:1)', shortLabel: '1.43 IMAX', ratio: 1.43, exportWidth: 1544, exportHeight: 1080 },
+];
+
+export function getAspectRatioPreset(id: AspectRatioId): AspectRatioPreset {
+  return ASPECT_RATIOS.find((a) => a.id === id) || ASPECT_RATIOS[0];
+}
+
+// Standard photographic 18% reflectance neutral middle grey in sRGB (0.18^(1/2.2) ≈ 0.46 -> #777777)
+export const DEFAULT_CANVAS_BG = '#777777';
+
+// Logical frame coordinate space: frame height is always 1000 units,
+// centered at (0, 0). Width = 1000 * aspectRatio.
+export const FRAME_LOGICAL_HEIGHT = 1000;
+
+export function getFrameBounds(ratio: number) {
+  const height = FRAME_LOGICAL_HEIGHT;
+  const width = height * ratio;
+  return {
+    left: -width / 2,
+    right: width / 2,
+    top: -height / 2,
+    bottom: height / 2,
+    width,
+    height,
+  };
+}
+
+export interface VectorPoint {
+  x: number;
+  y: number;
+  pressure: number; // 0..1
+}
+
+export type BrushKind = 'pen' | 'charcoal';
+
+export interface VectorStroke {
+  id: string;
+  kind: 'stroke';
+  brushType?: BrushKind;
+  points: VectorPoint[];
+  color: string;
+  size: number; // logical stroke width
+  pressureEnabled: boolean;
+}
+
+export interface VectorFill {
+  id: string;
+  kind: 'fill';
+  points: { x: number; y: number }[];
+  /** Optional multi-polygon union (e.g. Shift-added Gradient Lasso shapes) filled in one non-overlapping pass */
+  polygons?: { x: number; y: number }[][];
+  color: string;
+  opacity?: number; // 0.05..1.0 (default 1.0)
+  gradient?: {
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  };
+}
+
+export type VectorElement = VectorStroke | VectorFill;
+
+export type ScriptLineType = 'slugline' | 'action' | 'dialogue' | 'transition' | 'blank';
+
+export interface ParsedScriptLine {
+  scriptType: ScriptLineType;
+  character?: string;
+  isFirstDialogueLine?: boolean;
+  text: string;
+  normalizedKey: string;
+  /** Shared ID for sentences that originated from the same source paragraph (no line return between them) */
+  paragraphId?: string;
+  /** Optional 4-digit sequence code (e.g. "0010", "0100") detected from SEQ #### markers */
+  sequenceCode?: string;
+}
+
+export interface SequenceGroup {
+  code: string; // 4-digit string e.g. "0010", "0100"
+  name?: string;
+  color?: string;
+}
+
+export interface PerspectiveGuide {
+  visible: boolean;
+  opacity: number; // 0.05..1.0
+  points: { x: number; y: number }[]; // 0..3 vanishing points in world coordinates
+}
+
+export interface StoryboardPanel {
+  id: string;
+  scriptType: ScriptLineType;
+  character?: string;
+  isFirstDialogueLine?: boolean;
+  text: string;
+  normalizedKey: string;
+  /** Shared ID for sentences from the same FDX/Fountain paragraph so Script Mode flows without artificial returns */
+  paragraphId?: string;
+  /** Optional 4-digit sequence code (e.g. "0010", "0100") */
+  sequenceCode?: string;
+  /** Character layer (primary draw layer) */
+  elements: VectorElement[];
+  /** Background layer rendered underneath the Character layer */
+  backgroundElements?: VectorElement[];
+  /** Optional Draw Mode faded sketch overlay layer (off by default) */
+  sketchElements?: VectorElement[];
+  sketchLayerEnabled?: boolean;
+  sketchLayerOpacity?: number;
+  /** Optional Draw Mode per-panel 1/2/3-point perspective guide */
+  perspectiveGuide?: PerspectiveGuide;
+  durationSeconds: number;
+  notes?: string;
+  /** Optional Shot group ID — panels sharing the same shotId belong to the same camera shot */
+  shotId?: string;
+  /** Optional Line group ID — multiple panels sharing the same script line */
+  lineGroupId?: string;
+  /** Optional inclusive 0-based word-index highlight range within `text` for this panel */
+  highlightRange?: { startWord: number; endWord: number };
+}
+
+export interface ScrapItem {
+  id: string;
+  originalText: string;
+  originalCharacter?: string;
+  originalType: ScriptLineType;
+  elements: VectorElement[];
+  movedAt: string;
+}
+
+export interface DeletedPanelItem {
+  id: string;
+  originalIndex: number;
+  panel: StoryboardPanel;
+  deletedAt: string;
+}
+
+export type ScriptChangeKind = 'altered' | 'rearranged' | 'added' | 'deleted';
+
+export interface ScriptChangeEntry {
+  id: string;
+  kind: ScriptChangeKind;
+  timestamp: string;
+  summary: string;
+  beforeText?: string;
+  afterText?: string;
+}
+
+export type PdfPageFormat = 'a4' | 'letter' | 'legal' | 'tabloid' | 'a3';
+export type PdfOrientation = 'portrait' | 'landscape';
+
+export interface PdfExportOptions {
+  panelsPerPage: number;
+  pageFormat: PdfPageFormat;
+  orientation: PdfOrientation;
+  marginMm: number;
+  showBlackBars: boolean;
+  includeSketchLayer?: boolean;
+}
+
+export const DEFAULT_PDF_OPTIONS: PdfExportOptions = {
+  panelsPerPage: 5,
+  pageFormat: 'a4',
+  orientation: 'portrait',
+  marginMm: 12,
+  showBlackBars: true,
+  includeSketchLayer: false,
+};
+
+export interface ProjectPalette {
+  greys: [string, string, string, string, string, string];
+  colors: [string, string, string, string, string, string];
+}
+
+export const DEFAULT_PALETTE: ProjectPalette = {
+  // Strictly neutral greys (R = G = B, zero color temperature)
+  greys: ['#111111', '#3b3b3b', '#666666', '#949494', '#c4c4c4', '#f2f2f2'],
+  colors: ['#d94646', '#e08538', '#e5c446', '#46a868', '#4485d8', '#9860cc'],
+};
+
+export const CHARACTER_COLOR_SWATCHES = [
+  '#f472b6', // pink
+  '#38bdf8', // sky
+  '#fbbf24', // amber
+  '#4ade80', // green
+  '#c084fc', // purple
+  '#fb7185', // rose
+  '#2dd4bf', // teal
+  '#fb923c', // orange
+  '#818cf8', // indigo
+  '#a3e635', // lime
+  '#22d3ee', // cyan
+  '#f87171', // red
+];
+
+export interface OnionSkinSettings {
+  enabled: boolean;
+  showPrev: boolean;
+  showNext: boolean;
+  prevColor: string;
+  nextColor: string;
+  opacity: number; // 0.05..0.85
+}
+
+export const DEFAULT_ONION_SKIN: OnionSkinSettings = {
+  enabled: false,
+  showPrev: true,
+  showNext: true,
+  prevColor: '#ff4fa3', // pink default for previous
+  nextColor: '#22c55e', // green default for next
+  opacity: 0.35,
+};
+
+export type ToolType =
+  | 'pen'
+  | 'charcoal'
+  | 'lasso-fill'
+  | 'gradient-lasso'
+  | 'eraser'
+  | 'select'
+  | 'pan';
+
+export type DrawingToolId = 'pen' | 'charcoal' | 'lasso-fill' | 'gradient-lasso';
+
+export interface ToolPreset {
+  color: string;
+  size: number;
+  smoothing: number;
+  opacity?: number; // 0.05..1.0 (used by lasso-fill and gradient-lasso)
+}
+
+export type ProjectToolSettings = Record<DrawingToolId, ToolPreset>;
+
+export function createDefaultToolSettings(palette: ProjectPalette = DEFAULT_PALETTE): ProjectToolSettings {
+  return {
+    pen: { color: palette.greys[0], size: 6, smoothing: 3, opacity: 1 },
+    charcoal: { color: palette.greys[1], size: 18, smoothing: 2, opacity: 1 },
+    'lasso-fill': { color: palette.greys[4], size: 6, smoothing: 3, opacity: 1 },
+    'gradient-lasso': { color: palette.greys[0], size: 6, smoothing: 3, opacity: 1 },
+  };
+}
+
+export interface ProjectNote {
+  id: string;
+  text: string;
+  done: boolean;
+  panelId?: string;
+  panelIndexHint?: number;
+  excerpt?: string;
+  createdAt: string;
+  completedAt?: string;
+}
+
+export interface ScriptSketchProject {
+  schemaVersion: number;
+  name: string;
+  fps: number;
+  aspectRatioId: AspectRatioId;
+  palette: ProjectPalette;
+  toolSettings?: ProjectToolSettings;
+  characterColors: Record<string, string>;
+  panels: StoryboardPanel[];
+  sequences?: SequenceGroup[];
+  notes?: ProjectNote[];
+  /** Project-wide Sketch Mode (applies across all frames when enabled) */
+  sketchModeEnabled?: boolean;
+  sketchLayerOpacity?: number;
+  scrapBin: ScrapItem[];
+  deletedPanels?: DeletedPanelItem[];
+  scriptChanges?: ScriptChangeEntry[];
+  scratchPadElements: VectorElement[];
+  drawingTimeSeconds?: number;
+  sceneDrawingTimeSeconds?: Record<string, number>;
+}
+
+export interface ElectronAPI {
+  isElectron: boolean;
+  toggleFullscreen: () => Promise<boolean>;
+  isFullscreen: () => Promise<boolean>;
+  openProject: () => Promise<{ filePath: string; content: string } | null>;
+  openProjectByPath?: (filePath: string) => Promise<{ filePath: string; content: string } | null>;
+  cloudDetectFolders?: () => Promise<{ googleDrive: string | null; icloudDrive: string | null }>;
+  cloudPickFolder?: (provider: 'google-drive' | 'icloud-drive') => Promise<string | null>;
+  cloudOpenAuth?: (url: string) => Promise<boolean>;
+  saveProject: (payload: { filePath: string | null; content: string }) => Promise<{ filePath: string } | null>;
+  saveProjectAs: (payload: { content: string; defaultName?: string }) => Promise<{ filePath: string } | null>;
+  versionUp: (payload: { currentFilePath: string | null; content: string; projectName: string }) => Promise<{ filePath: string } | null>;
+  openScript: () => Promise<{ filePath: string; fileName: string; content: string } | null>;
+  savePdf: (payload: { base64Data: string; defaultName?: string }) => Promise<{ filePath: string } | null>;
+  exportBlender: (payload: {
+    manifestJson: string;
+    images: { fileName: string; base64: string }[];
+    defaultFolderName: string;
+  }) => Promise<{ exportDir: string; manifestPath: string } | null>;
+  exportImageSequence?: (payload: {
+    files: { name: string; dataUrl: string }[];
+  }) => Promise<{ exportDir: string } | null>;
+  exportEditTimeline?: (payload: {
+    defaultFolderName: string;
+    otioFileName?: string;
+    otioContent?: string;
+    xmlFileName?: string;
+    xmlContent?: string;
+    frames: { name: string; dataUrl: string }[];
+  }) => Promise<{ exportDir: string } | null>;
+  getScrapCount?: () => Promise<number>;
+  loadScrapBin?: () => Promise<ScrapItem[]>;
+  appendScrapBin?: (items: ScrapItem[]) => Promise<number>;
+  saveScrapBin?: (items: ScrapItem[]) => Promise<number>;
+  startOfflineSpeech?: (phrases: string[]) => Promise<{ ok: boolean; error?: string }>;
+  stopOfflineSpeech?: () => Promise<{ ok: boolean }>;
+  onSpeechEvent?: (
+    callback: (payload: { type: 'ready' | 'interim' | 'final' | 'error'; text?: string; message?: string }) => void
+  ) => () => void;
+}
+
+declare global {
+  interface Window {
+    scriptSketchAPI?: ElectronAPI;
+  }
+}
