@@ -553,8 +553,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       }
     }
 
-    // 5. Live lasso outline (for lasso-fill or lasso-select)
-    if (activeLassoRef.current && activeLassoRef.current.length > 1 && tool !== 'gradient-lasso') {
+    // 5. Live lasso-select outline (solid thin line; lasso-fill already shows its live fill color with no dotted border)
+    if (activeLassoRef.current && activeLassoRef.current.length > 1 && tool === 'select') {
       const pts = activeLassoRef.current;
       ctx.save();
       ctx.beginPath();
@@ -563,15 +563,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         ctx.lineTo(pts[i].x, pts[i].y);
       }
       ctx.closePath();
-      if (tool === 'lasso-fill') {
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
-      } else {
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.12)';
-        ctx.fill();
-        ctx.strokeStyle = '#38bdf8';
-      }
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.12)';
+      ctx.fill();
+      ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = Math.max(1.5, 2 / scale);
-      ctx.setLineDash([8 / scale, 6 / scale]);
       ctx.stroke();
       ctx.restore();
     }
@@ -618,15 +613,13 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
 
       // Live draggable Gradient Extreme Handles (Start = filled opaque end, End = ring fade-out end)
       if (gLine) {
-        ctx.setLineDash([6 / scale, 5 / scale]);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-        ctx.lineWidth = Math.max(1.5, 2 / scale);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
+        ctx.lineWidth = Math.max(1.2, 1.5 / scale);
         ctx.beginPath();
         ctx.moveTo(gLine.x1, gLine.y1);
         ctx.lineTo(gLine.x2, gLine.y2);
         ctx.stroke();
 
-        ctx.setLineDash([]);
         const dotR = Math.max(6, 10 / scale);
 
         // Start handle (opaque end)

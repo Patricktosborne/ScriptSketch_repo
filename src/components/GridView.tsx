@@ -656,11 +656,6 @@ export const GridView: React.FC<GridViewProps> = ({
       ctx.fillStyle = color;
       ctx.globalAlpha = fillOpacity;
       ctx.fill();
-      ctx.globalAlpha = 0.85;
-      ctx.strokeStyle = 'rgba(255,255,255,0.75)';
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([6, 4]);
-      ctx.stroke();
     } else if (activeDrawTool === 'select' && pts.length > 1) {
       ctx.beginPath();
       ctx.moveTo(pts[0].clientX, pts[0].clientY);
@@ -672,7 +667,6 @@ export const GridView: React.FC<GridViewProps> = ({
       ctx.fill();
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 1.5;
-      ctx.setLineDash([6, 4]);
       ctx.stroke();
     }
 
