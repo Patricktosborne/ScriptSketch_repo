@@ -2166,14 +2166,15 @@ export const App: React.FC = () => {
         onChange={(e) => handleSwatchColorPick(e.target.value)}
       />
 
-      {/* CONSISTENT TOP-RIGHT MODE SWITCHER ACROSS DRAW, GRID, OUTLINE, SCRIPT, AND PITCH */}
+      {/* CONSISTENT CENTERED MODE SWITCHER ACROSS DRAW, GRID, OUTLINE, SCRIPT, AND PITCH */}
       {!showSplash && !showPitchMode && (
         <div
           className="ss-panel-bar"
           style={{
             position: 'fixed',
-            top: 10,
-            right: 14,
+            top: 9,
+            left: '50%',
+            transform: 'translateX(-50%)',
             zIndex: 55,
             borderRadius: 9,
             padding: '3px 4px',
@@ -2275,7 +2276,7 @@ export const App: React.FC = () => {
             borderLeft: 'none',
             borderRight: 'none',
             borderBottom: '1px solid rgba(255,255,255,0.09)',
-            padding: '5px 345px 5px 12px',
+            padding: '5px 12px 5px 12px',
             display: 'flex',
             alignItems: 'center',
             gap: 6,
@@ -2584,10 +2585,15 @@ export const App: React.FC = () => {
           <button
             className={`ss-btn ${pressureEnabled ? 'ss-btn-active' : ''}`}
             onClick={() => setPressureEnabled((v) => !v)}
-            title="Wacom Pen Pressure Sensitivity (ON/OFF)"
-            style={{ fontSize: 10, fontWeight: 700, padding: '4px 5px' }}
+            title={`Pen Pressure Sensitivity: ${pressureEnabled ? 'ON' : 'OFF'}`}
+            style={{
+              fontSize: 9.5,
+              fontWeight: 700,
+              padding: '4px 5px',
+              opacity: pressureEnabled ? 1 : 0.55,
+            }}
           >
-            {pressureEnabled ? 'PR:ON' : 'PR:OFF'}
+            Pressure
           </button>
 
           {/* Brush Size (or Fill Opacity when Lasso Fill / Gradient Lasso is active) */}
@@ -2654,32 +2660,12 @@ export const App: React.FC = () => {
             />
           </div>
 
-          {/* DRAW LAYERS RIGHT NEXT TO SMOOTHING: Character, Background, and Sketch Mode */}
+          {/* DRAW LAYERS RIGHT NEXT TO SMOOTHING (Top to Bottom): Sketch -> Character -> Background */}
           {!showGridView && (
             <>
               <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
 
-              {/* Character Layer (primary draw layer, renders ON TOP of Background) */}
-              <button
-                className={`ss-btn ${activeDrawLayer === 'character' ? 'ss-btn-active' : ''}`}
-                onClick={() => setActiveDrawLayer('character')}
-                title="Character Layer (renders on top of Background)"
-                style={{ padding: '4px 5px' }}
-              >
-                <User size={15} />
-              </button>
-
-              {/* Background Layer (renders UNDERNEATH Character) */}
-              <button
-                className={`ss-btn ${activeDrawLayer === 'background' ? 'ss-btn-active' : ''}`}
-                onClick={() => setActiveDrawLayer('background')}
-                title="Background Layer (renders underneath Character)"
-                style={{ padding: '4px 5px' }}
-              >
-                <Mountain size={15} />
-              </button>
-
-              {/* Sketch Mode Layer (faded overlay over Character across all frames) */}
+              {/* Sketch Mode Layer (ALWAYS on top — faded overlay over Character across all frames) */}
               <div ref={sketchPopoverWrapRef} style={{ position: 'relative' }}>
                 <button
                   className={`ss-btn ${
@@ -2691,7 +2677,7 @@ export const App: React.FC = () => {
                     }
                     setShowSketchPopover((v) => !v);
                   }}
-                  title="Sketch Layer / Sketch Mode (faded overlay across all frames)"
+                  title="Sketch Layer / Sketch Mode (always on top, faded overlay across all frames)"
                   style={{ padding: '4px 5px', position: 'relative' }}
                 >
                   <Pencil size={14} />
@@ -2758,11 +2744,11 @@ export const App: React.FC = () => {
                           }}
                         >
                           <button
-                            className={`ss-btn ${activeDrawLayer === 'background' ? 'ss-btn-active' : ''}`}
+                            className={`ss-btn ${activeDrawLayer === 'sketch' ? 'ss-btn-active' : ''}`}
                             style={{ justifyContent: 'center', fontSize: 10.5, padding: '3px 4px' }}
-                            onClick={() => setActiveDrawLayer('background')}
+                            onClick={() => setActiveDrawLayer('sketch')}
                           >
-                            BG
+                            Sketch
                           </button>
                           <button
                             className={`ss-btn ${activeDrawLayer === 'character' ? 'ss-btn-active' : ''}`}
@@ -2772,11 +2758,11 @@ export const App: React.FC = () => {
                             Char
                           </button>
                           <button
-                            className={`ss-btn ${activeDrawLayer === 'sketch' ? 'ss-btn-active' : ''}`}
+                            className={`ss-btn ${activeDrawLayer === 'background' ? 'ss-btn-active' : ''}`}
                             style={{ justifyContent: 'center', fontSize: 10.5, padding: '3px 4px' }}
-                            onClick={() => setActiveDrawLayer('sketch')}
+                            onClick={() => setActiveDrawLayer('background')}
                           >
-                            Sketch
+                            BG
                           </button>
                         </div>
 
@@ -2815,6 +2801,26 @@ export const App: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {/* Character Layer (primary draw layer, renders ON TOP of Background) */}
+              <button
+                className={`ss-btn ${activeDrawLayer === 'character' ? 'ss-btn-active' : ''}`}
+                onClick={() => setActiveDrawLayer('character')}
+                title="Character Layer (renders on top of Background)"
+                style={{ padding: '4px 5px' }}
+              >
+                <User size={15} />
+              </button>
+
+              {/* Background Layer (renders UNDERNEATH Character) */}
+              <button
+                className={`ss-btn ${activeDrawLayer === 'background' ? 'ss-btn-active' : ''}`}
+                onClick={() => setActiveDrawLayer('background')}
+                title="Background Layer (renders underneath Character)"
+                style={{ padding: '4px 5px' }}
+              >
+                <Mountain size={15} />
+              </button>
             </>
           )}
 
