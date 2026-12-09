@@ -421,13 +421,19 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     }
   };
 
-  // Map Y position on the right-side rail directly to a Scene Heading index (snapping to scenes!)
+  // Map Y position on the right-side rail proportionally by panel count (matching the colored stripes 1-to-1!)
   const clientYToSceneIndex = (clientY: number): number => {
     const rail = railRef.current;
-    if (!rail || totalScenes <= 1) return 0;
+    if (!rail || scenes.length <= 1) return 0;
     const rect = rail.getBoundingClientRect();
-    const frac = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
-    return Math.round(frac * (totalScenes - 1));
+    const frac = Math.max(0, Math.min(0.9999, (clientY - rect.top) / Math.max(1, rect.height)));
+    const panelIdx = Math.floor(frac * Math.max(1, panels.length));
+    for (let i = 0; i < scenes.length; i++) {
+      if (panelIdx >= scenes[i].startIndex && panelIdx <= scenes[i].endIndex) {
+        return i;
+      }
+    }
+    return scenes.length - 1;
   };
 
   const handleRailPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -453,8 +459,10 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     bandDragOffsetRef.current = null;
   };
 
-  const topPct = totalScenes > 1 ? (activeStartScene / (totalScenes - 1)) * 100 : 0;
-  const bottomPct = totalScenes > 1 ? (activeEndScene / (totalScenes - 1)) * 100 : 100;
+  // Exact panel-proportional Working Section highlight bounds (matches the colored Scene & SEQ stripes 1-to-1!)
+  const totalPanelCount = Math.max(1, panels.length);
+  const topPct = (activeStart / totalPanelCount) * 100;
+  const bottomPct = ((activeEnd + 1) / totalPanelCount) * 100;
 
   return (
     <div

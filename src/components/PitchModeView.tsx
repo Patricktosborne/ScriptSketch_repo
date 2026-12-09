@@ -94,6 +94,7 @@ export const PitchModeView: React.FC<PitchModeViewProps> = ({
     height: window.innerHeight - 190,
   });
   const [isPlaying, setIsPlaying] = useState(false);
+  const [showStartBlackFrame, setShowStartBlackFrame] = useState(true);
   const [isListening, setIsListening] = useState(false);
   const [isRecordingPace, setIsRecordingPace] = useState(false);
   const [micStatus, setMicStatus] = useState<string | null>(null);
@@ -561,13 +562,22 @@ export const PitchModeView: React.FC<PitchModeViewProps> = ({
       } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.code === 'Space') {
         e.preventDefault();
         e.stopPropagation();
+        if (showStartBlackFrame) {
+          setShowStartBlackFrame(false);
+          panelEnteredAtRef.current = performance.now();
+          return;
+        }
         setIsPlaying(false);
         if (currentIndex < maxIndex) goToPanelInPitch(currentIndex + 1);
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
         e.preventDefault();
         e.stopPropagation();
         setIsPlaying(false);
-        if (currentIndex > minIndex) goToPanelInPitch(currentIndex - 1);
+        if (currentIndex > minIndex) {
+          goToPanelInPitch(currentIndex - 1);
+        } else if (!showStartBlackFrame) {
+          setShowStartBlackFrame(true);
+        }
       } else if (e.key.toLowerCase() === 'p') {
         e.preventDefault();
         e.stopPropagation();
@@ -589,7 +599,16 @@ export const PitchModeView: React.FC<PitchModeViewProps> = ({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [currentIndex, minIndex, maxIndex, goToPanelInPitch, onClose, startListening, stopListening]);
+  }, [
+    currentIndex,
+    minIndex,
+    maxIndex,
+    showStartBlackFrame,
+    goToPanelInPitch,
+    onClose,
+    startListening,
+    stopListening,
+  ]);
 
   const revealControlsTemporarily = () => {
     setShowControls(true);
@@ -605,6 +624,19 @@ export const PitchModeView: React.FC<PitchModeViewProps> = ({
   }, []);
 
   if (!panel) return null;
+
+  // Resolve opening Sequence / Scene title for the starting black slate frame
+  const startSeqCode = panel.sequenceCode;
+  let startSceneSlug = '';
+  for (let i = currentIndex; i >= 0; i--) {
+    if (panels[i]?.scriptType === 'slugline') {
+      startSceneSlug = panels[i].text;
+      break;
+    }
+  }
+  if (!startSceneSlug) {
+    startSceneSlug = panels[minIndex]?.text || 'PITCH';
+  }
 
   // Render text with bold emphasis on the current panel's associated word range (or whole sentence if active)
   const renderSentenceWords = (
@@ -652,6 +684,72 @@ export const PitchModeView: React.FC<PitchModeViewProps> = ({
         userSelect: 'none',
       }}
     >
+      {/* OPENING BLACK SEQUENCE TITLE CARD FRAME — click/tap or press Right/Down/Space to begin */}
+      {showStartBlackFrame && (
+        <div
+          onClick={() => {
+            setShowStartBlackFrame(false);
+            panelEnteredAtRef.current = performance.now();
+          }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 92,
+            background: '#000000',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '40px 32px',
+            textAlign: 'center',
+            cursor: 'pointer',
+            userSelect: 'none',
+          }}
+        >
+          <div
+            className="font-script"
+            style={{
+              fontSize: 'clamp(40px, 7vw, 84px)',
+              fontWeight: 700,
+              color: '#f5f5f5',
+              letterSpacing: '0.08em',
+              textTransform: 'uppercase',
+              lineHeight: 1.15,
+              maxWidth: '88vw',
+            }}
+          >
+            {startSeqCode ? `SEQ ${startSeqCode}` : startSceneSlug}
+          </div>
+          {startSeqCode && startSceneSlug && (
+            <div
+              className="font-script"
+              style={{
+                marginTop: 18,
+                fontSize: 'clamp(15px, 2.2vw, 24px)',
+                color: '#8c8c8c',
+                letterSpacing: '0.04em',
+                textTransform: 'uppercase',
+                maxWidth: '78vw',
+              }}
+            >
+              {startSceneSlug}
+            </div>
+          )}
+          <div
+            className="font-script"
+            style={{
+              position: 'fixed',
+              bottom: 32,
+              fontSize: 12,
+              color: '#555555',
+              letterSpacing: '0.05em',
+            }}
+          >
+            Tap or press Right / Down / Space to begin
+          </div>
+        </div>
+      )}
+
       {/* Subtle auto-hiding top-right Pitch controls (always visible when mic listening) */}
       <div
         style={{
