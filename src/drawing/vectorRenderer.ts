@@ -23,7 +23,14 @@ export function smoothStrokePoints(
   const passes = Math.max(1, Math.round(amount * 1.2));
   const weight = Math.min(0.45, 0.16 + amount * 0.025);
 
-  let curr = points.map((p) => ({ ...p }));
+  let curr = points
+    .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y))
+    .map((p) => ({
+      x: p.x,
+      y: p.y,
+      pressure: Number.isFinite(p.pressure) && p.pressure > 0 ? p.pressure : 0.5,
+    }));
+  if (curr.length < 3) return curr;
 
   for (let pass = 0; pass < passes; pass++) {
     const next: VectorPoint[] = [curr[0]];
@@ -263,54 +270,31 @@ export function drawVectorStroke(
     return;
   }
 
-  // Pressure-sensitive variable-width filled ribbon polygon
-  const leftPts: { x: number; y: number }[] = [];
-  const rightPts: { x: number; y: number }[] = [];
+  // Pressure-sensitive variable-width smooth round-capped segments
+  // (100% immune to ribbon self-intersection stutter on iPad Apple Pencil 240Hz input!)
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
 
-  for (let i = 0; i < pts.length; i++) {
-    const curr = pts[i];
-    const prev = pts[Math.max(0, i - 1)];
-    const next = pts[Math.min(pts.length - 1, i + 1)];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(b.x) || !Number.isFinite(b.y)) {
+      continue;
+    }
+    const pa = Number.isFinite(a.pressure) ? Math.max(0.05, Math.min(1, a.pressure)) : 0.5;
+    const pb = Number.isFinite(b.pressure) ? Math.max(0.05, Math.min(1, b.pressure)) : 0.5;
+    const pMid = (pa + pb) * 0.5;
+    const width = Math.max(1.2, stroke.size * (0.18 + Math.pow(pMid, 0.85) * 1.15));
 
-    let dx = next.x - prev.x;
-    let dy = next.y - prev.y;
-    const len = Math.hypot(dx, dy) || 1;
-    dx /= len;
-    dy /= len;
-
-    // Perpendicular normal
-    const nx = -dy;
-    const ny = dx;
-
-    // Smooth pressure curve for Wacom stylus feel
-    const p = Math.max(0.05, Math.min(1, curr.pressure));
-    const radius = Math.max(0.6, (stroke.size * (0.18 + Math.pow(p, 0.85) * 1.15)) / 2);
-
-    leftPts.push({ x: curr.x + nx * radius, y: curr.y + ny * radius });
-    rightPts.push({ x: curr.x - nx * radius, y: curr.y - ny * radius });
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
   }
-
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(leftPts[0].x, leftPts[0].y);
-  for (let i = 1; i < leftPts.length; i++) {
-    ctx.lineTo(leftPts[i].x, leftPts[i].y);
-  }
-  for (let i = rightPts.length - 1; i >= 0; i--) {
-    ctx.lineTo(rightPts[i].x, rightPts[i].y);
-  }
-  ctx.closePath();
-  ctx.fill();
-
-  // Round start & end caps
-  const start = pts[0];
-  const end = pts[pts.length - 1];
-  const rStart = Math.max(0.6, (stroke.size * (0.18 + Math.pow(Math.max(0.05, start.pressure), 0.85) * 1.15)) / 2);
-  const rEnd = Math.max(0.6, (stroke.size * (0.18 + Math.pow(Math.max(0.05, end.pressure), 0.85) * 1.15)) / 2);
-  ctx.beginPath();
-  ctx.arc(start.x, start.y, rStart, 0, Math.PI * 2);
-  ctx.arc(end.x, end.y, rEnd, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.restore();
 }
 
 /**

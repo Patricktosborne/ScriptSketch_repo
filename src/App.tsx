@@ -2077,6 +2077,7 @@ export const App: React.FC = () => {
       {/* MAIN VECTOR DRAWING CANVAS */}
       {currentPanel && (
         <VectorCanvas
+          panelId={currentPanel.id}
           elements={currentPanel.elements}
           prevElements={prevPanel?.elements}
           nextElements={nextPanel?.elements}

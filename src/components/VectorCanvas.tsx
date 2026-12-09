@@ -23,6 +23,7 @@ import {
 } from '../drawing/vectorRenderer';
 
 interface VectorCanvasProps {
+  panelId?: string;
   elements: VectorElement[];
   prevElements?: VectorElement[];
   nextElements?: VectorElement[];
@@ -66,6 +67,7 @@ interface VectorCanvasProps {
 }
 
 export const VectorCanvas: React.FC<VectorCanvasProps> = ({
+  panelId,
   elements,
   prevElements,
   nextElements,
@@ -107,10 +109,14 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   // Active interaction refs for zero-lag stylus drawing
   const activeStrokeRef = useRef<VectorStroke | null>(null);
   const activeLassoRef = useRef<{ x: number; y: number }[] | null>(null);
-  // Two-step Gradient Lasso state:
-  // Step 1 = one or more polygons (hold Shift to add additional shapes), Step 2 = start->end gradient vector
+  // Shift-free Gradient Lasso state:
+  // Draw shapes freely to accumulate into one unified shape, live Start/End handles default to
+  // first pen touch -> farthest point, drag handles anytime, auto-cement on tool or frame switch!
   const pendingGradientPolygonsRef = useRef<{ x: number; y: number }[][]>([]);
   const activeGradientLineRef = useRef<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const draggingGradHandleRef = useRef<'start' | 'end' | null>(null);
+  const gradFirstTouchRef = useRef<{ x: number; y: number } | null>(null);
+  const gradManuallyEditedRef = useRef<boolean>(false);
   const isPanningRef = useRef(false);
   const spaceHeldRef = useRef(false);
   const panStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
@@ -182,14 +188,50 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  // Track Spacebar for temporary pan, and Escape to cancel pending gradient lasso shape
+  const commitPendingGradientRef = useRef<() => void>(() => {});
+  commitPendingGradientRef.current = () => {
+    const polys = pendingGradientPolygonsRef.current;
+    const gLine = activeGradientLineRef.current;
+    if (polys.length === 0 || !gLine) return;
+    pendingGradientPolygonsRef.current = [];
+    activeGradientLineRef.current = null;
+    draggingGradHandleRef.current = null;
+    gradFirstTouchRef.current = null;
+    gradManuallyEditedRef.current = false;
+
+    const dist = Math.hypot(gLine.x2 - gLine.x1, gLine.y2 - gLine.y1);
+    const finalGradient =
+      dist < 2
+        ? { x1: gLine.x1, y1: gLine.y1, x2: gLine.x1, y2: gLine.y1 + 200 }
+        : { ...gLine };
+
+    const newFill: VectorElement = {
+      id: uuidv4(),
+      kind: 'fill',
+      points: polys[0],
+      polygons: polys.length > 1 ? polys : undefined,
+      color,
+      opacity: fillOpacity,
+      gradient: finalGradient,
+    };
+    const next = [...getTargetElements(), newFill];
+    emitTargetElements(next, true);
+  };
+
+  // Track Spacebar for temporary pan, Enter to cement gradient, Escape to cancel gradient
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space' && !isTypingTarget(e.target)) {
         spaceHeldRef.current = true;
+      } else if (e.key === 'Enter' && pendingGradientPolygonsRef.current.length > 0) {
+        commitPendingGradientRef.current();
+        render();
       } else if (e.key === 'Escape' && pendingGradientPolygonsRef.current.length > 0) {
         pendingGradientPolygonsRef.current = [];
         activeGradientLineRef.current = null;
+        draggingGradHandleRef.current = null;
+        gradFirstTouchRef.current = null;
+        gradManuallyEditedRef.current = false;
         render();
       }
     };
@@ -206,13 +248,25 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     };
   }, []);
 
-  // Cancel pending gradient lasso if tool switches away
+  // Auto-cement pending gradient when switching to another tool!
   useEffect(() => {
     if (tool !== 'gradient-lasso' && pendingGradientPolygonsRef.current.length > 0) {
-      pendingGradientPolygonsRef.current = [];
-      activeGradientLineRef.current = null;
+      commitPendingGradientRef.current();
     }
   }, [tool]);
+
+  // Auto-cement pending gradient onto the previous panel when switching frames!
+  const prevPanelIdRef = useRef(panelId);
+  const prevPanelCommitRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (prevPanelIdRef.current !== panelId) {
+      if (pendingGradientPolygonsRef.current.length > 0) {
+        prevPanelCommitRef.current();
+      }
+      prevPanelIdRef.current = panelId;
+    }
+    prevPanelCommitRef.current = commitPendingGradientRef.current;
+  }, [panelId]);
 
   /**
    * Compute base scale so the frame NEVER takes up the whole viewport:
@@ -534,24 +588,32 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         ctx.fill('nonzero');
       }
 
-      // Gradient direction handle (Start -> End)
+      // Live draggable Gradient Extreme Handles (Start = filled opaque end, End = ring fade-out end)
       if (gLine) {
-        ctx.setLineDash([]);
-        ctx.strokeStyle = '#38bdf8';
+        ctx.setLineDash([6 / scale, 5 / scale]);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
         ctx.lineWidth = Math.max(1.5, 2 / scale);
         ctx.beginPath();
         ctx.moveTo(gLine.x1, gLine.y1);
         ctx.lineTo(gLine.x2, gLine.y2);
         ctx.stroke();
 
-        const dotR = Math.max(3, 5 / scale);
+        ctx.setLineDash([]);
+        const dotR = Math.max(6, 10 / scale);
+
+        // Start handle (opaque end)
         ctx.fillStyle = color;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = Math.max(2, 2.5 / scale);
         ctx.beginPath();
         ctx.arc(gLine.x1, gLine.y1, dotR, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
 
-        ctx.fillStyle = 'rgba(255,255,255,0.2)';
+        // End handle (transparent fade end)
+        ctx.fillStyle = 'rgba(20, 20, 20, 0.72)';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = Math.max(2, 2.5 / scale);
         ctx.beginPath();
         ctx.arc(gLine.x2, gLine.y2, dotR, 0, Math.PI * 2);
         ctx.fill();
@@ -793,13 +855,29 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     if (tool === 'gradient-lasso') {
-      if (pendingGradientPolygonsRef.current.length > 0 && !e.shiftKey) {
-        // Step 2 (Shift released): drag start -> end of the gradient across all accumulated shapes
-        activeGradientLineRef.current = { x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y };
-      } else {
-        // Step 1 (or holding Shift to add another shape to the selection)
-        activeLassoRef.current = [pt];
+      // Check if grabbing either live gradient handle (Start or End) to move it!
+      if (activeGradientLineRef.current) {
+        const gLine = activeGradientLineRef.current;
+        const scale = getBaseScale() * zoom;
+        const hitR = 24 / Math.max(0.2, scale);
+        if (Math.hypot(pt.x - gLine.x1, pt.y - gLine.y1) <= hitR) {
+          draggingGradHandleRef.current = 'start';
+          gradManuallyEditedRef.current = true;
+          render();
+          return;
+        }
+        if (Math.hypot(pt.x - gLine.x2, pt.y - gLine.y2) <= hitR) {
+          draggingGradHandleRef.current = 'end';
+          gradManuallyEditedRef.current = true;
+          render();
+          return;
+        }
       }
+      // Otherwise start drawing a new shape to add to the gradient selection (no Shift key needed!)
+      if (!gradFirstTouchRef.current) {
+        gradFirstTouchRef.current = { x: pt.x, y: pt.y };
+      }
+      activeLassoRef.current = [pt];
       render();
       return;
     }
@@ -936,13 +1014,21 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
-    if (activeGradientLineRef.current) {
+    if (draggingGradHandleRef.current && activeGradientLineRef.current) {
       const pt = screenToWorld(e.clientX, e.clientY);
-      activeGradientLineRef.current = {
-        ...activeGradientLineRef.current,
-        x2: pt.x,
-        y2: pt.y,
-      };
+      if (draggingGradHandleRef.current === 'start') {
+        activeGradientLineRef.current = {
+          ...activeGradientLineRef.current,
+          x1: pt.x,
+          y1: pt.y,
+        };
+      } else {
+        activeGradientLineRef.current = {
+          ...activeGradientLineRef.current,
+          x2: pt.x,
+          y2: pt.y,
+        };
+      }
       render();
       return;
     }
@@ -969,14 +1055,17 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
 
       for (const ev of list) {
         const pt = screenToWorld(ev.clientX, ev.clientY);
+        if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
         const pts = activeStrokeRef.current.points;
         const last = pts[pts.length - 1];
         if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 1.5) {
-          const rawPressure = ev.pointerType === 'pen' ? ev.pressure : 0.65;
+          const rawP = ev.pointerType === 'pen' ? ev.pressure : 0.65;
+          const safePressure =
+            Number.isFinite(rawP) && rawP > 0 ? Math.min(1, rawP) : last?.pressure ?? 0.5;
           pts.push({
             x: pt.x,
             y: pt.y,
-            pressure: rawPressure > 0 ? rawPressure : 0.5,
+            pressure: safePressure,
           });
         }
       }
@@ -1055,30 +1144,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
-    if (activeGradientLineRef.current && pendingGradientPolygonsRef.current.length > 0) {
-      const gLine = activeGradientLineRef.current;
-      const polys = pendingGradientPolygonsRef.current;
-      activeGradientLineRef.current = null;
-      pendingGradientPolygonsRef.current = [];
-
-      const dist = Math.hypot(gLine.x2 - gLine.x1, gLine.y2 - gLine.y1);
-      const finalGradient =
-        dist < 2
-          ? { x1: gLine.x1, y1: gLine.y1, x2: gLine.x1, y2: gLine.y1 + 200 }
-          : gLine;
-
-      // Commit ONE unified VectorFill with all polygons so overlapping shapes never compound darkness!
-      const newFill: VectorElement = {
-        id: uuidv4(),
-        kind: 'fill',
-        points: polys[0],
-        polygons: polys.length > 1 ? polys : undefined,
-        color,
-        opacity: fillOpacity,
-        gradient: { ...finalGradient },
-      };
-      const next = [...getTargetElements(), newFill];
-      emitTargetElements(next, true);
+    if (draggingGradHandleRef.current) {
+      draggingGradHandleRef.current = null;
       render();
       return;
     }
@@ -1098,9 +1165,33 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         const next = [...getTargetElements(), newFill];
         emitTargetElements(next, true);
       } else if (tool === 'gradient-lasso' && pts.length >= 3) {
-        // Step 1 (or Shift-added shape): append smoothed polygon; hold Shift to add more, or release Shift for Step 2 gradient line
+        // Add smoothed shape to unified gradient selection (no Shift key needed!)
         const smoothed = smoothing > 0 ? smoothPolygonPoints(pts, smoothing) : pts;
-        pendingGradientPolygonsRef.current = [...pendingGradientPolygonsRef.current, smoothed];
+        const nextPolys = [...pendingGradientPolygonsRef.current, smoothed];
+        pendingGradientPolygonsRef.current = nextPolys;
+
+        // Auto-position gradient Start (first pen touch point) -> End (farthest point in selection)
+        // unless the artist has already manually dragged the handles!
+        if (!gradManuallyEditedRef.current || !activeGradientLineRef.current) {
+          const startPt = gradFirstTouchRef.current || nextPolys[0][0];
+          let farthestPt = startPt;
+          let maxD2 = -1;
+          for (const poly of nextPolys) {
+            for (const v of poly) {
+              const d2 = (v.x - startPt.x) ** 2 + (v.y - startPt.y) ** 2;
+              if (d2 > maxD2) {
+                maxD2 = d2;
+                farthestPt = v;
+              }
+            }
+          }
+          activeGradientLineRef.current = {
+            x1: startPt.x,
+            y1: startPt.y,
+            x2: farthestPt.x,
+            y2: farthestPt.y,
+          };
+        }
       } else if (tool === 'select') {
         const target = getTargetElements();
         if (pts.length >= 3) {
