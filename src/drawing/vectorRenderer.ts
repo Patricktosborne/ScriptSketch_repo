@@ -270,7 +270,8 @@ function getCharcoalPaperPattern(
 
 /**
  * Draw a squared-off flat charcoal stick stroke with world-anchored cold-press paper tooth.
- * Single continuous path -> zero circular stamps, zero Moiré, zero segment-joint dots!
+ * When pressure sensitivity is enabled, opacity AND width vary smoothly over the length
+ * of the stroke via contiguous gradient-filled ribbon quads (zero overlap beads, zero Moiré).
  */
 function drawCharcoalStroke(
   ctx: CanvasRenderingContext2D,
@@ -282,56 +283,234 @@ function drawCharcoalStroke(
 
   const color = overrideColor || stroke.color;
 
-  let avgP = 0.65;
-  if (stroke.pressureEnabled) {
-    let sum = 0;
-    for (const p of pts) {
-      sum += Number.isFinite(p.pressure) ? Math.max(0.08, Math.min(1, p.pressure)) : 0.6;
-    }
-    avgP = sum / pts.length;
+  // Fast uniform-opacity path when pressure is OFF or single-point dab
+  if (!stroke.pressureEnabled || pts.length === 1) {
+    const p0 = stroke.pressureEnabled && Number.isFinite(pts[0].pressure)
+      ? Math.max(0.08, Math.min(1, pts[0].pressure))
+      : 0.7;
+    const baseW = Math.max(3.0, stroke.size * (stroke.pressureEnabled ? 0.48 + Math.pow(p0, 0.55) * 1.1 : 1.0));
+    const singleAlpha = stroke.pressureEnabled
+      ? Math.max(0.1, Math.min(1, 0.1 + Math.pow(p0, 0.9) * 0.9))
+      : 1;
+    const pattern = getCharcoalPaperPattern(ctx, color, 1);
+
+    ctx.save();
+    const prevAlpha = ctx.globalAlpha;
+    ctx.lineCap = 'square';
+    ctx.lineJoin = 'bevel';
+
+    const tracePath = () => {
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      if (pts.length === 1) {
+        ctx.lineTo(pts[0].x + 0.2, pts[0].y + 0.2);
+      } else {
+        for (let i = 1; i < pts.length - 1; i++) {
+          const mx = (pts[i].x + pts[i + 1].x) * 0.5;
+          const my = (pts[i].y + pts[i + 1].y) * 0.5;
+          ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+        }
+        const last = pts[pts.length - 1];
+        ctx.lineTo(last.x, last.y);
+      }
+    };
+
+    ctx.globalAlpha = prevAlpha * singleAlpha * 0.85;
+    ctx.strokeStyle = pattern || color;
+    ctx.lineWidth = baseW * 1.08;
+    tracePath();
+    ctx.stroke();
+
+    ctx.globalAlpha = prevAlpha * singleAlpha;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1.5, baseW * 0.72);
+    tracePath();
+    ctx.stroke();
+
+    ctx.restore();
+    return;
   }
-  const baseW = Math.max(3.0, stroke.size * (0.48 + Math.pow(avgP, 0.55) * 1.1));
-  // When pressure sensitivity is enabled, pen pressure modulates charcoal opacity (light touch = soft shading, heavy = opaque)
-  const pressureAlpha = stroke.pressureEnabled
-    ? Math.max(0.12, Math.min(1, 0.12 + Math.pow(avgP, 0.9) * 0.88))
-    : 1;
+
+  // 1. Build smoothly spaced spine samples along the quadratic Bezier curve (~7px spacing)
+  const samples: { x: number; y: number; pressure: number }[] = [];
+  const getP = (idx: number) => {
+    const raw = pts[idx].pressure;
+    return Number.isFinite(raw) ? Math.max(0.05, Math.min(1, raw)) : 0.6;
+  };
+
+  samples.push({ x: pts[0].x, y: pts[0].y, pressure: getP(0) });
+  const minStep = Math.max(4, Math.min(10, stroke.size * 0.35));
+
+  for (let i = 1; i < pts.length; i++) {
+    const prev = samples[samples.length - 1];
+    const curr = pts[i];
+    const currP = getP(i);
+    const dist = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+    if (dist < minStep && i < pts.length - 1) continue;
+
+    if (dist > minStep * 2.2) {
+      const steps = Math.min(16, Math.ceil(dist / minStep));
+      for (let s = 1; s <= steps; s++) {
+        const t = s / steps;
+        samples.push({
+          x: prev.x + (curr.x - prev.x) * t,
+          y: prev.y + (curr.y - prev.y) * t,
+          pressure: prev.pressure + (currP - prev.pressure) * t,
+        });
+      }
+    } else if (dist > 0.25) {
+      samples.push({ x: curr.x, y: curr.y, pressure: currP });
+    }
+  }
+
+  if (samples.length < 2) {
+    // Fallback for tiny micro-drag
+    samples.push({
+      x: samples[0].x + 0.5,
+      y: samples[0].y + 0.5,
+      pressure: samples[0].pressure,
+    });
+  }
+
+  // 2. Smooth pressure along the spine so opacity transitions are silky (2 passes of [0.25, 0.5, 0.25])
+  for (let pass = 0; pass < 2; pass++) {
+    const smoothedP = samples.map((s) => s.pressure);
+    for (let i = 1; i < samples.length - 1; i++) {
+      smoothedP[i] =
+        samples[i - 1].pressure * 0.25 +
+        samples[i].pressure * 0.5 +
+        samples[i + 1].pressure * 0.25;
+    }
+    for (let i = 1; i < samples.length - 1; i++) {
+      samples[i].pressure = smoothedP[i];
+    }
+  }
+
+  // 3. Compute perpendicular unit normals, half-widths, and per-vertex opacities along the spine
+  const n = samples.length;
+  const nxArr = new Float32Array(n);
+  const nyArr = new Float32Array(n);
+  const hwArr = new Float32Array(n);
+  const alphaArr = new Float32Array(n);
+
+  let sumP = 0;
+  for (let i = 0; i < n; i++) {
+    const p = samples[i].pressure;
+    sumP += p;
+    const w = Math.max(3.0, stroke.size * (0.48 + Math.pow(p, 0.55) * 1.1));
+    hwArr[i] = w * 0.5;
+    alphaArr[i] = Math.max(0.08, Math.min(1, 0.08 + Math.pow(p, 0.95) * 0.92));
+
+    let tx = 0;
+    let ty = 0;
+    if (i === 0) {
+      tx = samples[1].x - samples[0].x;
+      ty = samples[1].y - samples[0].y;
+    } else if (i === n - 1) {
+      tx = samples[n - 1].x - samples[n - 2].x;
+      ty = samples[n - 1].y - samples[n - 2].y;
+    } else {
+      const dx1 = samples[i].x - samples[i - 1].x;
+      const dy1 = samples[i].y - samples[i - 1].y;
+      const l1 = Math.hypot(dx1, dy1) || 1;
+      const dx2 = samples[i + 1].x - samples[i].x;
+      const dy2 = samples[i + 1].y - samples[i].y;
+      const l2 = Math.hypot(dx2, dy2) || 1;
+      tx = dx1 / l1 + dx2 / l2;
+      ty = dy1 / l1 + dy2 / l2;
+      if (Math.hypot(tx, ty) < 0.01) {
+        tx = dx2 / l2;
+        ty = dy2 / l2;
+      }
+    }
+    const tLen = Math.hypot(tx, ty) || 1;
+    nxArr[i] = -ty / tLen;
+    nyArr[i] = tx / tLen;
+  }
+
+  const avgP = sumP / n;
   const densityTier = avgP < 0.38 ? 0 : avgP < 0.7 ? 1 : 2;
   const pattern = getCharcoalPaperPattern(ctx, color, densityTier);
 
   ctx.save();
   const prevAlpha = ctx.globalAlpha;
-  ctx.lineCap = 'square';
-  ctx.lineJoin = 'bevel';
 
-  const tracePath = () => {
+  // Core spans -0.72..+0.72 of half-width; textured outer edges span 0.70..1.10 on each side
+  const coreFrac = 0.72;
+  const outerInnerFrac = 0.70;
+  const outerMaxFrac = 1.10;
+
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = samples[i];
+    const p1 = samples[i + 1];
+    const segDx = p1.x - p0.x;
+    const segDy = p1.y - p0.y;
+    const segLen = Math.hypot(segDx, segDy);
+    if (segLen < 0.05) continue;
+
+    // Micro-extension (0.28px) along tangent eliminates subpixel Canvas2D polygon seam without visible overlap
+    const ext = i < n - 2 ? 0.28 : 0;
+    const ex = (segDx / segLen) * ext;
+    const ey = (segDy / segLen) * ext;
+    const x1 = p1.x + ex;
+    const y1 = p1.y + ey;
+
+    const nx0 = nxArr[i];
+    const ny0 = nyArr[i];
+    const nx1 = nxArr[i + 1];
+    const ny1 = nyArr[i + 1];
+    const hw0 = hwArr[i];
+    const hw1 = hwArr[i + 1];
+    const a0 = alphaArr[i];
+    const a1 = alphaArr[i + 1];
+
+    // Pass A: Solid center core with continuous linear-gradient opacity from a0 -> a1
+    const c0 = hw0 * coreFrac;
+    const c1 = hw1 * coreFrac;
+    const grad = ctx.createLinearGradient(p0.x, p0.y, p1.x, p1.y);
+    grad.addColorStop(0, hexToRgba(color, a0));
+    grad.addColorStop(1, hexToRgba(color, a1));
+
+    ctx.globalAlpha = prevAlpha;
+    ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.moveTo(pts[0].x, pts[0].y);
-    if (pts.length === 1) {
-      ctx.lineTo(pts[0].x + 0.2, pts[0].y + 0.2);
-    } else {
-      for (let i = 1; i < pts.length - 1; i++) {
-        const mx = (pts[i].x + pts[i + 1].x) * 0.5;
-        const my = (pts[i].y + pts[i + 1].y) * 0.5;
-        ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
-      }
-      const last = pts[pts.length - 1];
-      ctx.lineTo(last.x, last.y);
+    ctx.moveTo(p0.x + nx0 * c0, p0.y + ny0 * c0);
+    ctx.lineTo(x1 + nx1 * c1, y1 + ny1 * c1);
+    ctx.lineTo(x1 - nx1 * c1, y1 - ny1 * c1);
+    ctx.lineTo(p0.x - nx0 * c0, p0.y - ny0 * c0);
+    ctx.closePath();
+    ctx.fill();
+
+    // Pass B: World-anchored cold-press paper-tooth outer edges ONLY (left & right rim strips)
+    if (pattern) {
+      const midAlpha = (a0 + a1) * 0.5;
+      ctx.globalAlpha = prevAlpha * midAlpha * 0.9;
+      ctx.fillStyle = pattern;
+
+      const in0 = hw0 * outerInnerFrac;
+      const in1 = hw1 * outerInnerFrac;
+      const out0 = hw0 * outerMaxFrac;
+      const out1 = hw1 * outerMaxFrac;
+
+      // Left textured edge strip
+      ctx.beginPath();
+      ctx.moveTo(p0.x + nx0 * in0, p0.y + ny0 * in0);
+      ctx.lineTo(x1 + nx1 * in1, y1 + ny1 * in1);
+      ctx.lineTo(x1 + nx1 * out1, y1 + ny1 * out1);
+      ctx.lineTo(p0.x + nx0 * out0, p0.y + ny0 * out0);
+      ctx.closePath();
+      ctx.fill();
+
+      // Right textured edge strip
+      ctx.beginPath();
+      ctx.moveTo(p0.x - nx0 * in0, p0.y - ny0 * in0);
+      ctx.lineTo(x1 - nx1 * in1, y1 - ny1 * in1);
+      ctx.lineTo(x1 - nx1 * out1, y1 - ny1 * out1);
+      ctx.lineTo(p0.x - nx0 * out0, p0.y - ny0 * out0);
+      ctx.closePath();
+      ctx.fill();
     }
-  };
-
-  // Pass 1: Subtle paper-tooth textured outer rim ONLY
-  ctx.globalAlpha = prevAlpha * pressureAlpha * 0.85;
-  ctx.strokeStyle = pattern || color;
-  ctx.lineWidth = baseW * 1.08;
-  tracePath();
-  ctx.stroke();
-
-  // Pass 2: Solid, opaque-at-full-pressure squared-off center core
-  ctx.globalAlpha = prevAlpha * pressureAlpha;
-  ctx.strokeStyle = color;
-  ctx.lineWidth = Math.max(1.5, baseW * 0.72);
-  tracePath();
-  ctx.stroke();
+  }
 
   ctx.restore();
 }
