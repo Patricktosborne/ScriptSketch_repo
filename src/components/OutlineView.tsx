@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -117,6 +117,7 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
     endScene: number;
   } | null>(null);
   const sceneCardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const hasFramedInitialWorkAreaRef = useRef(false);
 
   // Extract Sluglines (INT., EXT., etc.)
   const scenes = useMemo<SceneEntry[]>(() => {
@@ -199,6 +200,21 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
       activeEnd: scenes[eScene].endPanelIndex,
     };
   }, [scenes, workingSection]);
+
+  // Always begin framed to the front of the active Working Area, and auto-scroll whenever it changes!
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      const targetEl = sceneCardRefs.current.get(activeStart);
+      if (targetEl) {
+        targetEl.scrollIntoView({
+          behavior: hasFramedInitialWorkAreaRef.current ? 'smooth' : 'auto',
+          block: 'start',
+        });
+        hasFramedInitialWorkAreaRef.current = true;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [activeStart]);
 
   const commitSceneRange = (startScene: number, endScene: number) => {
     if (scenes.length === 0) return;

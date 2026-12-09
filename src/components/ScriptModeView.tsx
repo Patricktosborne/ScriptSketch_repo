@@ -192,6 +192,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   const snippetInputRef = useRef<HTMLInputElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
   const lineRefsMap = useRef<Map<number, HTMLDivElement>>(new Map());
+  const hasFramedInitialWorkAreaRef = useRef(false);
   const draggingHandleRef = useRef<'start' | 'end' | 'band' | null>(null);
   const bandDragOffsetRef = useRef<{ grabScene: number; startScene: number; endScene: number } | null>(null);
 
@@ -240,6 +241,22 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
       activeEnd: scenes[eScene].endIndex,
     };
   }, [scenes, workingSection]);
+
+  // Always begin framed to the front of the active Working Area, and auto-scroll whenever it changes!
+  useEffect(() => {
+    if (viewMode !== 'formatted') return;
+    const raf = requestAnimationFrame(() => {
+      const targetEl = lineRefsMap.current.get(activeStart);
+      if (targetEl) {
+        targetEl.scrollIntoView({
+          behavior: hasFramedInitialWorkAreaRef.current ? 'smooth' : 'auto',
+          block: 'start',
+        });
+        hasFramedInitialWorkAreaRef.current = true;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [activeStart, viewMode]);
 
   const commitSceneRange = (startScene: number, endScene: number) => {
     if (scenes.length === 0) return;

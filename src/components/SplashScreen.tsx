@@ -21,6 +21,8 @@ export interface CloudStorageConfig {
   provider: 'none' | 'google-drive' | 'icloud-drive';
   googleDriveFolder?: string;
   googleClientId?: string;
+  googleAccessToken?: string;
+  googleTokenExpiresAt?: number;
   googleConnected?: boolean;
   icloudDriveFolder?: string;
   icloudAppleId?: string;
@@ -56,6 +58,25 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     cloudConfig.icloudAppleId || ''
   );
 
+  // Capture Google OAuth #access_token=... callback automatically and remember it across launches!
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.location.hash) return;
+    const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const token = params.get('access_token');
+    if (token) {
+      const expiresIn = Number(params.get('expires_in') || 3600);
+      onUpdateCloudConfig({
+        ...cloudConfig,
+        provider: 'google-drive',
+        googleAccessToken: token,
+        googleTokenExpiresAt: Date.now() + expiresIn * 1000,
+        googleConnected: true,
+      });
+      // Clean sensitive token from URL hash
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+  }, []);
+
   // Auto-detect local Google Drive / iCloud Drive folders on mount
   useEffect(() => {
     if (!window.scriptSketchAPI?.cloudDetectFolders) return;
@@ -79,17 +100,24 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
   const handleGoogleSignIn = async () => {
     const clientId = googleClientIdDraft.trim();
+    const redirectUri =
+      window.scriptSketchAPI?.isElectron
+        ? 'http://127.0.0.1:48291/oauth/callback'
+        : `${window.location.origin}${window.location.pathname}`;
     const authUrl = clientId
       ? `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(
           clientId
         )}&redirect_uri=${encodeURIComponent(
-          'http://127.0.0.1:48291/oauth/callback'
+          redirectUri
         )}&response_type=token&scope=${encodeURIComponent(
           'https://www.googleapis.com/auth/drive.file'
         )}`
       : 'https://drive.google.com/drive/my-drive';
     if (window.scriptSketchAPI?.cloudOpenAuth) {
       await window.scriptSketchAPI.cloudOpenAuth(authUrl);
+    } else if (clientId) {
+      window.location.href = authUrl;
+      return;
     } else {
       window.open(authUrl, '_blank', 'noopener');
     }
