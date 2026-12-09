@@ -154,10 +154,123 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+// Cached procedural cold-press paper-tooth noise map (256x256 seamless value noise)
+let cachedPaperNoise: Float32Array | null = null;
+const PAPER_TILE_SIZE = 256;
+
+function getPaperToothNoise(): Float32Array {
+  if (cachedPaperNoise) return cachedPaperNoise;
+  const size = PAPER_TILE_SIZE;
+  const rand = seededRand(48271);
+
+  // Coarse 32x32 and medium 64x64 tileable grids for multi-octave cold-press paper tooth
+  const makeGrid = (n: number) => {
+    const g = new Float32Array(n * n);
+    for (let i = 0; i < g.length; i++) g[i] = rand();
+    return g;
+  };
+  const g16 = makeGrid(16);
+  const g32 = makeGrid(32);
+  const g64 = makeGrid(64);
+  const g128 = makeGrid(128);
+
+  const sampleBilinear = (grid: Float32Array, n: number, u: number, v: number) => {
+    const gx = u * n;
+    const gy = v * n;
+    const x0 = Math.floor(gx) % n;
+    const y0 = Math.floor(gy) % n;
+    const x1 = (x0 + 1) % n;
+    const y1 = (y0 + 1) % n;
+    const fx = gx - Math.floor(gx);
+    const fy = gy - Math.floor(gy);
+    const a = grid[y0 * n + x0];
+    const b = grid[y0 * n + x1];
+    const c = grid[y1 * n + x0];
+    const d = grid[y1 * n + x1];
+    return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+  };
+
+  const out = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      // Blend coarse paper bumps + medium tooth + fine grain + tiny organic fiber
+      const n1 = sampleBilinear(g16, 16, u, v);
+      const n2 = sampleBilinear(g32, 32, u, v);
+      const n3 = sampleBilinear(g64, 64, u, v);
+      const n4 = sampleBilinear(g128, 128, u, v);
+      const fine = rand();
+      out[y * size + x] = n1 * 0.18 + n2 * 0.28 + n3 * 0.28 + n4 * 0.18 + fine * 0.08;
+    }
+  }
+  cachedPaperNoise = out;
+  return out;
+}
+
+const charcoalPatternCache = new Map<string, CanvasPattern>();
+
+function getCharcoalPaperPattern(
+  ctx: CanvasRenderingContext2D,
+  hexColor: string,
+  densityTier: number
+): CanvasPattern | null {
+  const key = `${hexColor}|${densityTier}`;
+  const cached = charcoalPatternCache.get(key);
+  if (cached) return cached;
+  if (typeof document === 'undefined') return null;
+
+  const clean = hexColor.replace('#', '');
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean;
+  const num = parseInt(full, 16);
+  const r = Number.isNaN(num) ? 20 : (num >> 16) & 255;
+  const g = Number.isNaN(num) ? 20 : (num >> 8) & 255;
+  const b = Number.isNaN(num) ? 20 : num & 255;
+
+  const size = PAPER_TILE_SIZE;
+  const tile = document.createElement('canvas');
+  tile.width = size;
+  tile.height = size;
+  const tCtx = tile.getContext('2d');
+  if (!tCtx) return null;
+
+  const noise = getPaperToothNoise();
+  const imgData = tCtx.createImageData(size, size);
+  const data = imgData.data;
+
+  // Higher pressure tier fills deeper into the paper valleys; lighter tier catches only paper peaks
+  const threshold = densityTier === 0 ? 0.56 : densityTier === 1 ? 0.44 : 0.32;
+  const gain = densityTier === 0 ? 2.1 : densityTier === 1 ? 2.5 : 3.0;
+
+  for (let i = 0; i < noise.length; i++) {
+    const val = noise[i];
+    const alpha = Math.max(0, Math.min(1, (val - threshold) * gain + 0.38));
+    const idx = i * 4;
+    data[idx] = r;
+    data[idx + 1] = g;
+    data[idx + 2] = b;
+    data[idx + 3] = Math.round(alpha * 255);
+  }
+  tCtx.putImageData(imgData, 0, 0);
+
+  const pat = ctx.createPattern(tile, 'repeat');
+  if (pat) {
+    // Keep cache bounded
+    if (charcoalPatternCache.size > 60) charcoalPatternCache.clear();
+    charcoalPatternCache.set(key, pat);
+  }
+  return pat;
+}
+
 /**
- * Draw a soft, organic charcoal/pastel stroke with ZERO circular stamp artifacts
- * and ZERO segment-joint alpha buildup:
- * Renders continuous smooth quadratic paths with slight organic dry-media bristle offsets.
+ * Draw a squared-off flat charcoal stick stroke with world-anchored cold-press paper tooth.
+ * Single continuous path -> zero circular stamps, zero Moiré, zero segment-joint dots!
  */
 function drawCharcoalStroke(
   ctx: CanvasRenderingContext2D,
@@ -168,9 +281,7 @@ function drawCharcoalStroke(
   if (pts.length === 0) return;
 
   const color = overrideColor || stroke.color;
-  const rand = seededRand(hashString(stroke.id));
 
-  // Average pressure for smooth, uniform dry-media weight without per-segment cap overlaps
   let avgP = 0.65;
   if (stroke.pressureEnabled) {
     let sum = 0;
@@ -179,53 +290,30 @@ function drawCharcoalStroke(
     }
     avgP = sum / pts.length;
   }
-  const baseW = Math.max(2.4, stroke.size * (0.45 + Math.pow(avgP, 0.55) * 1.05));
-
-  const traceSmoothPath = (offsetX: number, offsetY: number) => {
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x + offsetX, pts[0].y + offsetY);
-    if (pts.length === 1) {
-      ctx.lineTo(pts[0].x + offsetX + 0.1, pts[0].y + offsetY + 0.1);
-      return;
-    }
-    for (let i = 1; i < pts.length - 1; i++) {
-      const mx = (pts[i].x + pts[i + 1].x) * 0.5 + offsetX;
-      const my = (pts[i].y + pts[i + 1].y) * 0.5 + offsetY;
-      ctx.quadraticCurveTo(pts[i].x + offsetX, pts[i].y + offsetY, mx, my);
-    }
-    const last = pts[pts.length - 1];
-    ctx.lineTo(last.x + offsetX, last.y + offsetY);
-  };
+  const baseW = Math.max(3.0, stroke.size * (0.48 + Math.pow(avgP, 0.55) * 1.1));
+  const densityTier = avgP < 0.38 ? 0 : avgP < 0.7 ? 1 : 2;
+  const pattern = getCharcoalPaperPattern(ctx, color, densityTier);
 
   ctx.save();
-  const baseAlpha = ctx.globalAlpha;
-  ctx.strokeStyle = color;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
+  ctx.lineCap = 'square';
+  ctx.lineJoin = 'bevel';
+  ctx.strokeStyle = pattern || color;
+  ctx.lineWidth = baseW;
 
-  // 1. Soft atmospheric outer charcoal smudge (single continuous path — zero joint dots!)
-  ctx.globalAlpha = baseAlpha * 0.22;
-  ctx.lineWidth = baseW * 1.38;
-  traceSmoothPath(0, 0);
-  ctx.stroke();
-
-  // 2. Main soft body (single continuous path)
-  ctx.globalAlpha = baseAlpha * 0.52;
-  ctx.lineWidth = baseW * 0.88;
-  traceSmoothPath(0, 0);
-  ctx.stroke();
-
-  // 3. Organic dry-bristle / chalk edge strands (continuous offset curves — zero circular stamps!)
-  const strands = 4;
-  for (let s = 0; s < strands; s++) {
-    const ox = (rand() - 0.5) * baseW * 0.55;
-    const oy = (rand() - 0.5) * baseW * 0.55;
-    ctx.globalAlpha = baseAlpha * (0.14 + rand() * 0.16);
-    ctx.lineWidth = Math.max(1.0, baseW * (0.18 + rand() * 0.22));
-    traceSmoothPath(ox, oy);
-    ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  if (pts.length === 1) {
+    ctx.lineTo(pts[0].x + 0.2, pts[0].y + 0.2);
+  } else {
+    for (let i = 1; i < pts.length - 1; i++) {
+      const mx = (pts[i].x + pts[i + 1].x) * 0.5;
+      const my = (pts[i].y + pts[i + 1].y) * 0.5;
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+    }
+    const last = pts[pts.length - 1];
+    ctx.lineTo(last.x, last.y);
   }
-
+  ctx.stroke();
   ctx.restore();
 }
 
