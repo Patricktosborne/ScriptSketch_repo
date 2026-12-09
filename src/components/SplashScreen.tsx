@@ -36,8 +36,10 @@ export interface CloudStorageConfig {
 export interface CollabSessionConfig {
   active: boolean;
   roomId: string;
+  password: string;
   displayName: string;
   relayUrl?: string;
+  isHostInitializer?: boolean;
 }
 
 interface SplashScreenProps {
@@ -49,8 +51,15 @@ interface SplashScreenProps {
   onUpdateCloudConfig: (next: CloudStorageConfig) => void;
   collabConfig: CollabSessionConfig;
   collabPeerCount?: number;
-  onStartCollabSession: (displayName: string, relayUrl?: string) => void;
-  onJoinCollabSession: (roomInput: string, displayName: string, relayUrl?: string) => void;
+  collabStatus?: 'connecting' | 'connected' | 'offline' | 'auth-error';
+  collabStatusDetail?: string;
+  onStartCollabSession: (displayName: string, password: string, relayUrl?: string) => void;
+  onJoinCollabSession: (
+    roomInput: string,
+    password: string,
+    displayName: string,
+    relayUrl?: string
+  ) => void;
   onLeaveCollabSession: () => void;
   onOpenRecentFile: (filePath: string) => void;
   onOpenProject: () => void;
@@ -67,6 +76,8 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   onUpdateCloudConfig,
   collabConfig,
   collabPeerCount = 0,
+  collabStatus = 'offline',
+  collabStatusDetail,
   onStartCollabSession,
   onJoinCollabSession,
   onLeaveCollabSession,
@@ -86,6 +97,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   );
   const [collabNameDraft, setCollabNameDraft] = useState(collabConfig.displayName || 'Artist');
   const [collabJoinDraft, setCollabJoinDraft] = useState(collabConfig.roomId || '');
+  const [collabPassDraft, setCollabPassDraft] = useState(collabConfig.password || '');
   const [collabRelayDraft, setCollabRelayDraft] = useState(collabConfig.relayUrl || '');
   const [copiedInvite, setCopiedInvite] = useState(false);
 
@@ -725,8 +737,42 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
               {collabConfig.active ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={{ fontSize: 11, color: '#a3a3a3' }}>
-                    Room Code: <strong className="font-script" style={{ color: '#f0f0f0' }}>{collabConfig.roomId}</strong>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      fontSize: 11,
+                      color: '#a3a3a3',
+                    }}
+                  >
+                    <span>
+                      Code:{' '}
+                      <strong className="font-script" style={{ color: '#f0f0f0' }}>
+                        {collabConfig.roomId}
+                      </strong>
+                    </span>
+                    <span>
+                      Pass:{' '}
+                      <strong className="font-script" style={{ color: '#fde047' }}>
+                        {collabConfig.password}
+                      </strong>
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 10.5,
+                      color:
+                        collabStatus === 'auth-error'
+                          ? '#f87171'
+                          : collabStatus === 'offline'
+                          ? '#fbbf24'
+                          : '#9a9a9a',
+                    }}
+                  >
+                    {collabStatusDetail ||
+                      'Full copy saved locally on this device — offline edits merge automatically on reconnect.'}
                   </div>
                   <div style={{ display: 'flex', gap: 6 }}>
                     <button
@@ -739,13 +785,14 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                             ? `${window.location.origin}${window.location.pathname}`
                             : 'https://patricktosborne.github.io/ScriptSketch_repo/';
                         const link = `${base}?room=${encodeURIComponent(collabConfig.roomId)}`;
-                        navigator.clipboard?.writeText(link).catch(() => {});
+                        const msg = `ScriptSketch Live Session\nCode: ${collabConfig.roomId}\nPassword: ${collabConfig.password}\nLink: ${link}`;
+                        navigator.clipboard?.writeText(msg).catch(() => {});
                         setCopiedInvite(true);
                         setTimeout(() => setCopiedInvite(false), 1800);
                       }}
                     >
                       {copiedInvite ? <Check size={12} /> : <Copy size={12} />}
-                      {copiedInvite ? 'Copied Invite Link' : 'Copy Invite Link'}
+                      {copiedInvite ? 'Copied Code & Password' : 'Copy Code & Password'}
                     </button>
                     <button
                       type="button"
@@ -759,6 +806,13 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                 </div>
               ) : (
                 <>
+                  <input
+                    className="ss-input font-script"
+                    placeholder="Room Password (leave blank to auto-generate)"
+                    value={collabPassDraft}
+                    onChange={(e) => setCollabPassDraft(e.target.value)}
+                    style={{ fontSize: 11, padding: '5px 8px' }}
+                  />
                   <div style={{ display: 'flex', gap: 6 }}>
                     <button
                       type="button"
@@ -767,6 +821,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                       onClick={() =>
                         onStartCollabSession(
                           collabNameDraft.trim() || 'Artist',
+                          collabPassDraft.trim(),
                           collabRelayDraft.trim() || undefined
                         )
                       }
@@ -786,14 +841,16 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                       type="button"
                       className="ss-btn"
                       style={{ fontSize: 11 }}
-                      disabled={!collabJoinDraft.trim()}
+                      disabled={!collabJoinDraft.trim() || !collabPassDraft.trim()}
                       onClick={() =>
                         onJoinCollabSession(
                           collabJoinDraft.trim(),
+                          collabPassDraft.trim(),
                           collabNameDraft.trim() || 'Artist',
                           collabRelayDraft.trim() || undefined
                         )
                       }
+                      title="Enter Room Code and Password above to join"
                     >
                       Join
                     </button>
@@ -805,6 +862,9 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                     onChange={(e) => setCollabRelayDraft(e.target.value)}
                     style={{ fontSize: 10.5, padding: '4px 7px', color: '#a3a3a3' }}
                   />
+                  <div style={{ fontSize: 10, color: '#7a7a7a' }}>
+                    End-to-end encrypted with your password. Both artists keep a local copy &amp; offline edits merge automatically.
+                  </div>
                 </>
               )}
             </div>

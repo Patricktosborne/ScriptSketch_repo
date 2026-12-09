@@ -1,0 +1,12 @@
+name = "scriptsketch-collab-relay"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[durable_objects]
+bindings = [
+  { name = "SKSK_ROOMS", class_name = "ScriptSketchRoom" }
+]
+
+[[migrations]]
+tag = "v1"
+new_classes = ["ScriptSketchRoom"]

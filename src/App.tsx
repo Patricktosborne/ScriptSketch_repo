@@ -117,6 +117,10 @@ import {
   RecentProjectEntry,
   SplashScreen,
 } from './components/SplashScreen';
+import {
+  CollabPeerPresence,
+  ScriptSketchCollabSession,
+} from './collab/collabSession';
 import { SAMPLE_FOUNTAIN_SCRIPT } from './sampleScript';
 
 const SCENE_PIE_COLORS = [
@@ -410,20 +414,24 @@ export const App: React.FC = () => {
           ? new URLSearchParams(window.location.search).get('room')
           : null;
       return {
-        active: Boolean(urlRoom),
+        active: false,
         roomId: urlRoom ? urlRoom.toUpperCase() : saved.roomId || '',
+        password: saved.password || '',
         displayName: saved.displayName || 'Artist',
         relayUrl: saved.relayUrl || '',
+        isHostInitializer: false,
       };
     } catch {
-      return { active: false, roomId: '', displayName: 'Artist', relayUrl: '' };
+      return { active: false, roomId: '', password: '', displayName: 'Artist', relayUrl: '' };
     }
   });
-  const [collabPeerCount, setCollabPeerCount] = useState(0);
-  const collabClientIdRef = useRef<string>(uuidv4());
+  const [collabPeers, setCollabPeers] = useState<CollabPeerPresence[]>([]);
+  const [collabStatus, setCollabStatus] = useState<'connecting' | 'connected' | 'offline' | 'auth-error'>('offline');
+  const [collabStatusDetail, setCollabStatusDetail] = useState<string | undefined>(undefined);
+  const collabSessionRef = useRef<ScriptSketchCollabSession | null>(null);
   const suppressCollabBroadcastRef = useRef(false);
-  const collabChannelRef = useRef<BroadcastChannel | null>(null);
-  const collabWsRef = useRef<WebSocket | null>(null);
+  const projectLatestRef = useRef(project);
+  projectLatestRef.current = project;
   const [toast, setToast] = useState<string | null>(null);
   const [isEditingBottomScript, setIsEditingBottomScript] = useState(false);
   const [bottomTextDraft, setBottomTextDraft] = useState('');
@@ -1183,115 +1191,76 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('pointerdown', onPointerDownOutside, true);
   }, [showFileMenu, showOnionPopover, showPerspectivePopover, showSketchPopover, showColorBox, isEyedropping]);
 
-  // Simultaneous Work live sync via BroadcastChannel (local multi-window) + optional WebSocket relay
+  // Simultaneous Work: End-to-End Encrypted Yjs CRDT + Local IndexedDB Persistence + Offline Merge
   useEffect(() => {
     if (!collabConfig.active || !collabConfig.roomId) {
-      collabChannelRef.current?.close();
-      collabChannelRef.current = null;
-      collabWsRef.current?.close();
-      collabWsRef.current = null;
-      setCollabPeerCount(0);
+      collabSessionRef.current?.destroy();
+      collabSessionRef.current = null;
+      setCollabPeers([]);
+      setCollabStatus('offline');
+      setCollabStatusDetail(undefined);
       return;
     }
 
-    const roomName = `scriptsketch-room-${collabConfig.roomId}`;
-    const peers = new Set<string>();
-    const handleIncoming = (raw: any) => {
-      if (!raw || raw.senderId === collabClientIdRef.current) return;
-      if (raw.type === 'hello') {
-        peers.add(raw.senderId);
-        setCollabPeerCount(peers.size);
-        sendPacket({ type: 'welcome', senderId: collabClientIdRef.current, name: collabConfig.displayName });
-      } else if (raw.type === 'welcome') {
-        peers.add(raw.senderId);
-        setCollabPeerCount(peers.size);
-      } else if (raw.type === 'bye') {
-        peers.delete(raw.senderId);
-        setCollabPeerCount(peers.size);
-      } else if (raw.type === 'panels_sync' && Array.isArray(raw.panels)) {
-        suppressCollabBroadcastRef.current = true;
-        setProject((proj) => ({ ...proj, panels: raw.panels }));
-        setTimeout(() => {
-          suppressCollabBroadcastRef.current = false;
-        }, 60);
-      }
-    };
-
-    const sendPacket = (payload: any) => {
-      try {
-        collabChannelRef.current?.postMessage(payload);
-      } catch {
-        // ignore
-      }
-      try {
-        if (collabWsRef.current && collabWsRef.current.readyState === WebSocket.OPEN) {
-          collabWsRef.current.send(JSON.stringify(payload));
-        }
-      } catch {
-        // ignore
-      }
-    };
-
-    if (typeof BroadcastChannel !== 'undefined') {
-      const bc = new BroadcastChannel(roomName);
-      bc.onmessage = (ev) => handleIncoming(ev.data);
-      collabChannelRef.current = bc;
-      bc.postMessage({ type: 'hello', senderId: collabClientIdRef.current, name: collabConfig.displayName });
-    }
-
-    if (collabConfig.relayUrl) {
-      try {
-        const sep = collabConfig.relayUrl.includes('?') ? '&' : '?';
-        const ws = new WebSocket(`${collabConfig.relayUrl}${sep}room=${encodeURIComponent(collabConfig.roomId)}`);
-        ws.onopen = () => {
-          ws.send(JSON.stringify({ type: 'hello', senderId: collabClientIdRef.current, name: collabConfig.displayName }));
-        };
-        ws.onmessage = (ev) => {
-          try {
-            handleIncoming(JSON.parse(String(ev.data)));
-          } catch {
-            // ignore
+    const session = new ScriptSketchCollabSession({
+      roomId: collabConfig.roomId,
+      password: collabConfig.password,
+      displayName: collabConfig.displayName,
+      relayUrl: collabConfig.relayUrl,
+      initialProject: projectLatestRef.current,
+      isHostInitializer: Boolean(collabConfig.isHostInitializer),
+      callbacks: {
+        onRemoteProjectUpdate: (mergedProject) => {
+          suppressCollabBroadcastRef.current = true;
+          setProject(mergedProject);
+          window.setTimeout(() => {
+            suppressCollabBroadcastRef.current = false;
+          }, 50);
+        },
+        onPeersChange: (peers) => setCollabPeers(peers),
+        onStatusChange: (status, detail) => {
+          setCollabStatus(status);
+          setCollabStatusDetail(detail);
+          if (status === 'auth-error') {
+            showToast('Wrong password for this Simultaneous Work room');
           }
-        };
-        collabWsRef.current = ws;
-      } catch {
-        // ignore invalid relay URL
-      }
-    }
+        },
+      },
+    });
+    collabSessionRef.current = session;
+    session.start();
 
     return () => {
-      sendPacket({ type: 'bye', senderId: collabClientIdRef.current });
-      collabChannelRef.current?.close();
-      collabChannelRef.current = null;
-      collabWsRef.current?.close();
-      collabWsRef.current = null;
+      session.destroy();
+      if (collabSessionRef.current === session) {
+        collabSessionRef.current = null;
+      }
     };
-  }, [collabConfig.active, collabConfig.roomId, collabConfig.relayUrl, collabConfig.displayName]);
+  }, [
+    collabConfig.active,
+    collabConfig.roomId,
+    collabConfig.password,
+    collabConfig.relayUrl,
+    collabConfig.displayName,
+    collabConfig.isHostInitializer,
+  ]);
 
-  // Broadcast panel edits to active Simultaneous Work room (debounced lightly)
+  // Push local edits into Yjs CRDT (auto-persisted to IndexedDB + encrypted delta broadcast!)
   useEffect(() => {
     if (!collabConfig.active || suppressCollabBroadcastRef.current) return;
+    const session = collabSessionRef.current;
+    if (!session) return;
     const timer = window.setTimeout(() => {
-      const payload = {
-        type: 'panels_sync',
-        senderId: collabClientIdRef.current,
-        panels: project.panels,
-      };
-      try {
-        collabChannelRef.current?.postMessage(payload);
-      } catch {
-        // ignore
-      }
-      try {
-        if (collabWsRef.current && collabWsRef.current.readyState === WebSocket.OPEN) {
-          collabWsRef.current.send(JSON.stringify(payload));
-        }
-      } catch {
-        // ignore
-      }
-    }, 120);
+      session.pushLocalProject(project);
+    }, 80);
     return () => window.clearTimeout(timer);
-  }, [project.panels, collabConfig.active]);
+  }, [project, collabConfig.active]);
+
+  // Broadcast which panel we're currently viewing to collaborators
+  useEffect(() => {
+    if (!collabConfig.active) return;
+    collabSessionRef.current?.updateLocalPanelIndex(currentIndex);
+  }, [currentIndex, collabConfig.active]);
 
   // Track once the user leaves the Splash Screen so they can return to it anytime
   useEffect(() => {
@@ -2327,20 +2296,33 @@ export const App: React.FC = () => {
           cloudConfig={cloudConfig}
           onUpdateCloudConfig={handleUpdateCloudConfig}
           collabConfig={collabConfig}
-          collabPeerCount={collabPeerCount}
-          onStartCollabSession={(displayName, relayUrl) => {
+          collabPeerCount={collabPeers.length}
+          collabStatus={collabStatus}
+          collabStatusDetail={collabStatusDetail}
+          onStartCollabSession={(displayName, rawPassword, relayUrl) => {
             const roomId = `SKSK-${Math.floor(1000 + Math.random() * 9000)}`;
-            const next: CollabSessionConfig = { active: true, roomId, displayName, relayUrl };
+            const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+            const autoPass = Array.from({ length: 6 }, () =>
+              chars[Math.floor(Math.random() * chars.length)]
+            ).join('');
+            const password = rawPassword || autoPass;
+            const next: CollabSessionConfig = {
+              active: true,
+              roomId,
+              password,
+              displayName,
+              relayUrl,
+              isHostInitializer: true,
+            };
             setCollabConfig(next);
             try {
               localStorage.setItem('scriptsketch_collab_profile_v1', JSON.stringify(next));
             } catch {
               // ignore
             }
-            setShowSplash(false);
-            showToast(`Live Session started: ${roomId}`);
+            showToast(`Live Session started: ${roomId} / Pass: ${password}`);
           }}
-          onJoinCollabSession={(roomInput, displayName, relayUrl) => {
+          onJoinCollabSession={(roomInput, password, displayName, relayUrl) => {
             let roomId = roomInput.trim();
             try {
               if (roomId.includes('room=')) {
@@ -2351,7 +2333,14 @@ export const App: React.FC = () => {
               // treat as raw code
             }
             roomId = roomId.toUpperCase();
-            const next: CollabSessionConfig = { active: true, roomId, displayName, relayUrl };
+            const next: CollabSessionConfig = {
+              active: true,
+              roomId,
+              password,
+              displayName,
+              relayUrl,
+              isHostInitializer: false,
+            };
             setCollabConfig(next);
             try {
               localStorage.setItem('scriptsketch_collab_profile_v1', JSON.stringify(next));
@@ -2745,13 +2734,29 @@ export const App: React.FC = () => {
               style={{
                 padding: '3px 7px',
                 fontSize: 10.5,
-                color: '#4ade80',
-                borderColor: 'rgba(74, 222, 128, 0.4)',
+                color:
+                  collabStatus === 'auth-error'
+                    ? '#f87171'
+                    : collabStatus === 'offline'
+                    ? '#fbbf24'
+                    : '#4ade80',
+                borderColor:
+                  collabStatus === 'auth-error'
+                    ? 'rgba(248, 113, 113, 0.45)'
+                    : collabStatus === 'offline'
+                    ? 'rgba(251, 191, 36, 0.45)'
+                    : 'rgba(74, 222, 128, 0.4)',
                 fontWeight: 700,
               }}
-              title={`Simultaneous Work Live Session (${collabConfig.roomId}) — Click to manage or copy invite link`}
+              title={
+                collabPeers.length > 0
+                  ? `Simultaneous Work (${collabConfig.roomId}) — Online: ${collabPeers
+                      .map((p) => `${p.name} (P${p.panelIndex + 1})`)
+                      .join(', ')}`
+                  : `Simultaneous Work (${collabConfig.roomId}) — Click to copy Code & Password or leave`
+              }
             >
-              <Users size={12} /> {collabConfig.roomId} ({collabPeerCount + 1})
+              <Users size={12} /> {collabConfig.roomId} ({collabPeers.length + 1})
             </button>
           )}
 
