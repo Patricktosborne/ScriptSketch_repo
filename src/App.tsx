@@ -1956,6 +1956,26 @@ export const App: React.FC = () => {
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         goToPanel(safeIndex - 1);
+      } else if (
+        e.key === 'ArrowUp' &&
+        !showGridView &&
+        !showOutlineView &&
+        !showScriptMode &&
+        !showPitchMode &&
+        !showSplash
+      ) {
+        e.preventDefault();
+        setOnionSkin((o) => (o.enabled ? o : { ...o, enabled: true }));
+      } else if (
+        e.key === 'ArrowDown' &&
+        !showGridView &&
+        !showOutlineView &&
+        !showScriptMode &&
+        !showPitchMode &&
+        !showSplash
+      ) {
+        e.preventDefault();
+        setOnionSkin((o) => (o.enabled ? { ...o, enabled: false } : o));
       } else if (e.key === 'Tab') {
         e.preventDefault();
         setSparseMode((v) => !v);
@@ -2028,6 +2048,11 @@ export const App: React.FC = () => {
     handleSaveAs,
     handleDeleteSelected,
     selectedIds.size,
+    showGridView,
+    showOutlineView,
+    showScriptMode,
+    showPitchMode,
+    showSplash,
   ]);
 
   const openSwatchEditor = (group: 'greys' | 'colors', index: number) => {
