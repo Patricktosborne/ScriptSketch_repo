@@ -730,6 +730,23 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     isEditingPerspective,
   ]);
 
+  // Coalesce high-frequency (120-240Hz) Apple Pencil / Wacom pointermove renders to 1 per display frame
+  const renderRafRef = useRef<number | null>(null);
+  const renderLatestRef = useRef(render);
+  renderLatestRef.current = render;
+  const scheduleRender = useCallback(() => {
+    if (renderRafRef.current !== null) return;
+    renderRafRef.current = requestAnimationFrame(() => {
+      renderRafRef.current = null;
+      renderLatestRef.current();
+    });
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (renderRafRef.current !== null) cancelAnimationFrame(renderRafRef.current);
+    };
+  }, []);
+
   useEffect(() => {
     render();
   }, [render, elements, backgroundElements, sketchElements]);
@@ -1075,7 +1092,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           y2: pt.y,
         };
       }
-      render();
+      scheduleRender();
       return;
     }
 
@@ -1084,7 +1101,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       const last = activeLassoRef.current[activeLassoRef.current.length - 1];
       if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 3) {
         activeLassoRef.current.push(pt);
-        render();
+        scheduleRender();
       }
       return;
     }
@@ -1132,7 +1149,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           };
         }
       }
-      render();
+      scheduleRender();
     }
   };
 
@@ -1261,7 +1278,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           : rawStroke;
       const next = [...getTargetElements(), finished];
       emitTargetElements(next, true);
-      render();
+      scheduleRender();
     }
   };
 
