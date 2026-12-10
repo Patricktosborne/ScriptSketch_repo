@@ -211,8 +211,8 @@ export interface ProjectPalette {
 }
 
 export const DEFAULT_PALETTE: ProjectPalette = {
-  // Strictly neutral greys (R = G = B, zero color temperature) — includes mid-grey #7d7d7d between 3 & 4
-  greys: ['#111111', '#3b3b3b', '#666666', '#7d7d7d', '#949494', '#c4c4c4', '#f2f2f2'],
+  // Strictly neutral greys (R = G = B, zero color temperature)
+  greys: ['#111111', '#3b3b3b', '#575757', '#6a6a6a', '#949494', '#c4c4c4', '#f2f2f2'],
   colors: ['#d94646', '#e08538', '#e5c446', '#46a868', '#4485d8', '#9860cc'],
 };
 

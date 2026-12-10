@@ -157,7 +157,27 @@ function loadSavedUserColors(): {
 } | null {
   try {
     const raw = localStorage.getItem(USER_COLORS_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      palette?: ProjectPalette;
+      toolSettings?: Partial<ProjectToolSettings>;
+    };
+    // Migrate previous default Grey 3 (#666666) & Grey 4 (#7d7d7d) to the 15% darker defaults
+    if (parsed.palette?.greys) {
+      if (parsed.palette.greys[2]?.toLowerCase() === '#666666') {
+        parsed.palette.greys[2] = '#575757';
+      }
+      if (parsed.palette.greys[3]?.toLowerCase() === '#7d7d7d') {
+        parsed.palette.greys[3] = '#6a6a6a';
+      }
+    }
+    if (parsed.toolSettings) {
+      for (const preset of Object.values(parsed.toolSettings)) {
+        if (preset?.color?.toLowerCase() === '#7d7d7d') preset.color = '#6a6a6a';
+        else if (preset?.color?.toLowerCase() === '#666666') preset.color = '#575757';
+      }
+    }
+    return parsed;
   } catch {
     return null;
   }
@@ -3624,13 +3644,11 @@ export const App: React.FC = () => {
                 style={{
                   fontSize: 9.5,
                   fontWeight: 700,
-                  padding: '3px 5px',
-                  minWidth: 38,
-                  justifyContent: 'center',
+                  padding: '4px 5px',
                 }}
-                title="Fill / Gradient Opacity — click for horizontal slider or type exact %"
+                title={`Fill / Gradient Opacity (${Math.round(fillOpacity * 100)}%) — click for horizontal slider or type exact %`}
               >
-                {Math.round(fillOpacity * 100)}%
+                Opacity
               </button>
             ) : (
               <button
@@ -3643,13 +3661,11 @@ export const App: React.FC = () => {
                 style={{
                   fontSize: 9.5,
                   fontWeight: 700,
-                  padding: '3px 5px',
-                  minWidth: 38,
-                  justifyContent: 'center',
+                  padding: '4px 5px',
                 }}
-                title="Pen Size — click for horizontal slider or type exact px"
+                title={`Brush Size (${brushSize}px) — click for horizontal slider or type exact px`}
               >
-                {brushSize}px
+                Size
               </button>
             )}
 
@@ -3749,18 +3765,13 @@ export const App: React.FC = () => {
                 setShowSmoothPopover((v) => !v);
               }}
               style={{
-                fontSize: 9,
+                fontSize: 9.5,
                 fontWeight: 700,
-                padding: '3px 5px',
-                minWidth: 38,
-                flexDirection: 'column',
-                gap: 0,
-                lineHeight: 1.15,
+                padding: '4px 5px',
               }}
-              title="Vector Line Smoothing (0–10) — click for horizontal slider or type exact number"
+              title={`Vector Line Smoothing (${smoothing}/10) — click for horizontal slider or type exact number`}
             >
-              <span style={{ fontSize: 8, color: '#a3a3a3', fontWeight: 600 }}>Smooth</span>
-              <span>{smoothing}</span>
+              Smooth
             </button>
 
             {showSmoothPopover && (
@@ -3995,14 +4006,19 @@ export const App: React.FC = () => {
             <>
               <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
 
-              {/* Onion Skin Popover (opens to the right of the left tool bar) */}
+              {/* Onion Skin Popover */}
               <div ref={onionPopoverWrapRef} style={{ position: 'relative' }}>
                 <button
                   className={`ss-btn ${onionSkin.enabled ? 'ss-btn-active' : ''}`}
                   onClick={() => setShowOnionPopover((v) => !v)}
-                  title="Onion Skin Settings (O to toggle)"
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: 700,
+                    padding: '4px 5px',
+                  }}
+                  title="Onion Skin Settings (O / Up & Down arrows to toggle)"
                 >
-                  <Layers size={15} />
+                  Onion
                 </button>
                 {showOnionPopover && (
                   <div
@@ -4117,25 +4133,14 @@ export const App: React.FC = () => {
                     }
                     setShowPerspectivePopover((v) => !v);
                   }}
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: 700,
+                    padding: '4px 5px',
+                  }}
                   title="Perspective Guide — activates Place Vanishing Points mode immediately (choose any tool to exit)"
                 >
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.25"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M4.5 2.5 L11.5 2.5 L15 13.5 L1 13.5 Z" />
-                    <line x1="6.8" y1="2.5" x2="5.6" y2="13.5" />
-                    <line x1="9.2" y1="2.5" x2="10.4" y2="13.5" />
-                    <line x1="3.4" y1="5.8" x2="12.6" y2="5.8" />
-                    <line x1="2.2" y1="9.4" x2="13.8" y2="9.4" />
-                  </svg>
+                  Persp
                 </button>
                 {showPerspectivePopover && currentPanel && (
                   <div
