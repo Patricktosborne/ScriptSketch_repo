@@ -36,7 +36,8 @@ export const NotesWidget: React.FC<NotesWidgetProps> = ({
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [showBin, setShowBin] = useState(false);
-  const [draft, setDraft] = useState('');
+  const [titleDraft, setTitleDraft] = useState('');
+  const [bodyDraft, setBodyDraft] = useState('');
   const [expandedNoteIds, setExpandedNoteIds] = useState<Set<string>>(new Set());
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -76,10 +77,13 @@ export const NotesWidget: React.FC<NotesWidgetProps> = ({
   };
 
   const handleSubmit = () => {
-    const trimmed = draft.trim();
-    if (!trimmed) return;
-    onAddNote(trimmed);
-    setDraft('');
+    const title = titleDraft.trim();
+    const body = bodyDraft.trim();
+    const combined = title && body ? `${title}\n${body}` : title || body;
+    if (!combined) return;
+    onAddNote(combined);
+    setTitleDraft('');
+    setBodyDraft('');
   };
 
   return (
@@ -188,41 +192,55 @@ export const NotesWidget: React.FC<NotesWidgetProps> = ({
             </div>
           </div>
 
-          {/* Add New Note Input (Line 1 = Headline, additional lines = details revealed on click) */}
+          {/* Add New Note: 1-line box + 3-line box (no placeholder clutter) */}
           {!showBin && (
             <div
               style={{
                 display: 'flex',
-                gap: 6,
-                alignItems: 'flex-end',
+                flexDirection: 'column',
+                gap: 5,
                 padding: '8px 10px',
                 borderBottom: '1px solid rgba(255,255,255,0.07)',
                 background: '#1a1a1a',
               }}
             >
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <input
+                  type="text"
+                  className="ss-input"
+                  value={titleDraft}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSubmit();
+                    }
+                  }}
+                  style={{ flex: 1, fontSize: 12, fontWeight: 600, padding: '4px 8px' }}
+                />
+                <button
+                  className="ss-btn ss-btn-active"
+                  style={{ padding: '5px 8px' }}
+                  onClick={handleSubmit}
+                  disabled={!titleDraft.trim() && !bodyDraft.trim()}
+                  title="Add Note (Enter)"
+                >
+                  <Plus size={14} />
+                </button>
+              </div>
               <textarea
                 className="ss-input"
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
+                value={bodyDraft}
+                onChange={(e) => setBodyDraft(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                     e.preventDefault();
                     handleSubmit();
                   }
                 }}
-                rows={2}
-                placeholder="Headline (first line)&#10;Details on next lines (Shift+Enter)..."
-                style={{ flex: 1, fontSize: 11.5, padding: '5px 8px', resize: 'vertical', lineHeight: 1.35 }}
+                rows={3}
+                style={{ width: '100%', fontSize: 11.5, padding: '5px 8px', resize: 'vertical', lineHeight: 1.35 }}
               />
-              <button
-                className="ss-btn ss-btn-active"
-                style={{ padding: '6px 8px' }}
-                onClick={handleSubmit}
-                disabled={!draft.trim()}
-                title="Add Note (Enter)"
-              >
-                <Plus size={14} />
-              </button>
             </div>
           )}
 

@@ -525,7 +525,8 @@ export const App: React.FC = () => {
   const paletteDockRef = useRef<HTMLDivElement>(null);
   const [activeDrawLayer, setActiveDrawLayer] = useState<'background' | 'character' | 'sketch'>('character');
   const [showPanelNotePopover, setShowPanelNotePopover] = useState(false);
-  const [panelNoteDraft, setPanelNoteDraft] = useState('');
+  const [panelNoteTitleDraft, setPanelNoteTitleDraft] = useState('');
+  const [panelNoteBodyDraft, setPanelNoteBodyDraft] = useState('');
   const [panelNoteExcerpt, setPanelNoteExcerpt] = useState<string | undefined>(undefined);
   const [imageSeqOptions, setImageSeqOptions] = useState<ImageSequenceExportOptions>(
     DEFAULT_IMAGE_SEQ_OPTIONS
@@ -5223,28 +5224,42 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                         Note for Panel #{safeIndex + 1}
                         {panelNoteExcerpt ? ` · “${panelNoteExcerpt.slice(0, 34)}”` : ''}
                       </div>
-                      <textarea
+                      <input
+                        type="text"
                         className="ss-input"
-                        value={panelNoteDraft}
-                        onChange={(e) => setPanelNoteDraft(e.target.value)}
+                        value={panelNoteTitleDraft}
+                        onChange={(e) => setPanelNoteTitleDraft(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !e.shiftKey && panelNoteDraft.trim()) {
+                          const combined =
+                            panelNoteTitleDraft.trim() && panelNoteBodyDraft.trim()
+                              ? `${panelNoteTitleDraft.trim()}\n${panelNoteBodyDraft.trim()}`
+                              : panelNoteTitleDraft.trim() || panelNoteBodyDraft.trim();
+                          if (e.key === 'Enter' && combined) {
                             e.preventDefault();
                             handleAddNote(
-                              panelNoteDraft.trim(),
+                              combined,
                               currentPanel?.id,
                               safeIndex,
                               panelNoteExcerpt
                             );
-                            setPanelNoteDraft('');
+                            setPanelNoteTitleDraft('');
+                            setPanelNoteBodyDraft('');
                             setShowPanelNotePopover(false);
                           } else if (e.key === 'Escape') {
                             setShowPanelNotePopover(false);
                           }
                         }}
-                        rows={3}
-                        placeholder="Headline (first line)&#10;Details on next lines (Shift+Enter)..."
                         autoFocus
+                        style={{ fontSize: 12, fontWeight: 600, padding: '5px 8px' }}
+                      />
+                      <textarea
+                        className="ss-input"
+                        value={panelNoteBodyDraft}
+                        onChange={(e) => setPanelNoteBodyDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') setShowPanelNotePopover(false);
+                        }}
+                        rows={3}
                         style={{ fontSize: 12, padding: '5px 8px', resize: 'vertical' }}
                       />
                       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 5 }}>
@@ -5258,16 +5273,21 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                         <button
                           className="ss-btn ss-btn-active"
                           style={{ padding: '2px 9px', fontSize: 11 }}
-                          disabled={!panelNoteDraft.trim()}
+                          disabled={!panelNoteTitleDraft.trim() && !panelNoteBodyDraft.trim()}
                           onClick={() => {
-                            if (!panelNoteDraft.trim()) return;
+                            const combined =
+                              panelNoteTitleDraft.trim() && panelNoteBodyDraft.trim()
+                                ? `${panelNoteTitleDraft.trim()}\n${panelNoteBodyDraft.trim()}`
+                                : panelNoteTitleDraft.trim() || panelNoteBodyDraft.trim();
+                            if (!combined) return;
                             handleAddNote(
-                              panelNoteDraft.trim(),
+                              combined,
                               currentPanel?.id,
                               safeIndex,
                               panelNoteExcerpt
                             );
-                            setPanelNoteDraft('');
+                            setPanelNoteTitleDraft('');
+                            setPanelNoteBodyDraft('');
                             setShowPanelNotePopover(false);
                           }}
                         >

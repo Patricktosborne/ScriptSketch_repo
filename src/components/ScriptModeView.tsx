@@ -182,7 +182,8 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     }
   };
   const [showNotePopover, setShowNotePopover] = useState<boolean>(false);
-  const [noteDraft, setNoteDraft] = useState<string>('');
+  const [noteTitleDraft, setNoteTitleDraft] = useState<string>('');
+  const [noteBodyDraft, setNoteBodyDraft] = useState<string>('');
   const [noteContext, setNoteContext] = useState<{
     panelId?: string;
     panelIndex?: number;
@@ -796,43 +797,62 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
               <div style={{ fontSize: 10, color: '#999999' }}>
                 Panel #{(noteContext.panelIndex ?? 0) + 1}
               </div>
-              <textarea
+              <input
+                type="text"
                 className="ss-input"
-                value={noteDraft}
-                onChange={(e) => setNoteDraft(e.target.value)}
+                value={noteTitleDraft}
+                onChange={(e) => setNoteTitleDraft(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && noteDraft.trim()) {
+                  const combined =
+                    noteTitleDraft.trim() && noteBodyDraft.trim()
+                      ? `${noteTitleDraft.trim()}\n${noteBodyDraft.trim()}`
+                      : noteTitleDraft.trim() || noteBodyDraft.trim();
+                  if (e.key === 'Enter' && combined) {
                     e.preventDefault();
                     onAddNote(
-                      noteDraft.trim(),
+                      combined,
                       noteContext.panelId,
                       noteContext.panelIndex,
                       noteContext.excerpt
                     );
-                    setNoteDraft('');
+                    setNoteTitleDraft('');
+                    setNoteBodyDraft('');
                     setShowNotePopover(false);
                   } else if (e.key === 'Escape') {
                     setShowNotePopover(false);
                   }
                 }}
-                rows={3}
-                placeholder="Headline (line 1)&#10;Details..."
                 autoFocus
+                style={{ fontSize: 11.5, fontWeight: 600, padding: '4px 6px' }}
+              />
+              <textarea
+                className="ss-input"
+                value={noteBodyDraft}
+                onChange={(e) => setNoteBodyDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setShowNotePopover(false);
+                }}
+                rows={3}
                 style={{ fontSize: 11, padding: '4px 6px', resize: 'vertical' }}
               />
               <button
                 className="ss-btn ss-btn-active"
                 style={{ justifyContent: 'center', fontSize: 11 }}
-                disabled={!noteDraft.trim()}
+                disabled={!noteTitleDraft.trim() && !noteBodyDraft.trim()}
                 onClick={() => {
-                  if (!noteDraft.trim()) return;
+                  const combined =
+                    noteTitleDraft.trim() && noteBodyDraft.trim()
+                      ? `${noteTitleDraft.trim()}\n${noteBodyDraft.trim()}`
+                      : noteTitleDraft.trim() || noteBodyDraft.trim();
+                  if (!combined) return;
                   onAddNote(
-                    noteDraft.trim(),
+                    combined,
                     noteContext.panelId,
                     noteContext.panelIndex,
                     noteContext.excerpt
                   );
-                  setNoteDraft('');
+                  setNoteTitleDraft('');
+                  setNoteBodyDraft('');
                   setShowNotePopover(false);
                 }}
               >
