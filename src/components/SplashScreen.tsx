@@ -22,6 +22,9 @@ import {
   listDriveSkskFiles,
 } from '../cloud/googleDriveSync';
 
+const DEFAULT_GOOGLE_CLIENT_ID =
+  '721567483041-4fg9f7ti496mku54a8cgnok1vvggbf4l.apps.googleusercontent.com';
+
 export interface RecentProjectEntry {
   name: string;
   filePath: string;
@@ -98,10 +101,6 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   onImportScript,
   onStartSample,
 }) => {
-  const [showClientIdSetup, setShowClientIdSetup] = useState(false);
-  const [googleClientIdDraft, setGoogleClientIdDraft] = useState(
-    cloudConfig.googleClientId || ''
-  );
   const [driveFiles, setDriveFiles] = useState<DriveSkskFile[]>([]);
   const [loadingDriveFiles, setLoadingDriveFiles] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
@@ -190,15 +189,12 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   }, [tokenValid, refreshDriveFiles]);
 
   const handleGoogleSignIn = async () => {
-    const clientId = googleClientIdDraft.trim() || cloudConfig.googleClientId?.trim() || '';
-    if (!clientId) {
-      setShowClientIdSetup(true);
-      setDriveError('Enter your Google OAuth Client ID once below to sign in and browse shared Drive files.');
-      return;
-    }
+    const clientId = cloudConfig.googleClientId?.trim() || DEFAULT_GOOGLE_CLIENT_ID;
+    const rawPath = window.location.pathname.replace(/index\.html$/i, '');
+    const normalizedPath = rawPath.endsWith('/') ? rawPath : `${rawPath}/`;
     const redirectUri = window.scriptSketchAPI?.isElectron
       ? 'http://127.0.0.1:48291/oauth/callback'
-      : `${window.location.origin}${window.location.pathname}`;
+      : `${window.location.origin}${normalizedPath}`;
 
     const scope = 'https://www.googleapis.com/auth/drive email profile';
     // prompt=select_account always asks which Google Drive account you want to log into!
@@ -384,15 +380,6 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
               >
                 <ExternalLink size={12} /> {tokenValid ? 'Switch Account' : 'Sign In with Google'}
               </button>
-              <button
-                type="button"
-                className="ss-btn"
-                style={{ fontSize: 11, padding: '6px 8px' }}
-                onClick={() => setShowClientIdSetup((v) => !v)}
-                title="Configure Google OAuth Client ID"
-              >
-                API Setup
-              </button>
               {window.scriptSketchAPI?.cloudPickFolder && (
                 <button
                   type="button"
@@ -417,53 +404,6 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
               )}
             </div>
           </div>
-
-          {showClientIdSetup && (
-            <div
-              style={{
-                padding: 10,
-                borderRadius: 8,
-                background: '#222222',
-                border: '1px solid rgba(255,255,255,0.1)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-              }}
-            >
-              <div style={{ fontSize: 11, color: '#cccccc' }}>
-                Google OAuth Client ID (saved across launches):
-              </div>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <input
-                  className="ss-input"
-                  placeholder="xxxx-xxxx.apps.googleusercontent.com"
-                  value={googleClientIdDraft}
-                  onChange={(e) => setGoogleClientIdDraft(e.target.value)}
-                  style={{ flex: 1, fontSize: 11, padding: '5px 8px' }}
-                />
-                <button
-                  type="button"
-                  className="ss-btn ss-btn-active"
-                  style={{ fontSize: 11 }}
-                  onClick={() => {
-                    onUpdateCloudConfig({
-                      ...cloudConfig,
-                      googleClientId: googleClientIdDraft.trim() || undefined,
-                    });
-                    setShowClientIdSetup(false);
-                    setDriveError(null);
-                  }}
-                >
-                  Save ID
-                </button>
-              </div>
-              {cloudConfig.googleDriveFolder && (
-                <div className="font-script" style={{ fontSize: 10, color: '#9a9a9a' }}>
-                  Local Drive folder: {cloudConfig.googleDriveFolder}
-                </div>
-              )}
-            </div>
-          )}
 
           {driveError && (
             <div style={{ fontSize: 11, color: '#f87171' }}>{driveError}</div>
