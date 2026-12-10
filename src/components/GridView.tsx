@@ -1946,21 +1946,29 @@ export const GridView: React.FC<GridViewProps> = ({
                                     background: cardBg,
                                     borderRadius: 6,
                                     border: 'none',
-                                    outline: isHighlighted
-                                      ? '2px solid rgba(255, 255, 255, 0.88)'
-                                      : 'none',
-                                    outlineOffset: 1,
                                     display: 'flex',
                                     flexDirection: 'column',
                                     marginLeft: connectsLeft ? -7 : 0,
                                     marginRight: connectsRight ? -7 : 0,
                                     opacity: dragFromIndex === idx ? 0.45 : 1,
-                                    boxShadow: isHighlighted
-                                      ? '0 0 0 3px rgba(255,255,255,0.22)'
-                                      : 'none',
-                                    zIndex: isHighlighted ? 3 : 1,
+                                    zIndex: isHighlighted ? 6 : 1,
                                   }}
                                 >
+                                  {/* Top-layer highlight frame so selection ALWAYS renders cleanly OVER shot group backdrops */}
+                                  {isHighlighted && (
+                                    <div
+                                      style={{
+                                        position: 'absolute',
+                                        inset: -2,
+                                        borderRadius: 7,
+                                        border: '2.5px solid #ffffff',
+                                        boxShadow:
+                                          '0 0 0 1.5px rgba(0, 0, 0, 0.75), 0 0 12px rgba(255, 255, 255, 0.45)',
+                                        pointerEvents: 'none',
+                                        zIndex: 12,
+                                      }}
+                                    />
+                                  )}
                                   {/* Elegant 50% neutral grey backdrop surrounding cards in a Shot group (zero color!) */}
                                   {shotId && (
                                     <div

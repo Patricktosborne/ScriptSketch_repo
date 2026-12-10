@@ -3242,21 +3242,36 @@ export const App: React.FC = () => {
             )}
           </div>
 
-          {linkedDriveFile && (
+          {linkedDriveFile ? (
             <button
               className="ss-btn"
               onClick={() => handleSyncFromDrive(false)}
               style={{
                 padding: '3px 7px',
-                fontSize: 10.5,
+                fontSize: 11,
                 color: isSyncingDrive ? '#fde047' : '#38bdf8',
                 borderColor: 'rgba(56, 189, 248, 0.35)',
                 fontWeight: 600,
+                maxWidth: 175,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
               }}
-              title={`Linked to Google Drive: ${linkedDriveFile.fileName} (auto-syncs every 12s, backups in _backups/). Click to sync now.`}
+              title={`Google Drive: ${linkedDriveFile.fileName} (auto-syncs every 12s, backups in _backups/). Click to sync now.`}
             >
-              <Cloud size={12} /> {isSyncingDrive ? 'Syncing...' : linkedDriveFile.fileName}
+              <Cloud size={12} style={{ flexShrink: 0 }} />{' '}
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {isSyncingDrive ? 'Syncing...' : linkedDriveFile.fileName}
+              </span>
             </button>
+          ) : (
+            <input
+              className="ss-input"
+              value={project.name}
+              onChange={(e) => setProject((p) => ({ ...p, name: e.target.value }))}
+              style={{ width: 145, fontWeight: 600 }}
+              title="Project Title"
+            />
           )}
 
           {collabConfig.active && (
@@ -3292,29 +3307,19 @@ export const App: React.FC = () => {
             </button>
           )}
 
-          <div className="ss-divider" />
-
-          {/* Project Title */}
-          <input
-            className="ss-input"
-            value={project.name}
-            onChange={(e) => setProject((p) => ({ ...p, name: e.target.value }))}
-            style={{ width: 155, fontWeight: 600 }}
-            title="Project Title"
-          />
-
-          {/* Aspect Ratio Selector */}
+          {/* Compact numeric Aspect Ratio Selector (just the numbers!) */}
           <select
-            className="ss-select"
+            className="ss-select font-script"
             value={project.aspectRatioId}
             onChange={(e) =>
               setProject((p) => ({ ...p, aspectRatioId: e.target.value as AspectRatioId }))
             }
-            title="Hollywood Aspect Ratio"
+            style={{ width: 72, padding: '4px 6px', fontSize: 11.5 }}
+            title={`Aspect Ratio: ${aspectPreset.label}`}
           >
             {ASPECT_RATIOS.map((ar) => (
               <option key={ar.id} value={ar.id}>
-                {ar.label}
+                {ar.shortLabel}
               </option>
             ))}
           </select>

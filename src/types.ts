@@ -17,13 +17,13 @@ export interface AspectRatioPreset {
 }
 
 export const ASPECT_RATIOS: AspectRatioPreset[] = [
-  { id: 'hd_16_9', label: 'HD (16:9 / 1.78:1)', shortLabel: '16:9 HD', ratio: 16 / 9, exportWidth: 1920, exportHeight: 1080 },
-  { id: 'flat_185', label: 'Academy Flat (1.85:1)', shortLabel: '1.85 Flat', ratio: 1.85, exportWidth: 1998, exportHeight: 1080 },
-  { id: 'scope_239', label: 'Cinemascope (2.39:1)', shortLabel: '2.39 Scope', ratio: 2.39, exportWidth: 2048, exportHeight: 858 },
-  { id: 'scope_235', label: 'Scope Classic (2.35:1)', shortLabel: '2.35 Scope', ratio: 2.35, exportWidth: 2048, exportHeight: 872 },
+  { id: 'hd_16_9', label: 'HD (16:9 / 1.78:1)', shortLabel: '16:9', ratio: 16 / 9, exportWidth: 1920, exportHeight: 1080 },
+  { id: 'flat_185', label: 'Academy Flat (1.85:1)', shortLabel: '1.85:1', ratio: 1.85, exportWidth: 1998, exportHeight: 1080 },
+  { id: 'scope_239', label: 'Cinemascope (2.39:1)', shortLabel: '2.39:1', ratio: 2.39, exportWidth: 2048, exportHeight: 858 },
+  { id: 'scope_235', label: 'Scope Classic (2.35:1)', shortLabel: '2.35:1', ratio: 2.35, exportWidth: 2048, exportHeight: 872 },
   { id: 'univisium_200', label: 'Univisium (2.00:1)', shortLabel: '2.00:1', ratio: 2.0, exportWidth: 2048, exportHeight: 1024 },
   { id: 'academy_4_3', label: 'Academy / TV (4:3)', shortLabel: '4:3', ratio: 4 / 3, exportWidth: 1440, exportHeight: 1080 },
-  { id: 'imax_143', label: 'IMAX (1.43:1)', shortLabel: '1.43 IMAX', ratio: 1.43, exportWidth: 1544, exportHeight: 1080 },
+  { id: 'imax_143', label: 'IMAX (1.43:1)', shortLabel: '1.43:1', ratio: 1.43, exportWidth: 1544, exportHeight: 1080 },
 ];
 
 export function getAspectRatioPreset(id: AspectRatioId): AspectRatioPreset {
