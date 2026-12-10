@@ -4443,21 +4443,31 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             <>
               <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
 
-              {/* Onion Skin Popover */}
+              {/* Onion Skin Toggle Button (click to turn ON/OFF; opens settings when ON; right-click to open settings) */}
               <div ref={onionPopoverWrapRef} style={{ position: 'relative' }}>
                 <button
                   className={`ss-btn ${onionSkin.enabled ? 'ss-btn-active' : ''}`}
-                  onClick={() => setShowOnionPopover((v) => !v)}
+                  onClick={() => {
+                    const nextEnabled = !onionSkin.enabled;
+                    setOnionSkin((o) => ({ ...o, enabled: nextEnabled }));
+                    setShowOnionPopover(nextEnabled);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setOnionSkin((o) => ({ ...o, enabled: true }));
+                    setShowOnionPopover(true);
+                  }}
                   style={{
                     fontSize: 9.5,
                     fontWeight: 700,
                     padding: '4px 5px',
+                    opacity: onionSkin.enabled ? 1 : 0.65,
                   }}
-                  title="Onion Skin Settings (O / Up & Down arrows to toggle)"
+                  title={`Onion Skin: ${onionSkin.enabled ? 'ON' : 'OFF'} — click to toggle (O / Up & Down arrows; right-click for settings)`}
                 >
                   Onion
                 </button>
-                {showOnionPopover && (
+                {showOnionPopover && onionSkin.enabled && (
                   <div
                     className="ss-panel-bar"
                     style={{
@@ -4475,16 +4485,19 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                       fontSize: 12,
                     }}
                   >
-                    <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <span>Enable Onion Skin</span>
-                      <input
-                        type="checkbox"
-                        checked={onionSkin.enabled}
-                        onChange={(e) =>
-                          setOnionSkin((o) => ({ ...o, enabled: e.target.checked }))
-                        }
-                      />
-                    </label>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        fontWeight: 700,
+                        fontSize: 11,
+                        color: '#e5e5e5',
+                      }}
+                    >
+                      <span>Onion Skin</span>
+                      <span style={{ fontSize: 9.5, color: '#38bdf8' }}>ON</span>
+                    </div>
                     <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                       <span>
                         <input
@@ -4545,41 +4558,59 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                 )}
               </div>
 
-              {/* Per-Panel 1/2/3-Point Perspective Guide */}
+              {/* Per-Panel 1/2/3-Point Perspective Guide (click to turn ON/OFF; opens settings & Place Points when ON; right-click for settings) */}
               <div ref={perspectivePopoverWrapRef} style={{ position: 'relative' }}>
                 <button
                   className={`ss-btn ${
-                    currentPanel?.perspectiveGuide?.visible || isEditingPerspective ? 'ss-btn-active' : ''
+                    currentPanel?.perspectiveGuide?.visible ? 'ss-btn-active' : ''
                   }`}
                   onClick={() => {
-                    if (currentPanel) {
-                      const prev = currentPanel.perspectiveGuide || {
-                        visible: false,
-                        opacity: 0.35,
-                        points: [],
-                      };
-                      // Activating Perspective Mode immediately turns the guide visible & enters Place Vanishing Points mode
-                      if (!prev.visible || !isEditingPerspective) {
-                        handleUpdateCurrentPerspectiveGuide({
-                          ...prev,
-                          visible: true,
-                          points: prev.points.length > 0 ? prev.points : [{ x: 0, y: 0 }],
-                        });
-                        setIsEditingPerspective(true);
-                      }
+                    if (!currentPanel) return;
+                    const prev = currentPanel.perspectiveGuide || {
+                      visible: false,
+                      opacity: 0.35,
+                      points: [],
+                    };
+                    const nextVisible = !prev.visible;
+                    handleUpdateCurrentPerspectiveGuide({
+                      ...prev,
+                      visible: nextVisible,
+                      points:
+                        nextVisible && (!prev.points || prev.points.length === 0)
+                          ? [{ x: 0, y: 0 }]
+                          : prev.points,
+                    });
+                    setIsEditingPerspective(nextVisible);
+                    setShowPerspectivePopover(nextVisible);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    if (!currentPanel) return;
+                    const prev = currentPanel.perspectiveGuide || {
+                      visible: false,
+                      opacity: 0.35,
+                      points: [],
+                    };
+                    if (!prev.visible) {
+                      handleUpdateCurrentPerspectiveGuide({
+                        ...prev,
+                        visible: true,
+                        points: prev.points.length > 0 ? prev.points : [{ x: 0, y: 0 }],
+                      });
                     }
-                    setShowPerspectivePopover((v) => !v);
+                    setShowPerspectivePopover(true);
                   }}
                   style={{
                     fontSize: 9.5,
                     fontWeight: 700,
                     padding: '4px 5px',
+                    opacity: currentPanel?.perspectiveGuide?.visible ? 1 : 0.65,
                   }}
-                  title="Perspective Guide — activates Place Vanishing Points mode immediately (choose any tool to exit)"
+                  title={`Perspective Guide: ${currentPanel?.perspectiveGuide?.visible ? 'ON' : 'OFF'} — click to toggle (enters Place Points when ON; right-click for settings)`}
                 >
                   Persp
                 </button>
-                {showPerspectivePopover && currentPanel && (
+                {showPerspectivePopover && currentPanel && currentPanel.perspectiveGuide?.visible && (
                   <div
                     className="ss-panel-bar"
                     style={{
@@ -4597,32 +4628,19 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                       fontSize: 12,
                     }}
                   >
-                    <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <span>Show Perspective Guide</span>
-                      <input
-                        type="checkbox"
-                        checked={Boolean(currentPanel.perspectiveGuide?.visible)}
-                        onChange={(e) => {
-                          const nextVisible = e.target.checked;
-                          const prev = currentPanel.perspectiveGuide || {
-                            visible: false,
-                            opacity: 0.35,
-                            points: [],
-                          };
-                          // Seed a default 1-point center vanishing point immediately so the grid is visible right away!
-                          const nextPoints =
-                            nextVisible && (!prev.points || prev.points.length === 0)
-                              ? [{ x: 0, y: 0 }]
-                              : prev.points;
-                          handleUpdateCurrentPerspectiveGuide({
-                            ...prev,
-                            visible: nextVisible,
-                            points: nextPoints,
-                          });
-                          setIsEditingPerspective(nextVisible);
-                        }}
-                      />
-                    </label>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        fontWeight: 700,
+                        fontSize: 11,
+                        color: '#e5e5e5',
+                      }}
+                    >
+                      <span>Perspective Guide</span>
+                      <span style={{ fontSize: 9.5, color: '#38bdf8' }}>ON</span>
+                    </div>
 
                     <button
                       className={`ss-btn ${isEditingPerspective ? 'ss-btn-active' : ''}`}
