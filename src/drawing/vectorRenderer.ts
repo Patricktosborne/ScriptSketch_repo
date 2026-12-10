@@ -182,6 +182,7 @@ export function optimizeVectorElement(el: VectorElement): VectorElement {
           y1: round1(el.gradient.y1),
           x2: round1(el.gradient.x2),
           y2: round1(el.gradient.y2),
+          ...(el.gradient.endColor ? { endColor: el.gradient.endColor } : {}),
         }
       : undefined,
   };
@@ -900,10 +901,14 @@ export function drawVectorFill(
   const fillOpacity = fill.opacity !== undefined ? Math.max(0.02, Math.min(1, fill.opacity)) : 1;
 
   if (fill.gradient) {
-    const { x1, y1, x2, y2 } = fill.gradient;
+    const { x1, y1, x2, y2, endColor } = fill.gradient;
     const grad = ctx.createLinearGradient(x1, y1, x2, y2);
     grad.addColorStop(0, hexToRgba(baseColor, fillOpacity));
-    grad.addColorStop(1, hexToRgba(baseColor, 0));
+    if (endColor && !overrideColor) {
+      grad.addColorStop(1, hexToRgba(endColor, fillOpacity));
+    } else {
+      grad.addColorStop(1, hexToRgba(baseColor, 0));
+    }
     ctx.fillStyle = grad;
   } else {
     ctx.fillStyle = fillOpacity < 1 ? hexToRgba(baseColor, fillOpacity) : baseColor;
@@ -1159,6 +1164,7 @@ export function cloneVectorElements(
             y1: el.gradient.y1 + offsetY,
             x2: el.gradient.x2 + offsetX,
             y2: el.gradient.y2 + offsetY,
+            ...(el.gradient.endColor ? { endColor: el.gradient.endColor } : {}),
           }
         : undefined,
     };

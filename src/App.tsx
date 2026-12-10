@@ -268,8 +268,17 @@ export const App: React.FC = () => {
 
   // Drawing tool state: color, size, and smoothing are remembered per brush/tool AND saved with the project file!
   const [tool, setToolState] = useState<ToolType>('pen');
+  const [activeGradientStop, setActiveGradientStop] = useState<'start' | 'end'>('start');
+  const [gradientEndColor, setGradientEndColor] = useState<string | null>(null);
   const setTool = useCallback((next: React.SetStateAction<ToolType>) => {
-    setToolState(next);
+    setToolState((prev) => {
+      const resolved = typeof next === 'function' ? next(prev) : next;
+      if (resolved !== 'gradient-lasso') {
+        setActiveGradientStop('start');
+        setGradientEndColor(null);
+      }
+      return resolved;
+    });
     setIsEditingPerspective(false);
   }, []);
   const prevDrawToolRef = useRef<ToolType>('pen');
@@ -2834,6 +2843,17 @@ export const App: React.FC = () => {
     setShowColorBox(true);
   };
 
+  const applyPickedColor = useCallback(
+    (hex: string) => {
+      if (tool === 'gradient-lasso' && activeGradientStop === 'end') {
+        setGradientEndColor(hex);
+      } else {
+        setColor(hex);
+      }
+    },
+    [tool, activeGradientStop, setColor]
+  );
+
   const handleSwatchColorPick = (newHex: string) => {
     if (editingCanvasBg) {
       setProject((proj) => ({ ...proj, canvasBgColor: newHex }));
@@ -2850,7 +2870,7 @@ export const App: React.FC = () => {
         return { ...proj, palette: nextPalette };
       });
     }
-    setColor(newHex);
+    applyPickedColor(newHex);
   };
 
   const handleEyedropColor = useCallback(
@@ -2872,11 +2892,11 @@ export const App: React.FC = () => {
           return { ...proj, palette: nextPalette };
         });
       }
-      setColor(sampledHex);
+      applyPickedColor(sampledHex);
       setIsEyedropping(false);
       showToast(`Sampled ${sampledHex.toUpperCase()}`);
     },
-    [editingCanvasBg, editingSwatch, setColor]
+    [editingCanvasBg, editingSwatch, applyPickedColor]
   );
 
   const currentCharColor =
@@ -3033,6 +3053,12 @@ export const App: React.FC = () => {
           onCopy={handleCopy}
           onPaste={handlePaste}
           onClear={handleClearCurrentPanel}
+          onAddAlt={() => currentPanel && handleAddAltPanel(currentPanel.id)}
+          hasAlts={Boolean(currentPanel.altPanels && currentPanel.altPanels.length > 0)}
+          gradientEndColor={gradientEndColor}
+          activeGradientStop={activeGradientStop}
+          onSelectGradientStop={setActiveGradientStop}
+          onResetGradientEndColor={() => setGradientEndColor(null)}
         />
       )}
 
@@ -4262,20 +4288,6 @@ export const App: React.FC = () => {
 
               <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
 
-              {/* Add Alt Idea stacked underneath current panel */}
-              <button
-                className={`ss-btn ${
-                  currentPanel?.altPanels && currentPanel.altPanels.length > 0 ? 'ss-btn-active' : ''
-                }`}
-                onClick={() => currentPanel && handleAddAltPanel(currentPanel.id)}
-                style={{ padding: '4px 5px', fontSize: 10, fontWeight: 700 }}
-                title="Add Alt drawing — tucks current drawing underneath in the Alt stack and opens a fresh slate on top"
-              >
-                Alt
-              </button>
-
-              <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
-
               {/* Record Timing & Play Preview */}
               <span
                 style={{
@@ -4358,7 +4370,11 @@ export const App: React.FC = () => {
               width: 24,
               height: 24,
               borderRadius: 6,
-              background: color,
+              background:
+                tool === 'gradient-lasso' && activeGradientStop === 'end'
+                  ? gradientEndColor ||
+                    'linear-gradient(135deg, rgba(255,255,255,0.14) 45%, #ef4444 45%, #ef4444 55%, rgba(255,255,255,0.14) 55%)'
+                  : color,
               border:
                 showColorBox && !editingCanvasBg && !editingSwatch
                   ? '2px solid #38bdf8'
@@ -4366,7 +4382,11 @@ export const App: React.FC = () => {
               cursor: 'pointer',
               boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.4)',
             }}
-            title={`Active Color (${color}) — click to open inline Color Sampler`}
+            title={
+              tool === 'gradient-lasso' && activeGradientStop === 'end'
+                ? `Gradient End Color (${gradientEndColor || 'Transparent'}) — click a swatch or open Color Sampler`
+                : `Active Color (${color}) — click to open inline Color Sampler`
+            }
           />
           <button
             type="button"
@@ -4408,57 +4428,69 @@ export const App: React.FC = () => {
           )}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            {project.palette.greys.map((hex, i) => (
-              <button
-                key={`g-${i}`}
-                onClick={() => setColor(hex)}
-                onDoubleClick={() => openSwatchEditor('greys', i)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  openSwatchEditor('greys', i);
-                }}
-                style={{
-                  width: 22,
-                  height: 22,
-                  borderRadius: '50%',
-                  background: hex,
-                  border:
-                    color === hex
-                      ? '2.5px solid #38bdf8'
-                      : '1px solid rgba(255,255,255,0.28)',
-                  boxShadow: color === hex ? '0 0 0 2px rgba(56,189,248,0.35)' : 'none',
-                }}
-                title={`Grey ${i + 1} (${hex}) — double-click to edit`}
-              />
-            ))}
+            {project.palette.greys.map((hex, i) => {
+              const activeStopHex =
+                tool === 'gradient-lasso' && activeGradientStop === 'end'
+                  ? gradientEndColor
+                  : color;
+              return (
+                <button
+                  key={`g-${i}`}
+                  onClick={() => applyPickedColor(hex)}
+                  onDoubleClick={() => openSwatchEditor('greys', i)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    openSwatchEditor('greys', i);
+                  }}
+                  style={{
+                    width: 22,
+                    height: 22,
+                    borderRadius: '50%',
+                    background: hex,
+                    border:
+                      activeStopHex === hex
+                        ? '2.5px solid #38bdf8'
+                        : '1px solid rgba(255,255,255,0.28)',
+                    boxShadow: activeStopHex === hex ? '0 0 0 2px rgba(56,189,248,0.35)' : 'none',
+                  }}
+                  title={`Grey ${i + 1} (${hex}) — double-click to edit`}
+                />
+              );
+            })}
           </div>
 
           <div style={{ width: 18, height: 1, background: 'rgba(255,255,255,0.14)' }} />
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            {project.palette.colors.map((hex, i) => (
-              <button
-                key={`c-${i}`}
-                onClick={() => setColor(hex)}
-                onDoubleClick={() => openSwatchEditor('colors', i)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  openSwatchEditor('colors', i);
-                }}
-                style={{
-                  width: 22,
-                  height: 22,
-                  borderRadius: '50%',
-                  background: hex,
-                  border:
-                    color === hex
-                      ? '2.5px solid #38bdf8'
-                      : '1px solid rgba(255,255,255,0.28)',
-                  boxShadow: color === hex ? '0 0 0 2px rgba(56,189,248,0.35)' : 'none',
-                }}
-                title={`Color ${i + 1} (${hex}) — double-click to edit`}
-              />
-            ))}
+            {project.palette.colors.map((hex, i) => {
+              const activeStopHex =
+                tool === 'gradient-lasso' && activeGradientStop === 'end'
+                  ? gradientEndColor
+                  : color;
+              return (
+                <button
+                  key={`c-${i}`}
+                  onClick={() => applyPickedColor(hex)}
+                  onDoubleClick={() => openSwatchEditor('colors', i)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    openSwatchEditor('colors', i);
+                  }}
+                  style={{
+                    width: 22,
+                    height: 22,
+                    borderRadius: '50%',
+                    background: hex,
+                    border:
+                      activeStopHex === hex
+                        ? '2.5px solid #38bdf8'
+                        : '1px solid rgba(255,255,255,0.28)',
+                    boxShadow: activeStopHex === hex ? '0 0 0 2px rgba(56,189,248,0.35)' : 'none',
+                  }}
+                  title={`Color ${i + 1} (${hex}) — double-click to edit`}
+                />
+              );
+            })}
           </div>
 
           <div style={{ width: 18, height: 1, background: 'rgba(255,255,255,0.14)' }} />

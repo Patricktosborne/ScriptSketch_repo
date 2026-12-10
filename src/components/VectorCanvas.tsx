@@ -76,7 +76,7 @@ interface VectorCanvasProps {
   panelCharacter?: string;
   panelCharacterColor?: string;
   panelScriptType?: 'slugline' | 'action' | 'dialogue' | 'transition' | 'blank';
-  /** Draw Mode frame action bar (Undo / Redo / Copy / Paste / Clear) anchored just below the seconds info */
+  /** Draw Mode frame action bar (Undo / Redo / Copy / Paste / Clear / + Alt Drawing) anchored just below the seconds info */
   showFrameActions?: boolean;
   canUndo?: boolean;
   canRedo?: boolean;
@@ -84,6 +84,13 @@ interface VectorCanvasProps {
   onCopy?: () => void;
   onPaste?: () => void;
   onClear?: () => void;
+  onAddAlt?: () => void;
+  hasAlts?: boolean;
+  /** Optional second color for the Gradient Lasso end stop (null = transparent default) */
+  gradientEndColor?: string | null;
+  activeGradientStop?: 'start' | 'end';
+  onSelectGradientStop?: (stop: 'start' | 'end') => void;
+  onResetGradientEndColor?: () => void;
 }
 
 export const VectorCanvas: React.FC<VectorCanvasProps> = ({
@@ -135,6 +142,12 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   onCopy,
   onPaste,
   onClear,
+  onAddAlt,
+  hasAlts = false,
+  gradientEndColor = null,
+  activeGradientStop = 'start',
+  onSelectGradientStop,
+  onResetGradientEndColor,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -152,6 +165,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   const draggingGradHandleRef = useRef<'start' | 'end' | null>(null);
   const gradFirstTouchRef = useRef<{ x: number; y: number } | null>(null);
   const gradManuallyEditedRef = useRef<boolean>(false);
+  const lastEndHandleTapRef = useRef<number>(0);
   const isPanningRef = useRef(false);
   const spaceHeldRef = useRef(false);
   const panStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
@@ -237,8 +251,17 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     const dist = Math.hypot(gLine.x2 - gLine.x1, gLine.y2 - gLine.y1);
     const finalGradient =
       dist < 2
-        ? { x1: gLine.x1, y1: gLine.y1, x2: gLine.x1, y2: gLine.y1 + 200 }
-        : { ...gLine };
+        ? {
+            x1: gLine.x1,
+            y1: gLine.y1,
+            x2: gLine.x1,
+            y2: gLine.y1 + 200,
+            ...(gradientEndColor ? { endColor: gradientEndColor } : {}),
+          }
+        : {
+            ...gLine,
+            ...(gradientEndColor ? { endColor: gradientEndColor } : {}),
+          };
 
     const newFill: VectorElement = {
       id: uuidv4(),
@@ -251,6 +274,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     };
     const next = [...getTargetElements(), newFill];
     emitTargetElements(next, true);
+    onResetGradientEndColor?.();
+    onSelectGradientStop?.('start');
   };
 
   // Track Spacebar for temporary pan, Enter to cement gradient, Escape to cancel gradient
@@ -418,7 +443,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             polygons: validGradPolys,
             color,
             opacity: fillOpacity,
-            gradient: gLine,
+            gradient: {
+              ...gLine,
+              ...(gradientEndColor ? { endColor: gradientEndColor } : {}),
+            },
           });
         } else {
           targetCtx.beginPath();
@@ -637,23 +665,34 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
 
       const dotR = Math.max(6, 10 / scale);
 
-      // Start handle (opaque end)
+      // Start handle (color 1)
       ctx.fillStyle = color;
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = Math.max(2, 2.5 / scale);
+      ctx.strokeStyle = activeGradientStop === 'start' ? '#38bdf8' : '#ffffff';
+      ctx.lineWidth = Math.max(2, (activeGradientStop === 'start' ? 3.2 : 2.2) / scale);
       ctx.beginPath();
       ctx.arc(gLine.x1, gLine.y1, dotR, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
-      // End handle (transparent fade end)
-      ctx.fillStyle = 'rgba(20, 20, 20, 0.72)';
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = Math.max(2, 2.5 / scale);
+      // End handle (transparent by default, or second color when selected & colored)
+      ctx.fillStyle = gradientEndColor || 'rgba(20, 20, 20, 0.72)';
+      ctx.strokeStyle = activeGradientStop === 'end' ? '#38bdf8' : '#ffffff';
+      ctx.lineWidth = Math.max(2, (activeGradientStop === 'end' ? 3.2 : 2.2) / scale);
       ctx.beginPath();
       ctx.arc(gLine.x2, gLine.y2, dotR, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+
+      // Subtle diagonal slash inside End circle when it is Transparent (no endColor set)
+      if (!gradientEndColor) {
+        const sr = dotR * 0.62;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+        ctx.lineWidth = Math.max(1.2, 1.5 / scale);
+        ctx.beginPath();
+        ctx.moveTo(gLine.x2 - sr, gLine.y2 + sr);
+        ctx.lineTo(gLine.x2 + sr, gLine.y2 - sr);
+        ctx.stroke();
+      }
       ctx.restore();
     }
 
@@ -797,6 +836,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     panelCharacter,
     panelCharacterColor,
     panelScriptType,
+    gradientEndColor,
+    activeGradientStop,
   ]);
 
   // Coalesce high-frequency (120-240Hz) Apple Pencil / Wacom pointermove renders to 1 per display frame
@@ -1017,12 +1058,21 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         if (Math.hypot(pt.x - gLine.x1, pt.y - gLine.y1) <= hitR) {
           draggingGradHandleRef.current = 'start';
           gradManuallyEditedRef.current = true;
+          onSelectGradientStop?.('start');
           render();
           return;
         }
         if (Math.hypot(pt.x - gLine.x2, pt.y - gLine.y2) <= hitR) {
+          const now = performance.now();
+          if (now - lastEndHandleTapRef.current < 350 && gradientEndColor) {
+            lastEndHandleTapRef.current = 0;
+            onResetGradientEndColor?.();
+          } else {
+            lastEndHandleTapRef.current = now;
+          }
           draggingGradHandleRef.current = 'end';
           gradManuallyEditedRef.current = true;
+          onSelectGradientStop?.('end');
           render();
           return;
         }
@@ -1160,6 +1210,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                 y1: el.gradient.y1 + dy,
                 x2: el.gradient.x2 + dx,
                 y2: el.gradient.y2 + dy,
+                ...(el.gradient.endColor ? { endColor: el.gradient.endColor } : {}),
               }
             : undefined,
         };
@@ -1400,7 +1451,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     const fh = frameH * scale;
     const fx = viewport.width / 2 + pan.x - fw / 2;
     const fy = viewport.height / 2 + pan.y - fh / 2;
-    const right = Math.max(76, Math.min(viewport.width - 250, viewport.width - (fx + fw)));
+    const right = Math.max(76, Math.min(viewport.width - 360, viewport.width - (fx + fw)));
     const top = Math.max(64, Math.min(viewport.height - 118, fy + fh + 8));
     return { right, top };
   })();
@@ -1516,6 +1567,20 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
                 title="Clear All artwork on current panel (undoable)"
               >
                 Clear
+              </button>
+            </>
+          )}
+          {onAddAlt && (
+            <>
+              <div style={{ width: 1, height: 14, background: 'rgba(255,255,255,0.12)', margin: '0 2px' }} />
+              <button
+                type="button"
+                className={`ss-btn ${hasAlts ? 'ss-btn-active' : ''}`}
+                onClick={onAddAlt}
+                style={{ fontSize: 10.5, fontWeight: 700, padding: '3px 8px', whiteSpace: 'nowrap' }}
+                title="Add Alt drawing — tucks current drawing underneath in the Alt stack and opens a fresh slate on top"
+              >
+                + Alt Drawing
               </button>
             </>
           )}

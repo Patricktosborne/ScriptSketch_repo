@@ -81,6 +81,8 @@ export interface VectorFill {
     y1: number;
     x2: number;
     y2: number;
+    /** Optional second stop color; when omitted, fades to transparent */
+    endColor?: string;
   };
 }
 
