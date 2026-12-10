@@ -4994,20 +4994,111 @@ export const App: React.FC = () => {
           scriptChanges={project.scriptChanges || []}
           onClearChanges={() => setProject((p) => ({ ...p, scriptChanges: [] }))}
           onApplyScript={(parsedLines) => {
-            const diff = mergeRevisedScript(project.panels, parsedLines);
+            const prevPanels = project.panels;
+            const diff = mergeRevisedScript(prevPanels, parsedLines);
             const nextColors = assignCharacterColors(parsedLines, project.characterColors);
+
+            // Compute detailed per-line Change Log entries (altered, added, deleted, rearranged)
+            const newLogEntries: ScriptChangeEntry[] = [];
+            const prevById = new Map(prevPanels.map((p, i) => [p.id, { panel: p, index: i }]));
+            const nextIdSet = new Set(diff.panels.map((p) => p.id));
+
+            const removedList = prevPanels
+              .map((p, idx) => ({ panel: p, index: idx }))
+              .filter(({ panel }) => !nextIdSet.has(panel.id) && panel.text.trim().length > 0);
+            const addedList = diff.panels
+              .map((p, idx) => ({ panel: p, index: idx }))
+              .filter(({ panel }) => !prevById.has(panel.id) && panel.text.trim().length > 0);
+
+            // Pair removed + added at similar positions as 'altered' lines
+            const matchedRemoved = new Set<number>();
+            const matchedAdded = new Set<number>();
+            for (let ai = 0; ai < addedList.length; ai++) {
+              const a = addedList[ai];
+              let bestRi = -1;
+              let bestDist = Infinity;
+              for (let ri = 0; ri < removedList.length; ri++) {
+                if (matchedRemoved.has(ri)) continue;
+                const d = Math.abs(removedList[ri].index - a.index);
+                if (d <= 2 && d < bestDist) {
+                  bestDist = d;
+                  bestRi = ri;
+                }
+              }
+              if (bestRi >= 0) {
+                matchedRemoved.add(bestRi);
+                matchedAdded.add(ai);
+                const r = removedList[bestRi];
+                newLogEntries.push(
+                  makeChangeEntry(
+                    'altered',
+                    `Raw script edit at panel #${a.index + 1}`,
+                    r.panel.text,
+                    a.panel.text
+                  )
+                );
+              }
+            }
+
+            // Remaining unmatched additions
+            for (let ai = 0; ai < addedList.length; ai++) {
+              if (matchedAdded.has(ai)) continue;
+              const a = addedList[ai];
+              newLogEntries.push(
+                makeChangeEntry(
+                  'added',
+                  `Added line at panel #${a.index + 1} (Raw edit)`,
+                  undefined,
+                  a.panel.text
+                )
+              );
+            }
+
+            // Remaining unmatched deletions
+            for (let ri = 0; ri < removedList.length; ri++) {
+              if (matchedRemoved.has(ri)) continue;
+              const r = removedList[ri];
+              newLogEntries.push(
+                makeChangeEntry(
+                  'deleted',
+                  `Removed line from panel #${r.index + 1} (Raw edit)`,
+                  r.panel.text,
+                  undefined
+                )
+              );
+            }
+
+            // Detect rearrangements among kept panels
+            const keptOldIndices = diff.panels
+              .filter((p) => prevById.has(p.id))
+              .map((p) => prevById.get(p.id)!.index);
+            let wasRearranged = false;
+            for (let i = 1; i < keptOldIndices.length; i++) {
+              if (keptOldIndices[i] < keptOldIndices[i - 1]) {
+                wasRearranged = true;
+                break;
+              }
+            }
+            if (wasRearranged) {
+              newLogEntries.push(
+                makeChangeEntry(
+                  'rearranged',
+                  `Rearranged script lines in Raw mode (${diff.stats.matched} matched)`
+                )
+              );
+            }
+
             setProject((proj) => {
               pushUndoSnapshot(proj.panels);
-              const change = makeChangeEntry(
-                'altered',
-                `Script Mode update: ${diff.stats.matched} matched, ${diff.stats.added} added, ${diff.stats.movedToScrap} to Scrap Bin`
-              );
               return {
                 ...proj,
                 characterColors: nextColors,
                 panels: diff.panels,
                 scrapBin: [],
-                scriptChanges: [change, ...(proj.scriptChanges || [])],
+                scriptChanges:
+                  newLogEntries.length > 0
+                    ? [...newLogEntries, ...(proj.scriptChanges || [])]
+                    : proj.scriptChanges || [],
               };
             });
             if (diff.newScrapItems.length > 0) {

@@ -124,6 +124,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   const [viewMode, setViewMode] = useState<'formatted' | 'edit'>('formatted');
   const [showThumbs, setShowThumbs] = useState<boolean>(false);
   const [draftText, setDraftText] = useState<string>(() => panelsToFountain(panels));
+  const rawBaselineRef = useRef<string>(panelsToFountain(panels));
   const [showChangesPanel, setShowChangesPanel] = useState<boolean>(false);
   const [selectedLineIndices, setSelectedLineIndices] = useState<Set<number>>(new Set());
   const [lastSelectedBlockIdx, setLastSelectedBlockIdx] = useState<number | null>(null);
@@ -513,6 +514,28 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     }
   };
 
+  const commitRawDraftIfChanged = () => {
+    if (draftText !== rawBaselineRef.current) {
+      onApplyScript(livePreview.parsedLines);
+      rawBaselineRef.current = draftText;
+      return true;
+    }
+    return false;
+  };
+
+  // Auto-commit pending Raw edits if the user switches to Draw/Grid/Outline mode from the top bar
+  const latestRawCommitRef = useRef({ viewMode, draftText, parsedLines: livePreview.parsedLines, onApplyScript });
+  latestRawCommitRef.current = { viewMode, draftText, parsedLines: livePreview.parsedLines, onApplyScript };
+  useEffect(() => {
+    return () => {
+      const curr = latestRawCommitRef.current;
+      if (curr.viewMode === 'edit' && curr.draftText !== rawBaselineRef.current) {
+        curr.onApplyScript(curr.parsedLines);
+        rawBaselineRef.current = curr.draftText;
+      }
+    };
+  }, []);
+
   // Exact panel-proportional Working Section highlight bounds (matches the colored Scene & SEQ stripes 1-to-1!)
   const totalPanelCount = Math.max(1, panels.length);
   const topPct = (activeStart / totalPanelCount) * 100;
@@ -619,7 +642,12 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
             <button
               className={`ss-btn ${viewMode === 'formatted' ? 'ss-btn-active' : ''}`}
               style={{ justifyContent: 'center', padding: '4px 5px', fontSize: 11 }}
-              onClick={() => setViewMode('formatted')}
+              onClick={() => {
+                if (viewMode === 'edit') {
+                  commitRawDraftIfChanged();
+                }
+                setViewMode('formatted');
+              }}
             >
               <FileText size={11} /> Page
             </button>
@@ -627,7 +655,9 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
               className={`ss-btn ${viewMode === 'edit' ? 'ss-btn-active' : ''}`}
               style={{ justifyContent: 'center', padding: '4px 5px', fontSize: 11 }}
               onClick={() => {
-                setDraftText(panelsToFountain(panels));
+                const fresh = panelsToFountain(panels);
+                rawBaselineRef.current = fresh;
+                setDraftText(fresh);
                 setViewMode('edit');
               }}
             >
@@ -857,8 +887,8 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
               className="ss-btn ss-btn-active"
               style={{ justifyContent: 'center', fontWeight: 600, marginTop: 4 }}
               onClick={() => {
-                onApplyScript(livePreview.parsedLines);
-                onClose();
+                commitRawDraftIfChanged();
+                setViewMode('formatted');
               }}
             >
               <Check size={13} /> Apply Raw Edit
