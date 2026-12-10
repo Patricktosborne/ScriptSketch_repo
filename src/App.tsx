@@ -2092,6 +2092,40 @@ export const App: React.FC = () => {
     ]
   );
 
+  // Track rapid taps on the Eraser tool button so triple-tapping clears the current panel
+  const eraserTapTimesRef = useRef<number[]>([]);
+
+  // Clear all artwork on the current panel (undoable!)
+  const handleClearCurrentPanel = useCallback(() => {
+    if (!currentPanel) return;
+    const hasArt =
+      (currentPanel.elements?.length || 0) > 0 ||
+      (currentPanel.backgroundElements?.length || 0) > 0 ||
+      (currentPanel.sketchElements?.length || 0) > 0;
+    if (!hasArt) {
+      showToast(`Panel #${safeIndex + 1} is already clear`);
+      return;
+    }
+    setProject((proj) => {
+      pushUndoSnapshot(proj.panels);
+      return {
+        ...proj,
+        panels: proj.panels.map((p) =>
+          p.id === currentPanel.id
+            ? {
+                ...p,
+                elements: [],
+                backgroundElements: [],
+                sketchElements: [],
+              }
+            : p
+        ),
+      };
+    });
+    setSelectedIds(new Set());
+    showToast(`Cleared panel #${safeIndex + 1} (Undo to restore)`);
+  }, [currentPanel, safeIndex, pushUndoSnapshot, showToast]);
+
   // Add a fresh Alt drawing on top, tucking the current official drawing underneath in the Alt stack
   const handleAddAltPanel = useCallback(
     (panelId: string) => {
@@ -3428,13 +3462,13 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* LEFT SPARSE TOOL DOCK (stays in the exact same place in both Drawing Mode & Grid Mode!) */}
+      {/* RIGHT SPARSE PEN / DRAWING TOOL DOCK (stays in the exact same place in both Drawing Mode & Grid Mode!) */}
       {!sparseMode && !showOutlineView && !showScriptMode && (
         <div
           className="ss-panel-bar"
           style={{
             position: 'fixed',
-            left: 12,
+            right: 12,
             top: '50%',
             transform: 'translateY(-50%)',
             zIndex: 47,
@@ -3483,10 +3517,28 @@ export const App: React.FC = () => {
           </button>
           <button
             className={`ss-btn ${tool === 'eraser' ? 'ss-btn-active' : ''}`}
-            onClick={() => setTool('eraser')}
-            title="Whole-Vector Eraser (E)"
+            onClick={() => {
+              setTool('eraser');
+              const now = performance.now();
+              const recent = [...eraserTapTimesRef.current.filter((t) => now - t < 650), now];
+              if (recent.length >= 3) {
+                eraserTapTimesRef.current = [];
+                handleClearCurrentPanel();
+              } else {
+                eraserTapTimesRef.current = recent;
+              }
+            }}
+            title="Whole-Vector Eraser (E) — Triple-tap to Clear All on current panel"
           >
             <Eraser size={16} />
+          </button>
+          <button
+            className="ss-btn"
+            onClick={handleClearCurrentPanel}
+            style={{ fontSize: 9, fontWeight: 700, padding: '3px 4px', color: '#fca5a5' }}
+            title="Clear All artwork on current panel (undoable)"
+          >
+            Clear
           </button>
           <button
             className={`ss-btn ${tool === 'select' ? 'ss-btn-active' : ''}`}
@@ -3624,7 +3676,7 @@ export const App: React.FC = () => {
                     className="ss-panel-bar"
                     style={{
                       position: 'absolute',
-                      left: 'calc(100% + 10px)',
+                      right: 'calc(100% + 10px)',
                       top: -12,
                       width: 244,
                       borderRadius: 9,
@@ -3787,7 +3839,7 @@ export const App: React.FC = () => {
                     className="ss-panel-bar"
                     style={{
                       position: 'absolute',
-                      left: 'calc(100% + 10px)',
+                      right: 'calc(100% + 10px)',
                       top: 0,
                       width: 230,
                       borderRadius: 9,
@@ -3902,7 +3954,7 @@ export const App: React.FC = () => {
                     className="ss-panel-bar"
                     style={{
                       position: 'absolute',
-                      left: 'calc(100% + 10px)',
+                      right: 'calc(100% + 10px)',
                       top: 0,
                       width: 248,
                       borderRadius: 9,
@@ -4052,14 +4104,14 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* RIGHT SPARSE PALETTE DOCK: INLINE COLOR SAMPLER + EYEDROPPER + 6 GREYS + 6 COLORS */}
+      {/* LEFT SPARSE COLOR PALETTE DOCK: INLINE COLOR SAMPLER + EYEDROPPER + 7 GREYS + 6 COLORS + BG */}
       {!sparseMode && !showOutlineView && !showScriptMode && (
         <div
           ref={paletteDockRef}
           className="ss-panel-bar"
           style={{
             position: 'fixed',
-            right: 12,
+            left: 12,
             top: '50%',
             transform: 'translateY(-50%)',
             zIndex: 47,

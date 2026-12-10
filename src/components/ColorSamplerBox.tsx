@@ -138,7 +138,7 @@ export const ColorSamplerBox: React.FC<ColorSamplerBoxProps> = ({
       className="ss-panel-bar"
       style={{
         position: 'absolute',
-        right: 'calc(100% + 10px)',
+        left: 'calc(100% + 10px)',
         top: 0,
         width: 204,
         borderRadius: 10,
