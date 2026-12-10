@@ -130,7 +130,7 @@ export const ProgressWidget: React.FC<ProgressWidgetProps> = ({
         position: 'fixed',
         top: topOffset,
         right: 12,
-        zIndex: 32,
+        zIndex: isExpanded ? 120 : 48,
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'flex-end',

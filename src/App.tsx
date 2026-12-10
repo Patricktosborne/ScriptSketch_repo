@@ -3535,7 +3535,7 @@ export const App: React.FC = () => {
 
           {/* Quick Version Up */}
           <button className="ss-btn" onClick={handleVersionUp} title="Version Up Project File">
-            <GitBranch size={14} /> v++
+            Version Up
           </button>
 
           <div style={{ flex: 1 }} />
