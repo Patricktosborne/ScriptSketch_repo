@@ -320,6 +320,9 @@ export interface ElectronAPI {
   cloudDetectFolders?: () => Promise<{ googleDrive: string | null; icloudDrive: string | null }>;
   cloudPickFolder?: (provider: 'google-drive' | 'icloud-drive') => Promise<string | null>;
   cloudOpenAuth?: (url: string) => Promise<boolean>;
+  onOAuthToken?: (
+    callback: (payload: { accessToken: string; expiresIn: number }) => void
+  ) => () => void;
   saveProject: (payload: { filePath: string | null; content: string }) => Promise<{ filePath: string } | null>;
   saveProjectAs: (payload: { content: string; defaultName?: string }) => Promise<{ filePath: string } | null>;
   versionUp: (payload: { currentFilePath: string | null; content: string; projectName: string }) => Promise<{ filePath: string } | null>;

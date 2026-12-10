@@ -3,9 +3,11 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const http = require('http');
 const zlib = require('zlib');
 
 let mainWindow = null;
+let oauthServer = null;
 let speechProc = null;
 let speechPhrasesTempPath = null;
 
@@ -382,13 +384,105 @@ ipcMain.handle('cloud:pick-folder', async (_event, provider) => {
   return result.filePaths[0];
 });
 
-// Launch OAuth / Cloud Login URL in system browser
+// Launch OAuth / Cloud Login URL in system browser and capture loopback callback on 127.0.0.1:48291
 ipcMain.handle('cloud:open-auth', async (_event, url) => {
-  if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://'))) {
-    await shell.openExternal(url);
-    return true;
+  if (typeof url !== 'string' || (!url.startsWith('https://') && !url.startsWith('http://'))) {
+    return false;
   }
-  return false;
+
+  // Start temporary loopback listener to receive Google OAuth #access_token callback cleanly
+  if (url.includes('127.0.0.1:48291')) {
+    if (oauthServer) {
+      try {
+        oauthServer.close();
+      } catch {
+        // ignore
+      }
+      oauthServer = null;
+    }
+
+    await new Promise((resolve) => {
+      const server = http.createServer((req, res) => {
+        if (req.url && req.url.startsWith('/oauth/callback')) {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(`<!doctype html>
+<html>
+<head><title>ScriptSketch Sign In</title></head>
+<body style="background:#181818;color:#f0f0f0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
+  <div style="text-align:center;">
+    <h2 id="msg">Completing Google Drive sign-in...</h2>
+    <p id="sub" style="color:#a3a3a3;font-size:14px;">Returning to ScriptSketch...</p>
+  </div>
+  <script>
+    const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const token = params.get('access_token');
+    const expiresIn = Number(params.get('expires_in') || 3600);
+    if (token) {
+      fetch('/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accessToken: token, expiresIn })
+      }).then(() => {
+        document.getElementById('msg').textContent = 'Signed in to ScriptSketch!';
+        document.getElementById('sub').textContent = 'You can close this browser tab and return to ScriptSketch.';
+      });
+    } else {
+      document.getElementById('msg').textContent = 'Sign-in cancelled or failed.';
+      document.getElementById('sub').textContent = 'You can close this tab and try again.';
+    }
+  </script>
+</body>
+</html>`);
+          return;
+        }
+
+        if (req.method === 'POST' && req.url === '/oauth/token') {
+          let body = '';
+          req.on('data', (chunk) => {
+            body += chunk;
+          });
+          req.on('end', () => {
+            try {
+              const parsed = JSON.parse(body);
+              if (parsed && parsed.accessToken && mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('cloud:oauth-token', {
+                  accessToken: parsed.accessToken,
+                  expiresIn: parsed.expiresIn || 3600,
+                });
+                mainWindow.show();
+                mainWindow.focus();
+              }
+            } catch {
+              // ignore
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end('{"ok":true}');
+            setTimeout(() => {
+              try {
+                server.close();
+              } catch {
+                // ignore
+              }
+              if (oauthServer === server) oauthServer = null;
+            }, 400);
+          });
+          return;
+        }
+
+        res.writeHead(404);
+        res.end('Not found');
+      });
+
+      server.on('error', () => resolve());
+      server.listen(48291, '127.0.0.1', () => {
+        oauthServer = server;
+        resolve();
+      });
+    });
+  }
+
+  await shell.openExternal(url);
+  return true;
 });
 
 // Offloaded on-disk Scrap Bin (not kept in renderer memory until user opens Scrap Bin)

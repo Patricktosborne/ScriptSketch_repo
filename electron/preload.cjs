@@ -9,6 +9,11 @@ contextBridge.exposeInMainWorld('scriptSketchAPI', {
   cloudDetectFolders: () => ipcRenderer.invoke('cloud:detect-folders'),
   cloudPickFolder: (provider) => ipcRenderer.invoke('cloud:pick-folder', provider),
   cloudOpenAuth: (url) => ipcRenderer.invoke('cloud:open-auth', url),
+  onOAuthToken: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('cloud:oauth-token', listener);
+    return () => ipcRenderer.removeListener('cloud:oauth-token', listener);
+  },
   saveProject: (payload) => ipcRenderer.invoke('file:save-project', payload),
   saveProjectAs: (payload) => ipcRenderer.invoke('file:save-project-as', payload),
   versionUp: (payload) => ipcRenderer.invoke('file:version-up', payload),

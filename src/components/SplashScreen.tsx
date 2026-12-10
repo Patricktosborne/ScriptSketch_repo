@@ -149,6 +149,33 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     }
   }, []);
 
+  // Also capture Google OAuth token sent back from Electron's loopback callback server (127.0.0.1:48291)
+  useEffect(() => {
+    if (!window.scriptSketchAPI?.onOAuthToken) return;
+    return window.scriptSketchAPI.onOAuthToken(({ accessToken, expiresIn }) => {
+      const baseNext: CloudStorageConfig = {
+        ...cloudConfig,
+        provider: 'google-drive',
+        googleAccessToken: accessToken,
+        googleTokenExpiresAt: Date.now() + (expiresIn || 3600) * 1000,
+        googleConnected: true,
+      };
+      onUpdateCloudConfig(baseNext);
+      fetchGoogleUserProfile(accessToken)
+        .then((profile) => {
+          if (profile) {
+            onUpdateCloudConfig({
+              ...baseNext,
+              googleAccountEmail: profile.email,
+              googleAccountName: profile.name,
+            });
+            if (profile.name) setCollabNameDraft(profile.name);
+          }
+        })
+        .catch(() => {});
+    });
+  }, [cloudConfig, onUpdateCloudConfig]);
+
   // Auto-detect local Google Drive folder on Desktop (Electron)
   useEffect(() => {
     if (!window.scriptSketchAPI?.cloudDetectFolders) return;
