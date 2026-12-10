@@ -2073,7 +2073,7 @@ export const App: React.FC = () => {
         const existingAlts = target.altPanels || [];
         const demoted = {
           id: `alt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          label: `Alt ${existingAlts.length + 1}`,
+          label: `Alternate ${String.fromCharCode(65 + existingAlts.length)}`,
           createdAt: new Date().toISOString(),
           elements: target.elements || [],
           backgroundElements: target.backgroundElements || [],
@@ -2134,7 +2134,7 @@ export const App: React.FC = () => {
         const chosenAlt = target.altPanels[altIndex];
         const demotedCurrent = {
           id: `alt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          label: 'Previous Active',
+          label: `Alternate ${String.fromCharCode(65 + altIndex)}`,
           createdAt: new Date().toISOString(),
           elements: target.elements || [],
           backgroundElements: target.backgroundElements || [],
@@ -4160,41 +4160,46 @@ export const App: React.FC = () => {
               type="button"
               className="ss-btn ss-btn-active"
               style={{ padding: '3px 8px', fontSize: 11, fontWeight: 700 }}
-              title="Currently visible official panel (A)"
+              title="Currently visible panel on top"
             >
-              A &middot; Official
+              Current
             </button>
-            {currentPanel.altPanels.map((alt, aIdx) => (
-              <span
-                key={alt.id}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
-              >
-                <button
-                  type="button"
-                  className="ss-btn"
-                  style={{ padding: '3px 8px', fontSize: 11 }}
-                  onClick={() => handleSwapAltPanel(currentPanel.id, aIdx)}
-                  title={`Click to make "${alt.label}" the official panel (demotes current panel underneath into the Alt stack)`}
+            {currentPanel.altPanels.map((alt, aIdx) => {
+              const altName = `Alternate ${String.fromCharCode(65 + aIdx)}${
+                alt.author ? ` (${alt.author})` : ''
+              }`;
+              return (
+                <span
+                  key={alt.id}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
                 >
-                  {String.fromCharCode(66 + aIdx)} &middot; {alt.label}
-                </button>
-                <button
-                  type="button"
-                  className="ss-btn"
-                  style={{ padding: '2px 5px', fontSize: 10, color: '#f87171' }}
-                  onClick={() => handleDiscardSingleAlt(currentPanel.id, aIdx)}
-                  title={`Discard "${alt.label}"`}
-                >
-                  &times;
-                </button>
-              </span>
-            ))}
+                  <button
+                    type="button"
+                    className="ss-btn"
+                    style={{ padding: '3px 8px', fontSize: 11 }}
+                    onClick={() => handleSwapAltPanel(currentPanel.id, aIdx)}
+                    title={`Click to swap ${altName} onto the top`}
+                  >
+                    {altName}
+                  </button>
+                  <button
+                    type="button"
+                    className="ss-btn"
+                    style={{ padding: '2px 5px', fontSize: 10, color: '#f87171' }}
+                    onClick={() => handleDiscardSingleAlt(currentPanel.id, aIdx)}
+                    title={`Discard ${altName}`}
+                  >
+                    &times;
+                  </button>
+                </span>
+              );
+            })}
             <button
               type="button"
               className="ss-btn"
               style={{ padding: '3px 7px', fontSize: 11 }}
               onClick={() => handleAddAltPanel(currentPanel.id)}
-              title="Add another blank Alt idea (tucks current official panel underneath)"
+              title="Add another blank Alternate (tucks current panel underneath)"
             >
               + Alt
             </button>
@@ -4204,9 +4209,9 @@ export const App: React.FC = () => {
               className="ss-btn"
               style={{ padding: '3px 8px', fontSize: 11, color: '#4ade80', fontWeight: 600 }}
               onClick={() => handleKeepActiveDiscardAlts(currentPanel.id)}
-              title="Keep the currently visible official panel and discard all alt versions stacked underneath"
+              title="Make the currently visible panel official and discard all alternates underneath"
             >
-              Keep Official &amp; Discard Alts
+              Make Current Official &amp; Discard Alts
             </button>
           </div>
         )}
