@@ -33,6 +33,7 @@ import {
 } from '../types';
 import {
   cloneVectorElements,
+  computeVectorPaintBucketFill,
   drawVectorElements,
   drawVectorStroke,
   getElementsBoundingBox,
@@ -200,9 +201,13 @@ export const GridView: React.FC<GridViewProps> = ({
   const panelsRef = useRef(panels);
   panelsRef.current = panels;
 
-  // Active tool in grid mode: pen, charcoal, lasso-fill, eraser, or select (lasso-select & move drawings between panels!)
-  const activeDrawTool: 'pen' | 'charcoal' | 'lasso-fill' | 'eraser' | 'select' =
-    tool === 'charcoal' || tool === 'lasso-fill' || tool === 'eraser' || tool === 'select'
+  // Active tool in grid mode: pen, charcoal, lasso-fill, paint-bucket, eraser, or select
+  const activeDrawTool: 'pen' | 'charcoal' | 'lasso-fill' | 'paint-bucket' | 'eraser' | 'select' =
+    tool === 'charcoal' ||
+    tool === 'lasso-fill' ||
+    tool === 'paint-bucket' ||
+    tool === 'eraser' ||
+    tool === 'select'
       ? tool
       : 'pen';
 
@@ -851,7 +856,8 @@ export const GridView: React.FC<GridViewProps> = ({
       }
       ctx.closePath();
       ctx.fillStyle = color;
-      ctx.globalAlpha = fillOpacity;
+      // Keep lines underneath clearly visible while lasso-filling in Grid Mode
+      ctx.globalAlpha = Math.min(fillOpacity, 0.55);
       ctx.fill();
     } else if (activeDrawTool === 'select' && pts.length > 1) {
       ctx.beginPath();
@@ -1127,6 +1133,31 @@ export const GridView: React.FC<GridViewProps> = ({
       metaKey: e.metaKey,
       moved: false,
     };
+
+    if (activeDrawTool === 'paint-bucket' && hitPanel) {
+      const frame = getFrameBounds(aspectRatio);
+      const worldX = frame.left + ((e.clientX - hitPanel.rect.left) / Math.max(1, hitPanel.rect.width)) * frame.width;
+      const worldY = frame.top + ((e.clientY - hitPanel.rect.top) / Math.max(1, hitPanel.rect.height)) * frame.height;
+      const boundaryEls: VectorElement[] = [
+        ...(hitPanel.panel.backgroundElements || []),
+        ...hitPanel.panel.elements,
+      ];
+      const fillEl = computeVectorPaintBucketFill(
+        boundaryEls,
+        aspectRatio,
+        worldX,
+        worldY,
+        color,
+        fillOpacity,
+        uuidv4()
+      );
+      if (fillEl) {
+        onBatchUpdatePanels([
+          { panelId: hitPanel.panel.id, elements: [...hitPanel.panel.elements, fillEl] },
+        ]);
+      }
+      return;
+    }
 
     if (activeDrawTool === 'eraser' || isPenEraser) {
       isErasingRef.current = true;

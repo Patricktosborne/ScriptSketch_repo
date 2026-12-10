@@ -1282,8 +1282,8 @@ export function computeVectorPaintBucketFill(
   const worldW = frame.width + padX * 2;
   const worldH = frame.height + padY * 2;
 
-  const gridW = 640;
-  const gridH = Math.max(160, Math.round(gridW * (worldH / worldW)));
+  const gridW = 960;
+  const gridH = Math.max(240, Math.round(gridW * (worldH / worldW)));
   const sx = gridW / worldW;
   const sy = gridH / worldH;
 
@@ -1313,8 +1313,8 @@ export function computeVectorPaintBucketFill(
   ctx.restore();
 
   const img = ctx.getImageData(0, 0, gridW, gridH).data;
-  // Use alpha > 140 so flood-fill pushes cleanly into anti-aliased stroke fringe pixels
-  const isBarrier = (idx: number) => img[idx * 4 + 3] > 140;
+  // Use alpha > 128 so flood-fill reaches cleanly into the stroke's anti-aliased edge
+  const isBarrier = (idx: number) => img[idx * 4 + 3] > 128;
 
   // If clicked directly on a stroke line, abort cleanly
   if (isBarrier(seedY * gridW + seedX)) return null;
@@ -1361,40 +1361,54 @@ export function computeVectorPaintBucketFill(
     }
   }
 
-  if (filledCount < 8) return null;
+  if (filledCount < 12) return null;
 
-  // Expand mask outward by 3 passes of 8-connected dilation so the vector fill tucks solidly
-  // underneath surrounding ink strokes with zero anti-aliased white/grey seam!
-  let currMask = mask;
-  for (let pass = 0; pass < 3; pass++) {
-    const nextMask = new Uint8Array(currMask);
-    for (let y = 1; y < gridH - 1; y++) {
-      const ro = y * gridW;
-      for (let x = 1; x < gridW - 1; x++) {
-        if (currMask[ro + x] === 1) {
-          nextMask[ro - gridW + x - 1] = 1;
-          nextMask[ro - gridW + x] = 1;
-          nextMask[ro - gridW + x + 1] = 1;
-          nextMask[ro + x - 1] = 1;
-          nextMask[ro + x + 1] = 1;
-          nextMask[ro + gridW + x - 1] = 1;
-          nextMask[ro + gridW + x] = 1;
-          nextMask[ro + gridW + x + 1] = 1;
-        }
+  // Single 1px 8-connected dilation on the 960px grid (~2 world units) tucks the fill neatly
+  // underneath the center of ink lines WITHOUT bleeding outside the stroke!
+  const dilated = new Uint8Array(mask);
+  for (let y = 1; y < gridH - 1; y++) {
+    const ro = y * gridW;
+    for (let x = 1; x < gridW - 1; x++) {
+      if (mask[ro + x] === 1) {
+        dilated[ro - gridW + x - 1] = 1;
+        dilated[ro - gridW + x] = 1;
+        dilated[ro - gridW + x + 1] = 1;
+        dilated[ro + x - 1] = 1;
+        dilated[ro + x + 1] = 1;
+        dilated[ro + gridW + x - 1] = 1;
+        dilated[ro + gridW + x] = 1;
+        dilated[ro + gridW + x + 1] = 1;
       }
     }
-    currMask = nextMask;
   }
 
-  const contourPx = traceMaskOuterContour(currMask, gridW, gridH);
+  const contourPx = traceMaskOuterContour(dilated, gridW, gridH);
   if (contourPx.length < 3) return null;
 
-  const worldContour = contourPx.map((p) => ({
+  // Map to world coordinates and apply 2 light cyclic Laplacian smoothing passes to remove pixel staircases
+  let worldContour = contourPx.map((p) => ({
     x: worldLeft + p.x / sx,
     y: worldTop + p.y / sy,
   }));
 
-  const simplified = simplifyPolygonPoints(worldContour, 1.0);
+  if (worldContour.length >= 6) {
+    for (let pass = 0; pass < 2; pass++) {
+      const n = worldContour.length;
+      const next = new Array<{ x: number; y: number }>(n);
+      for (let i = 0; i < n; i++) {
+        const prev = worldContour[(i - 1 + n) % n];
+        const curr = worldContour[i];
+        const nxt = worldContour[(i + 1) % n];
+        next[i] = {
+          x: curr.x * 0.5 + (prev.x + nxt.x) * 0.25,
+          y: curr.y * 0.5 + (prev.y + nxt.y) * 0.25,
+        };
+      }
+      worldContour = next;
+    }
+  }
+
+  const simplified = simplifyPolygonPoints(worldContour, 0.9);
   if (simplified.length < 3) return null;
 
   return {

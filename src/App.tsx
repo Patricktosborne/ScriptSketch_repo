@@ -3973,15 +3973,23 @@ export const App: React.FC = () => {
                         type="checkbox"
                         checked={Boolean(currentPanel.perspectiveGuide?.visible)}
                         onChange={(e) => {
+                          const nextVisible = e.target.checked;
                           const prev = currentPanel.perspectiveGuide || {
                             visible: false,
                             opacity: 0.35,
                             points: [],
                           };
+                          // Seed a default 1-point center vanishing point immediately so the grid is visible right away!
+                          const nextPoints =
+                            nextVisible && (!prev.points || prev.points.length === 0)
+                              ? [{ x: 0, y: 0 }]
+                              : prev.points;
                           handleUpdateCurrentPerspectiveGuide({
                             ...prev,
-                            visible: e.target.checked,
+                            visible: nextVisible,
+                            points: nextPoints,
                           });
+                          if (!nextVisible) setIsEditingPerspective(false);
                         }}
                       />
                     </label>
@@ -3992,13 +4000,18 @@ export const App: React.FC = () => {
                       onClick={() => {
                         const nextEdit = !isEditingPerspective;
                         setIsEditingPerspective(nextEdit);
-                        if (nextEdit && !currentPanel.perspectiveGuide?.visible) {
+                        if (nextEdit) {
                           const prev = currentPanel.perspectiveGuide || {
                             visible: true,
                             opacity: 0.35,
                             points: [],
                           };
-                          handleUpdateCurrentPerspectiveGuide({ ...prev, visible: true });
+                          handleUpdateCurrentPerspectiveGuide({
+                            ...prev,
+                            visible: true,
+                            points: prev.points.length > 0 ? prev.points : [{ x: 0, y: 0 }],
+                          });
+                          setShowPerspectivePopover(false);
                         }
                       }}
                     >
@@ -4281,6 +4294,48 @@ export const App: React.FC = () => {
           </button>
         </div>
       )}
+
+      {/* PERSPECTIVE EDIT MODE BANNER (clear indicator + Done button when placing/dragging vanishing points) */}
+      {!showSplash &&
+        !showGridView &&
+        !showOutlineView &&
+        !showScriptMode &&
+        !showPitchMode &&
+        isEditingPerspective && (
+          <div
+            className="ss-panel-bar"
+            style={{
+              position: 'fixed',
+              top: 62,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 49,
+              borderRadius: 9,
+              padding: '5px 10px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 10,
+              border: '1px solid rgba(56, 189, 248, 0.5)',
+              boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
+              fontSize: 11.5,
+            }}
+          >
+            <span style={{ color: '#38bdf8', fontWeight: 700 }}>
+              Perspective Guide ({currentPanel?.perspectiveGuide?.points?.length || 0}/3 pts)
+            </span>
+            <span style={{ color: '#bdbdbd', fontSize: 11 }}>
+              Click canvas to add point &middot; Drag handles to move
+            </span>
+            <button
+              type="button"
+              className="ss-btn ss-btn-active"
+              style={{ padding: '2px 9px', fontSize: 11, fontWeight: 600 }}
+              onClick={() => setIsEditingPerspective(false)}
+            >
+              Done
+            </button>
+          </div>
+        )}
 
       {/* DRAW MODE A/B ALT STACK BAR (appears only when this panel has an Alt drawing stacked behind it!) */}
       {!showSplash &&

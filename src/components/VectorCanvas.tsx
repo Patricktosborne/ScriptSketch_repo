@@ -364,29 +364,69 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     // 3. Current panel vector elements (fills strictly behind lines)
-    // If actively drawing a solid lasso-fill, render its live fill color BEHIND strokes!
+    // Both Lasso Fill AND Gradient Lasso render their live fill preview STRICTLY BEHIND strokes!
     const isLiveSolidLasso =
-      activeLassoRef.current &&
-      activeLassoRef.current.length > 2 &&
-      tool === 'lasso-fill';
+      Boolean(activeLassoRef.current && activeLassoRef.current.length > 2 && tool === 'lasso-fill');
+
+    const gradPreviewPolys: { x: number; y: number }[][] = [
+      ...pendingGradientPolygonsRef.current,
+      ...(tool === 'gradient-lasso' && activeLassoRef.current && activeLassoRef.current.length > 2
+        ? [activeLassoRef.current]
+        : []),
+    ];
+    const validGradPolys = gradPreviewPolys.filter((p) => p.length >= 3);
+    const isLiveGradLasso = validGradPolys.length > 0;
+    const hasLiveFillPreview = isLiveSolidLasso || isLiveGradLasso;
+
+    const drawLiveFillBehindLines = (targetCtx: CanvasRenderingContext2D) => {
+      if (isLiveSolidLasso && activeLassoRef.current) {
+        const pts = activeLassoRef.current;
+        targetCtx.save();
+        targetCtx.beginPath();
+        targetCtx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) targetCtx.lineTo(pts[i].x, pts[i].y);
+        targetCtx.closePath();
+        targetCtx.fillStyle = color;
+        targetCtx.globalAlpha = fillOpacity;
+        targetCtx.fill();
+        targetCtx.restore();
+      }
+      if (isLiveGradLasso) {
+        const gLine = activeGradientLineRef.current;
+        targetCtx.save();
+        if (gLine) {
+          drawVectorFill(targetCtx, {
+            id: 'grad-preview',
+            kind: 'fill',
+            points: validGradPolys[0],
+            polygons: validGradPolys,
+            color,
+            opacity: fillOpacity,
+            gradient: gLine,
+          });
+        } else {
+          targetCtx.beginPath();
+          for (const rawPoly of validGradPolys) {
+            const poly = ensureClockwise(rawPoly);
+            targetCtx.moveTo(poly[0].x, poly[0].y);
+            for (let i = 1; i < poly.length; i++) targetCtx.lineTo(poly[i].x, poly[i].y);
+            targetCtx.closePath();
+          }
+          targetCtx.fillStyle = 'rgba(255, 145, 200, 0.34)';
+          targetCtx.fill('nonzero');
+        }
+        targetCtx.restore();
+      }
+    };
 
     // 3a. Background Layer (always rendered UNDERNEATH the Character layer!)
     if (!isScratchPad) {
-      if (isLiveSolidLasso && isBgTarget) {
+      if (hasLiveFillPreview && isBgTarget) {
         drawVectorElements(
           ctx,
           backgroundElementsRef.current.filter((e) => e.kind === 'fill')
         );
-        const pts = activeLassoRef.current!;
-        ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(pts[0].x, pts[0].y);
-        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-        ctx.closePath();
-        ctx.fillStyle = color;
-        ctx.globalAlpha = fillOpacity;
-        ctx.fill();
-        ctx.restore();
+        drawLiveFillBehindLines(ctx);
         drawVectorElements(
           ctx,
           backgroundElementsRef.current.filter((e) => e.kind === 'stroke'),
@@ -403,24 +443,12 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     // 3b. Character Layer (primary draw layer, rendered ON TOP of Background!)
-    if (isLiveSolidLasso && isCharTarget) {
-      // Pass 1: existing fills
+    if (hasLiveFillPreview && isCharTarget) {
       drawVectorElements(
         ctx,
         elementsRef.current.filter((e) => e.kind === 'fill')
       );
-      // Live lasso fill in actual fill color & opacity behind lines
-      const pts = activeLassoRef.current!;
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x, pts[0].y);
-      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-      ctx.closePath();
-      ctx.fillStyle = color;
-      ctx.globalAlpha = fillOpacity;
-      ctx.fill();
-      ctx.restore();
-      // Pass 2: existing strokes on top
+      drawLiveFillBehindLines(ctx);
       drawVectorElements(
         ctx,
         elementsRef.current.filter((e) => e.kind === 'stroke'),
@@ -455,21 +483,12 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         oCtx.translate(cx, cy);
         oCtx.scale(scale, scale);
 
-        if (isLiveSolidLasso && isSketchTarget) {
+        if (hasLiveFillPreview && isSketchTarget) {
           drawVectorElements(
             oCtx,
             sketchElementsRef.current.filter((e) => e.kind === 'fill')
           );
-          const pts = activeLassoRef.current!;
-          oCtx.save();
-          oCtx.beginPath();
-          oCtx.moveTo(pts[0].x, pts[0].y);
-          for (let i = 1; i < pts.length; i++) oCtx.lineTo(pts[i].x, pts[i].y);
-          oCtx.closePath();
-          oCtx.fillStyle = color;
-          oCtx.globalAlpha = fillOpacity;
-          oCtx.fill();
-          oCtx.restore();
+          drawLiveFillBehindLines(oCtx);
           drawVectorElements(
             oCtx,
             sketchElementsRef.current.filter((e) => e.kind === 'stroke'),
@@ -589,75 +608,36 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       ctx.restore();
     }
 
-    // 5b. Gradient Lasso unified non-overlapping preview:
-    // - While selecting shapes (including Shift-added shapes): ONE light-pink transparent fill (no overlap compounding!)
-    // - While dragging gradient line: ONE unified linear gradient across all shapes (no overlap compounding!)
-    const gradPreviewPolys: { x: number; y: number }[][] = [
-      ...pendingGradientPolygonsRef.current,
-      ...(tool === 'gradient-lasso' && activeLassoRef.current && activeLassoRef.current.length > 1
-        ? [activeLassoRef.current]
-        : []),
-    ];
-
-    if (gradPreviewPolys.length > 0) {
+    // 5b. Live draggable Gradient Extreme Handles ONLY (gradient fill itself was already drawn BEHIND strokes above!)
+    if (isLiveGradLasso && activeGradientLineRef.current) {
       const gLine = activeGradientLineRef.current;
-      const validPolys = gradPreviewPolys.filter((p) => p.length >= 3);
-
       ctx.save();
-      if (gLine && validPolys.length > 0) {
-        // Unified live gradient preview across all polygons in ONE non-overlapping pass
-        drawVectorFill(ctx, {
-          id: 'grad-preview',
-          kind: 'fill',
-          points: validPolys[0],
-          polygons: validPolys,
-          color,
-          opacity: fillOpacity,
-          gradient: gLine,
-        });
-      } else if (validPolys.length > 0) {
-        // Unified light-pink transparent selection preview in ONE non-overlapping fill pass
-        // (No internal dotted lines!)
-        ctx.beginPath();
-        for (const rawPoly of validPolys) {
-          const poly = ensureClockwise(rawPoly);
-          ctx.moveTo(poly[0].x, poly[0].y);
-          for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y);
-          ctx.closePath();
-        }
-        ctx.fillStyle = 'rgba(255, 145, 200, 0.34)';
-        ctx.fill('nonzero');
-      }
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
+      ctx.lineWidth = Math.max(1.2, 1.5 / scale);
+      ctx.beginPath();
+      ctx.moveTo(gLine.x1, gLine.y1);
+      ctx.lineTo(gLine.x2, gLine.y2);
+      ctx.stroke();
 
-      // Live draggable Gradient Extreme Handles (Start = filled opaque end, End = ring fade-out end)
-      if (gLine) {
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
-        ctx.lineWidth = Math.max(1.2, 1.5 / scale);
-        ctx.beginPath();
-        ctx.moveTo(gLine.x1, gLine.y1);
-        ctx.lineTo(gLine.x2, gLine.y2);
-        ctx.stroke();
+      const dotR = Math.max(6, 10 / scale);
 
-        const dotR = Math.max(6, 10 / scale);
+      // Start handle (opaque end)
+      ctx.fillStyle = color;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(2, 2.5 / scale);
+      ctx.beginPath();
+      ctx.arc(gLine.x1, gLine.y1, dotR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
-        // Start handle (opaque end)
-        ctx.fillStyle = color;
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = Math.max(2, 2.5 / scale);
-        ctx.beginPath();
-        ctx.arc(gLine.x1, gLine.y1, dotR, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        // End handle (transparent fade end)
-        ctx.fillStyle = 'rgba(20, 20, 20, 0.72)';
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = Math.max(2, 2.5 / scale);
-        ctx.beginPath();
-        ctx.arc(gLine.x2, gLine.y2, dotR, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
+      // End handle (transparent fade end)
+      ctx.fillStyle = 'rgba(20, 20, 20, 0.72)';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(2, 2.5 / scale);
+      ctx.beginPath();
+      ctx.arc(gLine.x2, gLine.y2, dotR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
       ctx.restore();
     }
 
