@@ -1944,6 +1944,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         handleReorderPanels(sorted[0], target);
         return;
       }
+      let landedFirstIdx = Math.max(0, Math.min(insertBeforeIndex, project.panels.length - 1));
       setProject((proj) => {
         const valid = sorted.filter((i) => i >= 0 && i < proj.panels.length);
         if (valid.length === 0) return proj;
@@ -1959,6 +1960,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         }
         const rawInsert = Math.max(0, Math.min(remaining.length, clampedInsert - removedBefore));
         const finalInsert = snapInsertOutOfForeignShot(remaining, rawInsert, movingShotId);
+        landedFirstIdx = Math.max(0, Math.min(proj.panels.length - 1, finalInsert));
         // No-op if the block ends up in the exact same position
         if (finalInsert === valid[0] && valid[valid.length - 1] - valid[0] === valid.length - 1) {
           return proj;
@@ -1985,14 +1987,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           scriptChanges: nextChanges,
         };
       });
-      setCurrentIndex((curr) => {
-        const clamped = Math.max(0, Math.min(insertBeforeIndex, project.panels.length));
-        let removedBefore = 0;
-        for (const i of sorted) {
-          if (i < clamped) removedBefore++;
-        }
-        return Math.max(0, Math.min(project.panels.length - 1, clamped - removedBefore));
-      });
+      setCurrentIndex(landedFirstIdx);
       showToast(`Moved grouped shot (${sorted.length} panels)`);
     },
     [handleReorderPanels, project.panels.length, pushUndoSnapshot, showToast]
@@ -5201,7 +5196,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                     }}
                     title="Add Note for this Panel or Highlighted Text"
                   >
-                    <ListTodo size={14} />
+                    <StickyNote size={14} />
                   </button>
                   {showPanelNotePopover && (
                     <div

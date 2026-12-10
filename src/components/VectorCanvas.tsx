@@ -164,6 +164,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const sketchOffscreenRef = useRef<HTMLCanvasElement | null>(null);
   const [viewport, setViewport] = useState({ width: 800, height: 600 });
+  const [hoveringVP, setHoveringVP] = useState(false);
+  const [draggingVP, setDraggingVP] = useState(false);
 
   // Active interaction refs for zero-lag stylus drawing
   const activeStrokeRef = useRef<VectorStroke | null>(null);
@@ -995,6 +997,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       );
       if (hitIdx >= 0) {
         draggingVPIndexRef.current = hitIdx;
+        setDraggingVP(true);
         return;
       }
       if (currentGuide.points.length < 3) {
@@ -1005,6 +1008,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           points: nextPoints,
         });
         draggingVPIndexRef.current = nextPoints.length - 1;
+        setDraggingVP(true);
         return;
       }
       return;
@@ -1203,6 +1207,19 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
+    // Hover feedback in Perspective Mode: turn cursor to a grab hand when over a vanishing point handle
+    if (!isScratchPad && isEditingPerspective && perspectiveGuide?.points?.length) {
+      const pt = screenToWorld(e.clientX, e.clientY);
+      const scale = getBaseScale() * zoom;
+      const hitRadius = 18 / Math.max(0.2, scale);
+      const isOver = perspectiveGuide.points.some(
+        (vp) => Math.hypot(vp.x - pt.x, vp.y - pt.y) <= hitRadius
+      );
+      if (isOver !== hoveringVP) setHoveringVP(isOver);
+    } else if (hoveringVP) {
+      setHoveringVP(false);
+    }
+
     if (isErasingRef.current) {
       const pt = screenToWorld(e.clientX, e.clientY);
       eraseAtPoint(pt.x, pt.y, e.shiftKey);
@@ -1356,6 +1373,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
 
     if (draggingVPIndexRef.current !== null) {
       draggingVPIndexRef.current = null;
+      setDraggingVP(false);
       return;
     }
     straightLineModeRef.current = false;
@@ -1462,6 +1480,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
 
   const cursorStyle = isEyedropping
     ? 'crosshair'
+    : !isScratchPad && isEditingPerspective && draggingVP
+    ? 'grabbing'
+    : !isScratchPad && isEditingPerspective && hoveringVP
+    ? 'grab'
     : tool === 'pan'
     ? 'grab'
     : tool === 'eraser'

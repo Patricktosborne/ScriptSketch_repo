@@ -12,7 +12,7 @@ import {
   History,
   Layers,
   Link2,
-  ListTodo,
+  StickyNote,
   Pencil,
   Trash2,
   Unlink2,
@@ -779,7 +779,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
               setShowNotePopover((v) => !v);
             }}
           >
-            <ListTodo size={13} /> Add Note
+            <StickyNote size={13} /> Add Note
           </button>
 
           {showNotePopover && (

@@ -4,7 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   CornerDownLeft,
-  ListTodo,
+  StickyNote,
   Plus,
   RotateCcw,
   Square,
@@ -121,7 +121,7 @@ export const NotesWidget: React.FC<NotesWidgetProps> = ({
           fontWeight: 600,
         }}
       >
-        <ListTodo size={13} color="#e5e5e5" />
+        <StickyNote size={13} color="#e5e5e5" />
         <span>Notes</span>
         {activeNotes.length > 0 && (
           <span
@@ -168,7 +168,7 @@ export const NotesWidget: React.FC<NotesWidgetProps> = ({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 700 }}>
-              <ListTodo size={14} />
+              <StickyNote size={14} />
               <span>{showBin ? 'Completed Notes Bin' : 'Project Notes'}</span>
             </div>
 

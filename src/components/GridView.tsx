@@ -1161,6 +1161,9 @@ export const GridView: React.FC<GridViewProps> = ({
             onReorderPanels(drag.fromIndex, targetIndex);
           }
         }
+        // Deselect all other panels/shots — only the first panel of the moved shot/panel remains highlighted via currentIndex
+        setSelectedIndices(new Set());
+        lastClickedIndexRef.current = null;
       }
       setDragFromIndex(null);
       setDragGroupIndices(new Set());
