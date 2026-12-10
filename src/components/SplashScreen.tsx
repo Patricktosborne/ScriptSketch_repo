@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -10,10 +10,17 @@ import {
   FolderOpen,
   LogOut,
   PenTool,
+  RefreshCw,
   Sparkles,
+  Upload,
   Users,
-  X,
 } from 'lucide-react';
+import {
+  DriveSkskFile,
+  fetchGoogleUserProfile,
+  LinkedDriveFile,
+  listDriveSkskFiles,
+} from '../cloud/googleDriveSync';
 
 export interface RecentProjectEntry {
   name: string;
@@ -22,15 +29,14 @@ export interface RecentProjectEntry {
 }
 
 export interface CloudStorageConfig {
-  provider: 'none' | 'google-drive' | 'icloud-drive';
+  provider: 'none' | 'google-drive';
   googleDriveFolder?: string;
   googleClientId?: string;
   googleAccessToken?: string;
   googleTokenExpiresAt?: number;
+  googleAccountEmail?: string;
+  googleAccountName?: string;
   googleConnected?: boolean;
-  icloudDriveFolder?: string;
-  icloudAppleId?: string;
-  icloudConnected?: boolean;
 }
 
 export interface CollabSessionConfig {
@@ -49,6 +55,9 @@ interface SplashScreenProps {
   recentFiles: RecentProjectEntry[];
   cloudConfig: CloudStorageConfig;
   onUpdateCloudConfig: (next: CloudStorageConfig) => void;
+  linkedDriveFile?: LinkedDriveFile | null;
+  onOpenDriveFile: (file: DriveSkskFile) => void;
+  onSaveCurrentToDrive: () => void;
   collabConfig: CollabSessionConfig;
   collabPeerCount?: number;
   collabStatus?: 'connecting' | 'connected' | 'offline' | 'auth-error';
@@ -74,6 +83,9 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   recentFiles,
   cloudConfig,
   onUpdateCloudConfig,
+  linkedDriveFile,
+  onOpenDriveFile,
+  onSaveCurrentToDrive,
   collabConfig,
   collabPeerCount = 0,
   collabStatus = 'offline',
@@ -86,126 +98,154 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   onImportScript,
   onStartSample,
 }) => {
-  const [configuringCloud, setConfiguringCloud] = useState<'google-drive' | 'icloud-drive' | null>(
-    null
-  );
+  const [showClientIdSetup, setShowClientIdSetup] = useState(false);
   const [googleClientIdDraft, setGoogleClientIdDraft] = useState(
     cloudConfig.googleClientId || ''
   );
-  const [icloudAppleIdDraft, setIcloudAppleIdDraft] = useState(
-    cloudConfig.icloudAppleId || ''
+  const [driveFiles, setDriveFiles] = useState<DriveSkskFile[]>([]);
+  const [loadingDriveFiles, setLoadingDriveFiles] = useState(false);
+  const [driveError, setDriveError] = useState<string | null>(null);
+
+  const [collabNameDraft, setCollabNameDraft] = useState(
+    collabConfig.displayName || cloudConfig.googleAccountName || 'Artist'
   );
-  const [collabNameDraft, setCollabNameDraft] = useState(collabConfig.displayName || 'Artist');
   const [collabJoinDraft, setCollabJoinDraft] = useState(collabConfig.roomId || '');
   const [collabPassDraft, setCollabPassDraft] = useState(collabConfig.password || '');
   const [collabRelayDraft, setCollabRelayDraft] = useState(collabConfig.relayUrl || '');
   const [copiedInvite, setCopiedInvite] = useState(false);
 
-  // Capture Google OAuth #access_token=... callback automatically and remember it across launches!
+  const tokenValid =
+    Boolean(cloudConfig.googleAccessToken) &&
+    (!cloudConfig.googleTokenExpiresAt || Date.now() < cloudConfig.googleTokenExpiresAt - 30000);
+
+  // Capture Google OAuth #access_token=... callback automatically, fetch account email, and remember across launches!
   useEffect(() => {
     if (typeof window === 'undefined' || !window.location.hash) return;
     const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
     const token = params.get('access_token');
     if (token) {
       const expiresIn = Number(params.get('expires_in') || 3600);
-      onUpdateCloudConfig({
+      const baseNext: CloudStorageConfig = {
         ...cloudConfig,
         provider: 'google-drive',
         googleAccessToken: token,
         googleTokenExpiresAt: Date.now() + expiresIn * 1000,
         googleConnected: true,
-      });
-      // Clean sensitive token from URL hash
+      };
+      onUpdateCloudConfig(baseNext);
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
+
+      fetchGoogleUserProfile(token)
+        .then((profile) => {
+          if (profile) {
+            onUpdateCloudConfig({
+              ...baseNext,
+              googleAccountEmail: profile.email,
+              googleAccountName: profile.name,
+            });
+            if (profile.name) setCollabNameDraft(profile.name);
+          }
+        })
+        .catch(() => {});
     }
   }, []);
 
-  // Auto-detect local Google Drive / iCloud Drive folders on mount
+  // Auto-detect local Google Drive folder on Desktop (Electron)
   useEffect(() => {
     if (!window.scriptSketchAPI?.cloudDetectFolders) return;
     window.scriptSketchAPI
       .cloudDetectFolders()
       .then((detected) => {
         if (!detected) return;
-        const patch: Partial<CloudStorageConfig> = {};
         if (!cloudConfig.googleDriveFolder && detected.googleDrive) {
-          patch.googleDriveFolder = detected.googleDrive;
-        }
-        if (!cloudConfig.icloudDriveFolder && detected.icloudDrive) {
-          patch.icloudDriveFolder = detected.icloudDrive;
-        }
-        if (Object.keys(patch).length > 0) {
-          onUpdateCloudConfig({ ...cloudConfig, ...patch });
+          onUpdateCloudConfig({
+            ...cloudConfig,
+            googleDriveFolder: detected.googleDrive,
+          });
         }
       })
       .catch(() => {});
   }, []);
 
-  const handleGoogleSignIn = async () => {
-    const clientId = googleClientIdDraft.trim();
-    const redirectUri =
-      window.scriptSketchAPI?.isElectron
-        ? 'http://127.0.0.1:48291/oauth/callback'
-        : `${window.location.origin}${window.location.pathname}`;
-    const authUrl = clientId
-      ? `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(
-          clientId
-        )}&redirect_uri=${encodeURIComponent(
-          redirectUri
-        )}&response_type=token&scope=${encodeURIComponent(
-          'https://www.googleapis.com/auth/drive.file'
-        )}`
-      : 'https://drive.google.com/drive/my-drive';
-    if (window.scriptSketchAPI?.cloudOpenAuth) {
-      await window.scriptSketchAPI.cloudOpenAuth(authUrl);
-    } else if (clientId) {
-      window.location.href = authUrl;
-      return;
-    } else {
-      window.open(authUrl, '_blank', 'noopener');
+  const refreshDriveFiles = useCallback(async () => {
+    if (!cloudConfig.googleAccessToken || !tokenValid) return;
+    setLoadingDriveFiles(true);
+    setDriveError(null);
+    try {
+      const files = await listDriveSkskFiles(cloudConfig.googleAccessToken);
+      setDriveFiles(files);
+    } catch (err: any) {
+      setDriveError(err?.message || 'Could not list Google Drive files');
+    } finally {
+      setLoadingDriveFiles(false);
     }
+  }, [cloudConfig.googleAccessToken, tokenValid]);
+
+  useEffect(() => {
+    if (tokenValid) {
+      refreshDriveFiles();
+    } else {
+      setDriveFiles([]);
+    }
+  }, [tokenValid, refreshDriveFiles]);
+
+  const handleGoogleSignIn = async () => {
+    const clientId = googleClientIdDraft.trim() || cloudConfig.googleClientId?.trim() || '';
+    if (!clientId) {
+      setShowClientIdSetup(true);
+      setDriveError('Enter your Google OAuth Client ID once below to sign in and browse shared Drive files.');
+      return;
+    }
+    const redirectUri = window.scriptSketchAPI?.isElectron
+      ? 'http://127.0.0.1:48291/oauth/callback'
+      : `${window.location.origin}${window.location.pathname}`;
+
+    const scope = 'https://www.googleapis.com/auth/drive email profile';
+    // prompt=select_account always asks which Google Drive account you want to log into!
+    const authUrl =
+      `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}` +
+      `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+      `&response_type=token` +
+      `&prompt=select_account` +
+      `&scope=${encodeURIComponent(scope)}`;
+
     onUpdateCloudConfig({
       ...cloudConfig,
       provider: 'google-drive',
-      googleClientId: clientId || undefined,
+      googleClientId: clientId,
+    });
+
+    if (window.scriptSketchAPI?.cloudOpenAuth) {
+      await window.scriptSketchAPI.cloudOpenAuth(authUrl);
+    } else {
+      window.location.href = authUrl;
+    }
+  };
+
+  const handlePickLocalDriveFolder = async () => {
+    if (!window.scriptSketchAPI?.cloudPickFolder) return;
+    const folder = await window.scriptSketchAPI.cloudPickFolder('google-drive');
+    if (!folder) return;
+    onUpdateCloudConfig({
+      ...cloudConfig,
+      provider: 'google-drive',
+      googleDriveFolder: folder,
       googleConnected: true,
     });
   };
 
-  const handleIcloudSignIn = async () => {
-    const authUrl = 'https://www.icloud.com/iclouddrive';
-    if (window.scriptSketchAPI?.cloudOpenAuth) {
-      await window.scriptSketchAPI.cloudOpenAuth(authUrl);
-    } else {
-      window.open(authUrl, '_blank', 'noopener');
-    }
+  const handleGoogleSignOut = () => {
     onUpdateCloudConfig({
       ...cloudConfig,
-      provider: 'icloud-drive',
-      icloudAppleId: icloudAppleIdDraft.trim() || undefined,
-      icloudConnected: true,
+      provider: 'none',
+      googleAccessToken: undefined,
+      googleTokenExpiresAt: undefined,
+      googleAccountEmail: undefined,
+      googleAccountName: undefined,
+      googleConnected: false,
     });
-  };
-
-  const handlePickCloudFolder = async (provider: 'google-drive' | 'icloud-drive') => {
-    if (!window.scriptSketchAPI?.cloudPickFolder) return;
-    const folder = await window.scriptSketchAPI.cloudPickFolder(provider);
-    if (!folder) return;
-    if (provider === 'google-drive') {
-      onUpdateCloudConfig({
-        ...cloudConfig,
-        provider: 'google-drive',
-        googleDriveFolder: folder,
-        googleConnected: true,
-      });
-    } else {
-      onUpdateCloudConfig({
-        ...cloudConfig,
-        provider: 'icloud-drive',
-        icloudDriveFolder: folder,
-        icloudConnected: true,
-      });
-    }
+    setDriveFiles([]);
+    setDriveError(null);
   };
 
   const visibleRecents = recentFiles.slice(0, 5);
@@ -220,20 +260,22 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 24,
+        padding: 20,
         overflowY: 'auto',
       }}
     >
       <div
         className="ss-panel-bar"
         style={{
-          width: 'min(780px, 100%)',
+          width: 'min(840px, 100%)',
           borderRadius: 16,
-          padding: '28px 30px 24px',
+          padding: '24px 26px 20px',
           boxShadow: '0 24px 70px rgba(0, 0, 0, 0.7)',
           display: 'flex',
           flexDirection: 'column',
-          gap: 20,
+          gap: 18,
+          maxHeight: 'calc(100vh - 36px)',
+          overflowY: 'auto',
         }}
       >
         {/* Header Emblem + Return to Current Project */}
@@ -249,8 +291,8 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
             <div
               style={{
-                width: 48,
-                height: 48,
+                width: 46,
+                height: 46,
                 borderRadius: 12,
                 background: 'rgba(255, 255, 255, 0.08)',
                 border: '1px solid rgba(255, 255, 255, 0.2)',
@@ -261,12 +303,12 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                 flexShrink: 0,
               }}
             >
-              <PenTool size={22} />
+              <PenTool size={21} />
             </div>
             <div>
               <h1
                 style={{
-                  fontSize: 22,
+                  fontSize: 21,
                   fontWeight: 700,
                   letterSpacing: '-0.02em',
                   color: '#f0f0f0',
@@ -275,8 +317,8 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
               >
                 ScriptSketch
               </h1>
-              <p style={{ fontSize: 12.5, color: '#a3a3a3', margin: '3px 0 0' }}>
-                Vector thumbnail storyboarding, accounts &amp; simultaneous work.
+              <p style={{ fontSize: 12, color: '#a3a3a3', margin: '2px 0 0' }}>
+                Vector storyboarding with shared Google Drive sync &amp; automatic _backups.
               </p>
             </div>
           </div>
@@ -294,16 +336,303 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           )}
         </div>
 
-        {/* Two-column body: Left = Start / Open Actions + Cloud Storage, Right = Recent 5 Files */}
+        {/* Google Drive Account Prompt Banner (asks which Google Drive to log in to right on Splash!) */}
+        <div
+          style={{
+            padding: '12px 14px',
+            borderRadius: 10,
+            background: '#1a1a1a',
+            border: tokenValid
+              ? '1px solid rgba(74, 222, 128, 0.35)'
+              : '1px solid rgba(255, 255, 255, 0.12)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+              <Cloud size={16} color={tokenValid ? '#4ade80' : '#d4d4d4'} />
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 700, color: '#f0f0f0' }}>
+                  {tokenValid
+                    ? `Google Drive: ${cloudConfig.googleAccountEmail || 'Signed In'}`
+                    : 'Choose a Google Drive Account to Sign In'}
+                </div>
+                <div style={{ fontSize: 11, color: '#999999' }}>
+                  {tokenValid
+                    ? 'Open a shared .sksk file below — latest stays in place, backups save in _backups/, edits merge safely.'
+                    : 'Sign in to open shared .sksk boards with collaborators and auto-save backups to _backups/.'}
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={`ss-btn ${tokenValid ? '' : 'ss-btn-active'}`}
+                style={{ fontSize: 11.5, padding: '6px 10px' }}
+                onClick={handleGoogleSignIn}
+              >
+                <ExternalLink size={12} /> {tokenValid ? 'Switch Account' : 'Sign In with Google'}
+              </button>
+              <button
+                type="button"
+                className="ss-btn"
+                style={{ fontSize: 11, padding: '6px 8px' }}
+                onClick={() => setShowClientIdSetup((v) => !v)}
+                title="Configure Google OAuth Client ID"
+              >
+                API Setup
+              </button>
+              {window.scriptSketchAPI?.cloudPickFolder && (
+                <button
+                  type="button"
+                  className="ss-btn"
+                  style={{ fontSize: 11, padding: '6px 8px' }}
+                  onClick={handlePickLocalDriveFolder}
+                  title={cloudConfig.googleDriveFolder || 'Pick local Google Drive desktop folder'}
+                >
+                  Local Folder
+                </button>
+              )}
+              {(tokenValid || cloudConfig.googleConnected) && (
+                <button
+                  type="button"
+                  className="ss-btn"
+                  style={{ fontSize: 11, padding: '6px 8px', color: '#f87171' }}
+                  onClick={handleGoogleSignOut}
+                  title="Sign out of Google Drive"
+                >
+                  <LogOut size={12} /> Sign Out
+                </button>
+              )}
+            </div>
+          </div>
+
+          {showClientIdSetup && (
+            <div
+              style={{
+                padding: 10,
+                borderRadius: 8,
+                background: '#222222',
+                border: '1px solid rgba(255,255,255,0.1)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div style={{ fontSize: 11, color: '#cccccc' }}>
+                Google OAuth Client ID (saved across launches):
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  className="ss-input"
+                  placeholder="xxxx-xxxx.apps.googleusercontent.com"
+                  value={googleClientIdDraft}
+                  onChange={(e) => setGoogleClientIdDraft(e.target.value)}
+                  style={{ flex: 1, fontSize: 11, padding: '5px 8px' }}
+                />
+                <button
+                  type="button"
+                  className="ss-btn ss-btn-active"
+                  style={{ fontSize: 11 }}
+                  onClick={() => {
+                    onUpdateCloudConfig({
+                      ...cloudConfig,
+                      googleClientId: googleClientIdDraft.trim() || undefined,
+                    });
+                    setShowClientIdSetup(false);
+                    setDriveError(null);
+                  }}
+                >
+                  Save ID
+                </button>
+              </div>
+              {cloudConfig.googleDriveFolder && (
+                <div className="font-script" style={{ fontSize: 10, color: '#9a9a9a' }}>
+                  Local Drive folder: {cloudConfig.googleDriveFolder}
+                </div>
+              )}
+            </div>
+          )}
+
+          {driveError && (
+            <div style={{ fontSize: 11, color: '#f87171' }}>{driveError}</div>
+          )}
+
+          {/* Shared & My Drive .sksk File Browser */}
+          {tokenValid && (
+            <div
+              style={{
+                background: '#161616',
+                border: '1px solid rgba(255,255,255,0.08)',
+                borderRadius: 8,
+                padding: 10,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 7,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                }}
+              >
+                <span style={{ fontSize: 11.5, fontWeight: 700, color: '#d4d4d4' }}>
+                  Shared &amp; My Drive Storyboards (.sksk)
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  {hasActiveProject && (
+                    <button
+                      type="button"
+                      className="ss-btn ss-btn-active"
+                      style={{ fontSize: 10.5, padding: '3px 8px' }}
+                      onClick={onSaveCurrentToDrive}
+                      title="Upload & link your current project to Google Drive so others can share it"
+                    >
+                      <Upload size={11} /> Save Current to Drive
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ss-btn"
+                    style={{ fontSize: 10.5, padding: '3px 7px' }}
+                    onClick={refreshDriveFiles}
+                    disabled={loadingDriveFiles}
+                  >
+                    <RefreshCw size={11} /> {loadingDriveFiles ? 'Loading...' : 'Refresh'}
+                  </button>
+                </div>
+              </div>
+
+              {driveFiles.length === 0 ? (
+                <div style={{ fontSize: 11, color: '#888888', padding: '8px 2px' }}>
+                  {loadingDriveFiles
+                    ? 'Scanning Google Drive for .sksk files...'
+                    : 'No .sksk files found in your Drive or Shared With Me yet. Save a project to Drive to start sharing.'}
+                </div>
+              ) : (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 5,
+                    maxHeight: 160,
+                    overflowY: 'auto',
+                  }}
+                >
+                  {driveFiles.map((file) => {
+                    const isLinked = linkedDriveFile?.fileId === file.id;
+                    const lastBy =
+                      file.lastModifyingUser?.displayName ||
+                      file.lastModifyingUser?.emailAddress ||
+                      '';
+                    return (
+                      <button
+                        key={file.id}
+                        type="button"
+                        onClick={() => onOpenDriveFile(file)}
+                        style={{
+                          width: '100%',
+                          textAlign: 'left',
+                          padding: '7px 10px',
+                          borderRadius: 7,
+                          background: isLinked ? 'rgba(74, 222, 128, 0.12)' : '#232323',
+                          border: isLinked
+                            ? '1px solid rgba(74, 222, 128, 0.45)'
+                            : '1px solid rgba(255,255,255,0.07)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div
+                            style={{
+                              fontSize: 12,
+                              fontWeight: 600,
+                              color: '#f0f0f0',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 6,
+                            }}
+                          >
+                            <span
+                              style={{
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {file.name}
+                            </span>
+                            {file.shared && (
+                              <span
+                                className="font-script"
+                                style={{
+                                  fontSize: 9,
+                                  padding: '1px 5px',
+                                  borderRadius: 4,
+                                  background: 'rgba(56, 189, 248, 0.16)',
+                                  color: '#38bdf8',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                SHARED
+                              </span>
+                            )}
+                            {isLinked && (
+                              <span
+                                className="font-script"
+                                style={{ fontSize: 9, color: '#4ade80', flexShrink: 0 }}
+                              >
+                                OPEN
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-script" style={{ fontSize: 9.5, color: '#8a8a8a' }}>
+                            {lastBy ? `Last saved by ${lastBy}` : 'Google Drive'}
+                            {file.modifiedTime
+                              ? ` · ${new Date(file.modifiedTime).toLocaleString()}`
+                              : ''}
+                          </div>
+                        </div>
+                        <span style={{ fontSize: 10.5, color: '#d4d4d4', flexShrink: 0 }}>
+                          Open &rarr;
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Two-column body: Left = Local Open/Import/Sample, Right = Recent Files + Live Room */}
         <div
           style={{
             display: 'grid',
             gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
-            gap: 18,
+            gap: 16,
           }}
         >
-          {/* Left Column: Actions & Cloud Storage */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {/* Left Column: Local Project Actions */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
             <button
               onClick={onOpenProject}
               style={{
@@ -321,10 +650,10 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
               <FolderOpen size={18} color="#d4d4d4" />
               <div>
                 <div style={{ fontSize: 13.5, fontWeight: 600, color: '#f4f4f7' }}>
-                  Open Existing Project
+                  Open Local Project (.sksk)
                 </div>
                 <div style={{ fontSize: 11.5, color: '#999999' }}>
-                  Resume a saved .sksk storyboard file
+                  Open or merge a storyboard from this device
                 </div>
               </div>
             </button>
@@ -379,229 +708,17 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
               </div>
             </button>
 
-            {/* Cloud Storage Connectors (Google Drive & iCloud Drive) */}
+            {/* Recent 5 Opened Local Files */}
             <div
               style={{
-                marginTop: 6,
+                background: '#1a1a1a',
+                border: '1px solid rgba(255,255,255,0.08)',
+                borderRadius: 10,
                 padding: 12,
-                borderRadius: 10,
-                background: '#1a1a1a',
-                border: '1px solid rgba(255,255,255,0.08)',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 8,
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  fontSize: 11.5,
-                  fontWeight: 700,
-                  color: '#cccccc',
-                }}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <Cloud size={13} /> Accounts &amp; Cloud Storage
-                </span>
-                {cloudConfig.provider !== 'none' && (
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <span className="font-script" style={{ fontSize: 10, color: '#4ade80' }}>
-                      {cloudConfig.provider === 'google-drive' ? 'Google Drive' : 'iCloud Drive'}
-                    </span>
-                    <button
-                      type="button"
-                      className="ss-btn"
-                      style={{ padding: '1px 5px', fontSize: 10, color: '#f87171' }}
-                      onClick={() =>
-                        onUpdateCloudConfig({
-                          ...cloudConfig,
-                          provider: 'none',
-                          googleConnected: false,
-                          googleAccessToken: undefined,
-                          googleTokenExpiresAt: undefined,
-                          icloudConnected: false,
-                        })
-                      }
-                      title="Sign out / disconnect cloud account"
-                    >
-                      <LogOut size={10} /> Sign Out
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7 }}>
-                <button
-                  className={`ss-btn ${
-                    cloudConfig.provider === 'google-drive' ? 'ss-btn-active' : ''
-                  }`}
-                  style={{ justifyContent: 'center', padding: '7px 8px', fontSize: 11.5 }}
-                  onClick={() =>
-                    setConfiguringCloud((c) => (c === 'google-drive' ? null : 'google-drive'))
-                  }
-                >
-                  {cloudConfig.googleConnected && <Check size={12} color="#4ade80" />}
-                  Google Drive
-                </button>
-                <button
-                  className={`ss-btn ${
-                    cloudConfig.provider === 'icloud-drive' ? 'ss-btn-active' : ''
-                  }`}
-                  style={{ justifyContent: 'center', padding: '7px 8px', fontSize: 11.5 }}
-                  onClick={() =>
-                    setConfiguringCloud((c) => (c === 'icloud-drive' ? null : 'icloud-drive'))
-                  }
-                >
-                  {cloudConfig.icloudConnected && <Check size={12} color="#4ade80" />}
-                  iCloud Drive
-                </button>
-              </div>
-
-              {/* Google Drive OAuth & Sync Folder Configuration */}
-              {configuringCloud === 'google-drive' && (
-                <div
-                  style={{
-                    marginTop: 4,
-                    padding: 10,
-                    borderRadius: 8,
-                    background: '#222222',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 7,
-                    fontSize: 11,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <strong style={{ color: '#efefef' }}>Google Drive API / Sync</strong>
-                    <button
-                      className="ss-btn"
-                      style={{ padding: 2 }}
-                      onClick={() => setConfiguringCloud(null)}
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                  <input
-                    className="ss-input"
-                    value={googleClientIdDraft}
-                    onChange={(e) => setGoogleClientIdDraft(e.target.value)}
-                    placeholder="Google OAuth Client ID (optional for web sign-in)"
-                    style={{ fontSize: 11, padding: '4px 7px' }}
-                  />
-                  {cloudConfig.googleDriveFolder && (
-                    <div
-                      className="font-script"
-                      style={{
-                        fontSize: 10,
-                        color: '#a3a3a3',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                      title={cloudConfig.googleDriveFolder}
-                    >
-                      Folder: {cloudConfig.googleDriveFolder}
-                    </div>
-                  )}
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      className="ss-btn ss-btn-active"
-                      style={{ flex: 1, justifyContent: 'center', fontSize: 11 }}
-                      onClick={handleGoogleSignIn}
-                    >
-                      <ExternalLink size={11} /> Sign In with Google
-                    </button>
-                    <button
-                      className="ss-btn"
-                      style={{ fontSize: 11 }}
-                      onClick={() => handlePickCloudFolder('google-drive')}
-                    >
-                      Folder...
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* iCloud Drive Sign-In & Sync Folder Configuration */}
-              {configuringCloud === 'icloud-drive' && (
-                <div
-                  style={{
-                    marginTop: 4,
-                    padding: 10,
-                    borderRadius: 8,
-                    background: '#222222',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 7,
-                    fontSize: 11,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <strong style={{ color: '#efefef' }}>iCloud Drive API / Sync</strong>
-                    <button
-                      className="ss-btn"
-                      style={{ padding: 2 }}
-                      onClick={() => setConfiguringCloud(null)}
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                  <input
-                    className="ss-input"
-                    value={icloudAppleIdDraft}
-                    onChange={(e) => setIcloudAppleIdDraft(e.target.value)}
-                    placeholder="Apple ID email (optional)"
-                    style={{ fontSize: 11, padding: '4px 7px' }}
-                  />
-                  {cloudConfig.icloudDriveFolder && (
-                    <div
-                      className="font-script"
-                      style={{
-                        fontSize: 10,
-                        color: '#a3a3a3',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                      title={cloudConfig.icloudDriveFolder}
-                    >
-                      Folder: {cloudConfig.icloudDriveFolder}
-                    </div>
-                  )}
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      className="ss-btn ss-btn-active"
-                      style={{ flex: 1, justifyContent: 'center', fontSize: 11 }}
-                      onClick={handleIcloudSignIn}
-                    >
-                      <ExternalLink size={11} /> Sign In to iCloud
-                    </button>
-                    <button
-                      className="ss-btn"
-                      style={{ fontSize: 11 }}
-                      onClick={() => handlePickCloudFolder('icloud-drive')}
-                    >
-                      Folder...
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Right Column: Recent 5 Opened Files + Simultaneous Work (Live Collaboration) */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div
-              style={{
-                background: '#1a1a1a',
-                border: '1px solid rgba(255,255,255,0.08)',
-                borderRadius: 10,
-                padding: 14,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
+                gap: 6,
+                marginTop: 2,
               }}
             >
               <div
@@ -609,28 +726,17 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                   display: 'flex',
                   alignItems: 'center',
                   gap: 6,
-                  fontSize: 12,
+                  fontSize: 11.5,
                   fontWeight: 700,
                   color: '#d4d4d4',
-                  marginBottom: 2,
                 }}
               >
-                <Clock size={13} /> Recent Projects (Last 5)
+                <Clock size={12} /> Recent Local Projects (Last 5)
               </div>
 
               {visibleRecents.length === 0 ? (
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    textAlign: 'center',
-                    fontSize: 11.5,
-                    color: '#7a7a7a',
-                    padding: '16px 10px',
-                  }}
-                >
-                  No recently opened .sksk files yet. Open or save a project and it will appear here.
+                <div style={{ fontSize: 11, color: '#7a7a7a', padding: '8px 2px' }}>
+                  No recent local .sksk files yet.
                 </div>
               ) : (
                 visibleRecents.map((item) => (
@@ -641,245 +747,211 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                     style={{
                       width: '100%',
                       textAlign: 'left',
-                      padding: '8px 10px',
-                      borderRadius: 8,
+                      padding: '6px 9px',
+                      borderRadius: 7,
                       background: '#242424',
-                      border: '1px solid rgba(255,255,255,0.07)',
+                      border: '1px solid rgba(255,255,255,0.06)',
                       display: 'flex',
-                      flexDirection: 'column',
-                      gap: 3,
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
                       cursor: 'pointer',
                     }}
                     title={item.filePath}
                   >
-                    <div
+                    <span
                       style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontSize: 12.5,
-                          fontWeight: 600,
-                          color: '#f0f0f0',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {item.name}
-                      </span>
-                      <span className="font-script" style={{ fontSize: 9.5, color: '#888888', flexShrink: 0 }}>
-                        {new Date(item.lastOpenedAt).toLocaleDateString()}
-                      </span>
-                    </div>
-                    <div
-                      className="font-script"
-                      style={{
-                        fontSize: 10,
-                        color: '#888888',
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        color: '#f0f0f0',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      {item.filePath}
-                    </div>
+                      {item.name}
+                    </span>
+                    <span className="font-script" style={{ fontSize: 9.5, color: '#888888', flexShrink: 0 }}>
+                      {new Date(item.lastOpenedAt).toLocaleDateString()}
+                    </span>
                   </button>
                 ))
               )}
             </div>
+          </div>
 
-            {/* Simultaneous Work (Live Collaboration Session) */}
+          {/* Right Column: Live Simultaneous Work Room (Code + Password) */}
+          <div
+            style={{
+              background: '#1a1a1a',
+              border: collabConfig.active
+                ? '1px solid rgba(74, 222, 128, 0.45)'
+                : '1px solid rgba(255,255,255,0.08)',
+              borderRadius: 10,
+              padding: 14,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 9,
+            }}
+          >
             <div
               style={{
-                background: '#1a1a1a',
-                border: collabConfig.active
-                  ? '1px solid rgba(74, 222, 128, 0.45)'
-                  : '1px solid rgba(255,255,255,0.08)',
-                borderRadius: 10,
-                padding: 13,
                 display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: 12,
+                fontWeight: 700,
+                color: '#d4d4d4',
               }}
             >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  fontSize: 12,
-                  fontWeight: 700,
-                  color: '#d4d4d4',
-                }}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <Users size={13} /> Simultaneous Work
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Users size={13} /> Live Simultaneous Room (Code + Pass)
+              </span>
+              {collabConfig.active && (
+                <span className="font-script" style={{ fontSize: 10, color: '#4ade80' }}>
+                  LIVE &middot; {collabConfig.roomId} ({collabPeerCount + 1})
                 </span>
-                {collabConfig.active && (
-                  <span className="font-script" style={{ fontSize: 10, color: '#4ade80' }}>
-                    LIVE &middot; {collabConfig.roomId} ({collabPeerCount + 1})
-                  </span>
-                )}
-              </div>
-
-              <input
-                className="ss-input"
-                placeholder="Your Name (e.g. Patrick)"
-                value={collabNameDraft}
-                onChange={(e) => setCollabNameDraft(e.target.value)}
-                style={{ fontSize: 11, padding: '5px 8px' }}
-              />
-
-              {collabConfig.active ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                      fontSize: 11,
-                      color: '#a3a3a3',
-                    }}
-                  >
-                    <span>
-                      Code:{' '}
-                      <strong className="font-script" style={{ color: '#f0f0f0' }}>
-                        {collabConfig.roomId}
-                      </strong>
-                    </span>
-                    <span>
-                      Pass:{' '}
-                      <strong className="font-script" style={{ color: '#fde047' }}>
-                        {collabConfig.password}
-                      </strong>
-                    </span>
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 10.5,
-                      color:
-                        collabStatus === 'auth-error'
-                          ? '#f87171'
-                          : collabStatus === 'offline'
-                          ? '#fbbf24'
-                          : '#9a9a9a',
-                    }}
-                  >
-                    {collabStatusDetail ||
-                      'Full copy saved locally on this device — offline edits merge automatically on reconnect.'}
-                  </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="ss-btn ss-btn-active"
-                      style={{ flex: 1, justifyContent: 'center', fontSize: 11 }}
-                      onClick={() => {
-                        const base =
-                          typeof window !== 'undefined'
-                            ? `${window.location.origin}${window.location.pathname}`
-                            : 'https://patricktosborne.github.io/ScriptSketch_repo/';
-                        const link = `${base}?room=${encodeURIComponent(collabConfig.roomId)}`;
-                        const msg = `ScriptSketch Live Session\nCode: ${collabConfig.roomId}\nPassword: ${collabConfig.password}\nLink: ${link}`;
-                        navigator.clipboard?.writeText(msg).catch(() => {});
-                        setCopiedInvite(true);
-                        setTimeout(() => setCopiedInvite(false), 1800);
-                      }}
-                    >
-                      {copiedInvite ? <Check size={12} /> : <Copy size={12} />}
-                      {copiedInvite ? 'Copied Code & Password' : 'Copy Code & Password'}
-                    </button>
-                    <button
-                      type="button"
-                      className="ss-btn"
-                      style={{ fontSize: 11, color: '#f87171' }}
-                      onClick={onLeaveCollabSession}
-                    >
-                      Leave
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <input
-                    className="ss-input font-script"
-                    placeholder="Room Password (leave blank to auto-generate)"
-                    value={collabPassDraft}
-                    onChange={(e) => setCollabPassDraft(e.target.value)}
-                    style={{ fontSize: 11, padding: '5px 8px' }}
-                  />
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="ss-btn ss-btn-active"
-                      style={{ flex: 1, justifyContent: 'center', fontSize: 11 }}
-                      onClick={() =>
-                        onStartCollabSession(
-                          collabNameDraft.trim() || 'Artist',
-                          collabPassDraft.trim(),
-                          collabRelayDraft.trim() || undefined
-                        )
-                      }
-                    >
-                      <Users size={12} /> Start Live Session
-                    </button>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <input
-                      className="ss-input font-script"
-                      placeholder="Room Code or Invite Link..."
-                      value={collabJoinDraft}
-                      onChange={(e) => setCollabJoinDraft(e.target.value)}
-                      style={{ flex: 1, fontSize: 11, padding: '4px 7px' }}
-                    />
-                    <button
-                      type="button"
-                      className="ss-btn"
-                      style={{ fontSize: 11 }}
-                      disabled={!collabJoinDraft.trim() || !collabPassDraft.trim()}
-                      onClick={() =>
-                        onJoinCollabSession(
-                          collabJoinDraft.trim(),
-                          collabPassDraft.trim(),
-                          collabNameDraft.trim() || 'Artist',
-                          collabRelayDraft.trim() || undefined
-                        )
-                      }
-                      title="Enter Room Code and Password above to join"
-                    >
-                      Join
-                    </button>
-                  </div>
-                  <input
-                    className="ss-input"
-                    placeholder="Optional Relay WebSocket URL (wss://... for remote)"
-                    value={collabRelayDraft}
-                    onChange={(e) => setCollabRelayDraft(e.target.value)}
-                    style={{ fontSize: 10.5, padding: '4px 7px', color: '#a3a3a3' }}
-                  />
-                  <div style={{ fontSize: 10, color: '#7a7a7a' }}>
-                    End-to-end encrypted with your password. Both artists keep a local copy &amp; offline edits merge automatically.
-                  </div>
-                </>
               )}
             </div>
-          </div>
-        </div>
 
-        <div
-          className="font-script"
-          style={{
-            fontSize: 11,
-            color: '#7a7a7a',
-            textAlign: 'center',
-          }}
-        >
-          Tip: Press Tab anytime to hide the UI &middot; Arrow keys step panels
+            <input
+              className="ss-input"
+              placeholder="Your Name (e.g. Patrick)"
+              value={collabNameDraft}
+              onChange={(e) => setCollabNameDraft(e.target.value)}
+              style={{ fontSize: 11, padding: '5px 8px' }}
+            />
+
+            {collabConfig.active ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    fontSize: 11,
+                    color: '#a3a3a3',
+                  }}
+                >
+                  <span>
+                    Code:{' '}
+                    <strong className="font-script" style={{ color: '#f0f0f0' }}>
+                      {collabConfig.roomId}
+                    </strong>
+                  </span>
+                  <span>
+                    Pass:{' '}
+                    <strong className="font-script" style={{ color: '#fde047' }}>
+                      {collabConfig.password}
+                    </strong>
+                  </span>
+                </div>
+                <div
+                  style={{
+                    fontSize: 10.5,
+                    color:
+                      collabStatus === 'auth-error'
+                        ? '#f87171'
+                        : collabStatus === 'offline'
+                        ? '#fbbf24'
+                        : '#9a9a9a',
+                  }}
+                >
+                  {collabStatusDetail ||
+                    'Full copy saved locally — offline edits merge automatically on reconnect.'}
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="ss-btn ss-btn-active"
+                    style={{ flex: 1, justifyContent: 'center', fontSize: 11 }}
+                    onClick={() => {
+                      const base =
+                        typeof window !== 'undefined'
+                          ? `${window.location.origin}${window.location.pathname}`
+                          : 'https://patricktosborne.github.io/ScriptSketch_repo/';
+                      const link = `${base}?room=${encodeURIComponent(collabConfig.roomId)}`;
+                      const msg = `ScriptSketch Live Session\nCode: ${collabConfig.roomId}\nPassword: ${collabConfig.password}\nLink: ${link}`;
+                      navigator.clipboard?.writeText(msg).catch(() => {});
+                      setCopiedInvite(true);
+                      setTimeout(() => setCopiedInvite(false), 1800);
+                    }}
+                  >
+                    {copiedInvite ? <Check size={12} /> : <Copy size={12} />}
+                    {copiedInvite ? 'Copied Code & Password' : 'Copy Code & Password'}
+                  </button>
+                  <button
+                    type="button"
+                    className="ss-btn"
+                    style={{ fontSize: 11, color: '#f87171' }}
+                    onClick={onLeaveCollabSession}
+                  >
+                    Leave
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <input
+                  className="ss-input font-script"
+                  placeholder="Room Password (leave blank to auto-generate)"
+                  value={collabPassDraft}
+                  onChange={(e) => setCollabPassDraft(e.target.value)}
+                  style={{ fontSize: 11, padding: '5px 8px' }}
+                />
+                <button
+                  type="button"
+                  className="ss-btn ss-btn-active"
+                  style={{ width: '100%', justifyContent: 'center', fontSize: 11 }}
+                  onClick={() =>
+                    onStartCollabSession(
+                      collabNameDraft.trim() || 'Artist',
+                      collabPassDraft.trim(),
+                      collabRelayDraft.trim() || undefined
+                    )
+                  }
+                >
+                  <Users size={12} /> Start Live Session
+                </button>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    className="ss-input font-script"
+                    placeholder="Room Code or Invite Link..."
+                    value={collabJoinDraft}
+                    onChange={(e) => setCollabJoinDraft(e.target.value)}
+                    style={{ flex: 1, fontSize: 11, padding: '4px 7px' }}
+                  />
+                  <button
+                    type="button"
+                    className="ss-btn"
+                    style={{ fontSize: 11 }}
+                    disabled={!collabJoinDraft.trim() || !collabPassDraft.trim()}
+                    onClick={() =>
+                      onJoinCollabSession(
+                        collabJoinDraft.trim(),
+                        collabPassDraft.trim(),
+                        collabNameDraft.trim() || 'Artist',
+                        collabRelayDraft.trim() || undefined
+                      )
+                    }
+                  >
+                    Join
+                  </button>
+                </div>
+                <input
+                  className="ss-input"
+                  placeholder="Optional Relay WebSocket URL (wss://...)"
+                  value={collabRelayDraft}
+                  onChange={(e) => setCollabRelayDraft(e.target.value)}
+                  style={{ fontSize: 10.5, padding: '4px 7px', color: '#a3a3a3' }}
+                />
+                <div style={{ fontSize: 10, color: '#7a7a7a', lineHeight: 1.4 }}>
+                  Use Google Drive above for shared-file sync + automatic <code>_backups/</code>, or start a Code + Password room for real-time stroke-by-stroke merging.
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
     </div>

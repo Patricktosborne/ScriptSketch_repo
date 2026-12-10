@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Circle,
   ClipboardPaste,
+  Cloud,
   Copy,
   CopyPlus,
   Eraser,
@@ -121,6 +122,16 @@ import {
   CollabPeerPresence,
   ScriptSketchCollabSession,
 } from './collab/collabSession';
+import {
+  createDriveSkskFile,
+  downloadDriveFile,
+  DriveSkskFile,
+  getDriveFileMeta,
+  LinkedDriveFile,
+  mergeProjects3Way,
+  saveBackupToDriveSubfolder,
+  updateDriveSkskFileInPlace,
+} from './cloud/googleDriveSync';
 import { SAMPLE_FOUNTAIN_SCRIPT } from './sampleScript';
 
 const SCENE_PIE_COLORS = [
@@ -428,6 +439,9 @@ export const App: React.FC = () => {
   const [collabPeers, setCollabPeers] = useState<CollabPeerPresence[]>([]);
   const [collabStatus, setCollabStatus] = useState<'connecting' | 'connected' | 'offline' | 'auth-error'>('offline');
   const [collabStatusDetail, setCollabStatusDetail] = useState<string | undefined>(undefined);
+  const [linkedDriveFile, setLinkedDriveFile] = useState<LinkedDriveFile | null>(null);
+  const [isSyncingDrive, setIsSyncingDrive] = useState(false);
+  const driveBaseSnapshotRef = useRef<ScriptSketchProject | null>(null);
   const collabSessionRef = useRef<ScriptSketchCollabSession | null>(null);
   const suppressCollabBroadcastRef = useRef(false);
   const projectLatestRef = useRef(project);
@@ -1780,8 +1794,218 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  // --- Google Drive Shared-File Open, Live Poll Merge & Safe Save (Latest in place + _backups/) ---
+  const handleOpenDriveFile = useCallback(
+    async (file: DriveSkskFile) => {
+      const token = cloudConfig.googleAccessToken;
+      if (!token) {
+        showToast('Sign in to Google Drive first');
+        return;
+      }
+      setIsSyncingDrive(true);
+      try {
+        const { content, meta } = await downloadDriveFile(token, file.id);
+        const parsed = JSON.parse(content) as ScriptSketchProject;
+        if (!parsed || !Array.isArray(parsed.panels)) {
+          throw new Error('Invalid .sksk file in Google Drive');
+        }
+        const normalized: ScriptSketchProject = {
+          ...parsed,
+          palette: parsed.palette || {
+            greys: [...DEFAULT_PALETTE.greys],
+            colors: [...DEFAULT_PALETTE.colors] as ProjectPalette['colors'],
+          },
+          characterColors: parsed.characterColors || {},
+          scrapBin: parsed.scrapBin || [],
+          deletedPanels: parsed.deletedPanels || [],
+          scriptChanges: parsed.scriptChanges || [],
+          scratchPadElements: parsed.scratchPadElements || [],
+        };
+        setProject(normalized);
+        driveBaseSnapshotRef.current = JSON.parse(JSON.stringify(normalized));
+        setLinkedDriveFile({
+          fileId: file.id,
+          fileName: meta.name || file.name,
+          parentFolderId: meta.parents?.[0] || file.parents?.[0],
+          modifiedTime: meta.modifiedTime || file.modifiedTime,
+        });
+        setCurrentFilePath(null);
+        setCurrentIndex(0);
+        setSelectedIds(new Set());
+        setUndoStack([]);
+        setRedoStack([]);
+        setShowSplash(false);
+        showToast(`Opened "${file.name}" from Google Drive (live merge + _backups/ active)`);
+      } catch (err: any) {
+        showToast(err?.message || 'Could not open Google Drive file');
+      } finally {
+        setIsSyncingDrive(false);
+      }
+    },
+    [cloudConfig.googleAccessToken, showToast]
+  );
+
+  const handleSyncFromDrive = useCallback(
+    async (silent = false) => {
+      const token = cloudConfig.googleAccessToken;
+      if (!token || !linkedDriveFile || isSyncingDrive) return;
+      try {
+        const meta = await getDriveFileMeta(token, linkedDriveFile.fileId);
+        if (meta.modifiedTime && meta.modifiedTime === linkedDriveFile.modifiedTime) {
+          if (!silent) showToast('Google Drive file is already up to date');
+          return;
+        }
+        setIsSyncingDrive(true);
+        const { content, meta: freshMeta } = await downloadDriveFile(token, linkedDriveFile.fileId);
+        const remoteProj = JSON.parse(content) as ScriptSketchProject;
+        if (!remoteProj || !Array.isArray(remoteProj.panels)) return;
+
+        const { merged, remoteChangesDetected } = mergeProjects3Way(
+          driveBaseSnapshotRef.current,
+          projectLatestRef.current,
+          remoteProj
+        );
+        driveBaseSnapshotRef.current = JSON.parse(JSON.stringify(remoteProj));
+        setLinkedDriveFile((prev) =>
+          prev ? { ...prev, modifiedTime: freshMeta.modifiedTime || prev.modifiedTime } : prev
+        );
+        if (remoteChangesDetected) {
+          setProject(merged);
+          const who =
+            freshMeta.lastModifyingUser?.displayName ||
+            freshMeta.lastModifyingUser?.emailAddress ||
+            'collaborator';
+          showToast(`Merged new updates from ${who} on Google Drive`);
+        } else if (!silent) {
+          showToast('Synced with Google Drive (no new changes)');
+        }
+      } catch (err: any) {
+        if (!silent) showToast(err?.message || 'Google Drive sync check failed');
+      } finally {
+        setIsSyncingDrive(false);
+      }
+    },
+    [cloudConfig.googleAccessToken, linkedDriveFile, isSyncingDrive, showToast]
+  );
+
+  const handleSaveToDrive = useCallback(
+    async (createNew = false) => {
+      const token = cloudConfig.googleAccessToken;
+      if (!token) {
+        setShowSplash(true);
+        showToast('Sign in to Google Drive to save & sync');
+        return false;
+      }
+      setIsSyncingDrive(true);
+      try {
+        const authorTag =
+          cloudConfig.googleAccountName ||
+          cloudConfig.googleAccountEmail?.split('@')[0] ||
+          collabConfig.displayName ||
+          'Artist';
+
+        if (!linkedDriveFile || createNew) {
+          const fileName = `${projectLatestRef.current.name.replace(/[^a-zA-Z0-9_-]/g, '_') || 'Storyboard'}.sksk`;
+          const content = JSON.stringify(projectLatestRef.current, null, 2);
+          const created = await createDriveSkskFile(token, fileName, content);
+          await saveBackupToDriveSubfolder(
+            token,
+            created.name,
+            created.parents?.[0],
+            content,
+            authorTag
+          );
+          driveBaseSnapshotRef.current = JSON.parse(JSON.stringify(projectLatestRef.current));
+          setLinkedDriveFile({
+            fileId: created.id,
+            fileName: created.name,
+            parentFolderId: created.parents?.[0],
+            modifiedTime: created.modifiedTime,
+          });
+          lastSaveTimeRef.current = Date.now();
+          setShowSaveReminder(false);
+          setShowSplash(false);
+          showToast(`Saved "${created.name}" to Google Drive (+ backup in _backups/)`);
+          return true;
+        }
+
+        // Before overwriting the shared file, check if collaborator saved newer edits -> 3-way merge!
+        let projectToSave = projectLatestRef.current;
+        let mergedRemote = false;
+        const meta = await getDriveFileMeta(token, linkedDriveFile.fileId);
+        if (meta.modifiedTime && meta.modifiedTime !== linkedDriveFile.modifiedTime) {
+          const { content: remoteContent } = await downloadDriveFile(token, linkedDriveFile.fileId);
+          const remoteProj = JSON.parse(remoteContent) as ScriptSketchProject;
+          if (remoteProj && Array.isArray(remoteProj.panels)) {
+            const res = mergeProjects3Way(
+              driveBaseSnapshotRef.current,
+              projectToSave,
+              remoteProj
+            );
+            projectToSave = res.merged;
+            mergedRemote = res.remoteChangesDetected;
+            if (mergedRemote) {
+              setProject(projectToSave);
+            }
+          }
+        }
+
+        const content = JSON.stringify(projectToSave, null, 2);
+        // 1. Save timestamped backup into `_backups/` subfolder
+        await saveBackupToDriveSubfolder(
+          token,
+          linkedDriveFile.fileName,
+          linkedDriveFile.parentFolderId,
+          content,
+          authorTag
+        );
+        // 2. Update the exact same latest `.sksk` file in place
+        const updated = await updateDriveSkskFileInPlace(token, linkedDriveFile.fileId, content);
+        driveBaseSnapshotRef.current = JSON.parse(JSON.stringify(projectToSave));
+        setLinkedDriveFile((prev) =>
+          prev ? { ...prev, modifiedTime: updated.modifiedTime || prev.modifiedTime } : prev
+        );
+        lastSaveTimeRef.current = Date.now();
+        setShowSaveReminder(false);
+        showToast(
+          mergedRemote
+            ? `Saved to Google Drive (merged collaborator edits + backup in _backups/)`
+            : `Saved "${linkedDriveFile.fileName}" to Google Drive (+ backup in _backups/)`
+        );
+        return true;
+      } catch (err: any) {
+        showToast(err?.message || 'Google Drive save failed (check sign-in)');
+        return false;
+      } finally {
+        setIsSyncingDrive(false);
+      }
+    },
+    [
+      cloudConfig.googleAccessToken,
+      cloudConfig.googleAccountName,
+      cloudConfig.googleAccountEmail,
+      collabConfig.displayName,
+      linkedDriveFile,
+      showToast,
+    ]
+  );
+
+  // Automatic 12-second live sync check when a shared Google Drive file is open
+  useEffect(() => {
+    if (!linkedDriveFile || !cloudConfig.googleAccessToken) return;
+    const timer = window.setInterval(() => {
+      handleSyncFromDrive(true);
+    }, 12000);
+    return () => window.clearInterval(timer);
+  }, [linkedDriveFile, cloudConfig.googleAccessToken, handleSyncFromDrive]);
+
   // File actions: Save, Save As, Version Up, Open, Import Script, Import Revised Script
   const handleSave = useCallback(async () => {
+    // If linked to a shared Google Drive file, save directly with safe 3-way merge + _backups/!
+    if (linkedDriveFile && cloudConfig.googleAccessToken) {
+      await handleSaveToDrive(false);
+      return;
+    }
     const content = JSON.stringify(project, null, 2);
     if (window.scriptSketchAPI?.isElectron) {
       const res = await window.scriptSketchAPI.saveProject({
@@ -1801,7 +2025,7 @@ export const App: React.FC = () => {
       setShowSaveReminder(false);
       showToast('Downloaded .sksk project');
     }
-  }, [project, currentFilePath, showToast]);
+  }, [project, currentFilePath, linkedDriveFile, cloudConfig.googleAccessToken, handleSaveToDrive, showToast]);
 
   const handleSaveAs = useCallback(async () => {
     const content = JSON.stringify(project, null, 2);
@@ -2295,6 +2519,9 @@ export const App: React.FC = () => {
           recentFiles={recentFiles}
           cloudConfig={cloudConfig}
           onUpdateCloudConfig={handleUpdateCloudConfig}
+          linkedDriveFile={linkedDriveFile}
+          onOpenDriveFile={handleOpenDriveFile}
+          onSaveCurrentToDrive={() => handleSaveToDrive(!linkedDriveFile)}
           collabConfig={collabConfig}
           collabPeerCount={collabPeers.length}
           collabStatus={collabStatus}
@@ -2658,6 +2885,17 @@ export const App: React.FC = () => {
                   style={{ justifyContent: 'flex-start' }}
                   onClick={() => {
                     setShowFileMenu(false);
+                    handleSaveToDrive(false);
+                  }}
+                >
+                  <Cloud size={14} />{' '}
+                  {linkedDriveFile ? 'Save & Sync to Google Drive' : 'Save to Google Drive...'}
+                </button>
+                <button
+                  className="ss-btn"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setShowFileMenu(false);
                     handleSaveAs();
                   }}
                 >
@@ -2726,6 +2964,23 @@ export const App: React.FC = () => {
               </div>
             )}
           </div>
+
+          {linkedDriveFile && (
+            <button
+              className="ss-btn"
+              onClick={() => handleSyncFromDrive(false)}
+              style={{
+                padding: '3px 7px',
+                fontSize: 10.5,
+                color: isSyncingDrive ? '#fde047' : '#38bdf8',
+                borderColor: 'rgba(56, 189, 248, 0.35)',
+                fontWeight: 600,
+              }}
+              title={`Linked to Google Drive: ${linkedDriveFile.fileName} (auto-syncs every 12s, backups in _backups/). Click to sync now.`}
+            >
+              <Cloud size={12} /> {isSyncingDrive ? 'Syncing...' : linkedDriveFile.fileName}
+            </button>
+          )}
 
           {collabConfig.active && (
             <button
