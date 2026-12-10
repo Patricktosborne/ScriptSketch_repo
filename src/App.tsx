@@ -1842,6 +1842,69 @@ export const App: React.FC = () => {
     [pushUndoSnapshot, showToast]
   );
 
+  // Reorder an entire grouped shot (multiple panels moved together as a contiguous block, fully undoable!)
+  const handleReorderPanelGroup = useCallback(
+    (fromIndices: number[], insertBeforeIndex: number) => {
+      const sorted = [...new Set(fromIndices)].sort((a, b) => a - b);
+      if (sorted.length === 0) return;
+      if (sorted.length === 1) {
+        let target = insertBeforeIndex;
+        if (sorted[0] < target) target -= 1;
+        handleReorderPanels(sorted[0], target);
+        return;
+      }
+      setProject((proj) => {
+        const valid = sorted.filter((i) => i >= 0 && i < proj.panels.length);
+        if (valid.length === 0) return proj;
+        const clampedInsert = Math.max(0, Math.min(insertBeforeIndex, proj.panels.length));
+        const movingSet = new Set(valid);
+        const movingItems = valid.map((i) => proj.panels[i]);
+        const remaining = proj.panels.filter((_, i) => !movingSet.has(i));
+        // Count how many moved items were originally before clampedInsert
+        let removedBefore = 0;
+        for (const i of valid) {
+          if (i < clampedInsert) removedBefore++;
+        }
+        const finalInsert = Math.max(0, Math.min(remaining.length, clampedInsert - removedBefore));
+        // No-op if the block ends up in the exact same position
+        if (finalInsert === valid[0] && valid[valid.length - 1] - valid[0] === valid.length - 1) {
+          return proj;
+        }
+        pushUndoSnapshot(proj.panels);
+        const next = [
+          ...remaining.slice(0, finalInsert),
+          ...movingItems,
+          ...remaining.slice(finalInsert),
+        ];
+        const hasScriptText = movingItems.some((p) => Boolean(p.text && p.text.trim()));
+        const nextChanges = hasScriptText
+          ? [
+              makeChangeEntry(
+                'rearranged',
+                `Moved shot group (${movingItems.length} panels) -> #${finalInsert + 1}`
+              ),
+              ...(proj.scriptChanges || []),
+            ]
+          : proj.scriptChanges || [];
+        return {
+          ...proj,
+          panels: next,
+          scriptChanges: nextChanges,
+        };
+      });
+      setCurrentIndex((curr) => {
+        const clamped = Math.max(0, Math.min(insertBeforeIndex, project.panels.length));
+        let removedBefore = 0;
+        for (const i of sorted) {
+          if (i < clamped) removedBefore++;
+        }
+        return Math.max(0, Math.min(project.panels.length - 1, clamped - removedBefore));
+      });
+      showToast(`Moved grouped shot (${sorted.length} panels)`);
+    },
+    [handleReorderPanels, project.panels.length, pushUndoSnapshot, showToast]
+  );
+
   // Delete current panel -> move its script text & drawing safely into Recycle Bin
   const handleDeleteCurrentPanel = useCallback(() => {
     if (!currentPanel) return;
@@ -5562,6 +5625,7 @@ export const App: React.FC = () => {
           onGroupShot={handleGroupShot}
           onUngroupShot={handleUngroupShot}
           onReorderPanels={handleReorderPanels}
+          onReorderPanelGroup={handleReorderPanelGroup}
           onSelectPanel={(idx) => goToPanel(idx)}
           onSwapAltPanel={handleSwapAltPanel}
           onClose={() => setShowGridView(false)}

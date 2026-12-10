@@ -80,6 +80,7 @@ interface GridViewProps {
   onGroupShot: (panelIndices: number[]) => void;
   onUngroupShot: (panelIndices: number[]) => void;
   onReorderPanels: (fromIndex: number, toIndex: number) => void;
+  onReorderPanelGroup?: (fromIndices: number[], insertBeforeIndex: number) => void;
   onSelectPanel: (index: number) => void;
   onSwapAltPanel?: (panelId: string, altIndex: number) => void;
   onClose: () => void;
@@ -126,6 +127,7 @@ export const GridView: React.FC<GridViewProps> = ({
   onGroupShot,
   onUngroupShot,
   onReorderPanels,
+  onReorderPanelGroup,
   onSelectPanel,
   onSwapAltPanel,
   onClose,
@@ -140,15 +142,24 @@ export const GridView: React.FC<GridViewProps> = ({
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(() => new Set());
   const lastClickedIndexRef = useRef<number | null>(null);
   const [dragFromIndex, setDragFromIndex] = useState<number | null>(null);
+  const [dragGroupIndices, setDragGroupIndices] = useState<Set<number>>(() => new Set());
+  const [dragShotLabel, setDragShotLabel] = useState<string | null>(null);
+  const [holdingIndices, setHoldingIndices] = useState<Set<number>>(() => new Set());
   const [dropSlot, setDropSlot] = useState<{ index: number; side: 'before' | 'after' } | null>(null);
   const [dragGhostPos, setDragGhostPos] = useState<{ x: number; y: number } | null>(null);
   const [marqueeRect, setMarqueeRect] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const marqueeStartRef = useRef<{ x: number; y: number } | null>(null);
   const panelDragRef = useRef<{
+    mode: 'panel' | 'shot';
     fromIndex: number;
+    indices: number[];
+    shotLabel: string | null;
     startX: number;
     startY: number;
+    lastX: number;
+    lastY: number;
     active: boolean;
+    holdTimer: number | null;
   } | null>(null);
   const [editingPanelId, setEditingPanelId] = useState<string | null>(null);
   const [editTextDraft, setEditTextDraft] = useState('');
@@ -994,28 +1005,97 @@ export const GridView: React.FC<GridViewProps> = ({
     [visibleSlice.items]
   );
 
-  // Pointer-based panel header drag-and-drop (works seamlessly with Wacom PEN, touch, and mouse!)
-  const handleHeaderPointerDown = (idx: number, e: React.PointerEvent<HTMLDivElement>) => {
+  const cancelPanelDrag = () => {
+    const drag = panelDragRef.current;
+    if (drag?.holdTimer !== null && drag?.holdTimer !== undefined) {
+      window.clearTimeout(drag.holdTimer);
+    }
+    panelDragRef.current = null;
+    setHoldingIndices(new Set());
+    setDragFromIndex(null);
+    setDragGroupIndices(new Set());
+    setDragShotLabel(null);
+    setDropSlot(null);
+    setDragGhostPos(null);
+  };
+
+  // Start a 1-second press-and-hold before popping a panel (or grouped shot) out to move
+  const beginHoldToMove = (
+    mode: 'panel' | 'shot',
+    fromIndex: number,
+    indices: number[],
+    shotLabel: string | null,
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
     if (e.button !== 0) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
+    cancelPanelDrag();
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    setHoldingIndices(new Set(indices));
+
+    const holdTimer = window.setTimeout(() => {
+      const curr = panelDragRef.current;
+      if (!curr || curr.active) return;
+      curr.active = true;
+      curr.holdTimer = null;
+      setHoldingIndices(new Set());
+      setDragFromIndex(curr.fromIndex);
+      setDragGroupIndices(new Set(curr.indices));
+      setDragShotLabel(curr.shotLabel);
+      setDragGhostPos({ x: curr.lastX, y: curr.lastY });
+    }, 1000);
+
     panelDragRef.current = {
-      fromIndex: idx,
-      startX: e.clientX,
-      startY: e.clientY,
+      mode,
+      fromIndex,
+      indices,
+      shotLabel,
+      startX,
+      startY,
+      lastX: startX,
+      lastY: startY,
       active: false,
+      holdTimer,
     };
+  };
+
+  // Pointer-based panel header 1-second press-and-hold drag-and-drop
+  const handleHeaderPointerDown = (idx: number, e: React.PointerEvent<HTMLDivElement>) => {
+    beginHoldToMove('panel', idx, [idx], null, e);
+  };
+
+  // Pointer-based lighter shot-frame 1-second press-and-hold to move an entire grouped shot together
+  const handleShotFramePointerDown = (
+    shotId: string,
+    clickedIdx: number,
+    shotNum: number | undefined,
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    const groupIndices: number[] = [];
+    panels.forEach((p, i) => {
+      if (p.shotId === shotId) groupIndices.push(i);
+    });
+    if (groupIndices.length === 0) return;
+    const label = shotNum ? `SH${String(shotNum).padStart(2, '0')}` : 'Shot';
+    beginHoldToMove('shot', groupIndices[0], groupIndices, label, e);
   };
 
   const handleHeaderPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = panelDragRef.current;
     if (!drag) return;
     e.stopPropagation();
+    drag.lastX = e.clientX;
+    drag.lastY = e.clientY;
 
+    // Before the 1-second hold completes, moving > 12px cancels the hold so accidental drags don't pop out
     if (!drag.active) {
-      if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 7) return;
-      drag.active = true;
-      setDragFromIndex(drag.fromIndex);
+      if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 12) {
+        cancelPanelDrag();
+      }
+      return;
     }
 
     setDragGhostPos({ x: e.clientX, y: e.clientY });
@@ -1045,21 +1125,32 @@ export const GridView: React.FC<GridViewProps> = ({
     const drag = panelDragRef.current;
     if (!drag) return;
     e.stopPropagation();
+    if (drag.holdTimer !== null) {
+      window.clearTimeout(drag.holdTimer);
+    }
     panelDragRef.current = null;
+    setHoldingIndices(new Set());
 
     if (drag.active) {
       if (dropSlot) {
-        let targetIndex = dropSlot.side === 'before' ? dropSlot.index : dropSlot.index + 1;
-        if (drag.fromIndex < targetIndex) targetIndex -= 1;
-        if (targetIndex !== drag.fromIndex) {
-          onReorderPanels(drag.fromIndex, targetIndex);
+        const insertBefore = dropSlot.side === 'before' ? dropSlot.index : dropSlot.index + 1;
+        if (drag.indices.length > 1 && onReorderPanelGroup) {
+          onReorderPanelGroup(drag.indices, insertBefore);
+        } else {
+          let targetIndex = insertBefore;
+          if (drag.fromIndex < targetIndex) targetIndex -= 1;
+          if (targetIndex !== drag.fromIndex) {
+            onReorderPanels(drag.fromIndex, targetIndex);
+          }
         }
       }
       setDragFromIndex(null);
+      setDragGroupIndices(new Set());
+      setDragShotLabel(null);
       setDropSlot(null);
       setDragGhostPos(null);
-    } else {
-      // It was a tap/click (not a drag) -> select panel!
+    } else if (drag.mode === 'panel') {
+      // Released before 1 second -> normal click to select panel
       handleCardSelectClick(idx, e as unknown as React.MouseEvent);
     }
   };
@@ -2013,8 +2104,20 @@ export const GridView: React.FC<GridViewProps> = ({
                                     flexDirection: 'column',
                                     marginLeft: connectsLeft ? -7 : 0,
                                     marginRight: connectsRight ? -7 : 0,
-                                    opacity: dragFromIndex === idx ? 0.45 : 1,
-                                    zIndex: isHighlighted ? 6 : 1,
+                                    transform: dragGroupIndices.has(idx)
+                                      ? 'scale(1.06) translateY(-7px)'
+                                      : holdingIndices.has(idx)
+                                      ? 'scale(1.015)'
+                                      : 'none',
+                                    boxShadow: dragGroupIndices.has(idx)
+                                      ? '0 22px 46px rgba(0, 0, 0, 0.78), 0 0 0 2.5px #38bdf8'
+                                      : holdingIndices.has(idx)
+                                      ? '0 0 0 1.5px rgba(56, 189, 248, 0.6)'
+                                      : 'none',
+                                    transition:
+                                      'transform 170ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 170ms ease',
+                                    opacity: 1,
+                                    zIndex: dragGroupIndices.has(idx) ? 25 : isHighlighted ? 6 : 1,
                                   }}
                                 >
                                   {/* Top-layer highlight frame so selection ALWAYS renders cleanly OVER shot group backdrops */}
@@ -2032,9 +2135,17 @@ export const GridView: React.FC<GridViewProps> = ({
                                       }}
                                     />
                                   )}
-                                  {/* Elegant 50% neutral grey backdrop surrounding cards in a Shot group (zero color!) */}
+                                  {/* Elegant 50% neutral grey backdrop surrounding cards in a Shot group — click & hold 1s to move entire shot! */}
                                   {shotId && (
                                     <div
+                                      data-grid-nodraw="true"
+                                      onPointerDown={(e) =>
+                                        handleShotFramePointerDown(shotId, idx, shotNum, e)
+                                      }
+                                      onPointerMove={handleHeaderPointerMove}
+                                      onPointerUp={(e) => handleHeaderPointerUp(idx, e)}
+                                      onPointerCancel={cancelPanelDrag}
+                                      title="Click and hold 1 second on shot frame to pop out & move entire grouped shot"
                                       style={{
                                         position: 'absolute',
                                         top: -7,
@@ -2050,7 +2161,9 @@ export const GridView: React.FC<GridViewProps> = ({
                                         borderBottomRightRadius:
                                           connectsRight || wrapsToNextRow ? 0 : 10,
                                         background: '#808080',
-                                        pointerEvents: 'none',
+                                        pointerEvents: 'auto',
+                                        cursor: dragGroupIndices.has(idx) ? 'grabbing' : 'grab',
+                                        touchAction: 'none',
                                         zIndex: 0,
                                       }}
                                     >
@@ -2169,12 +2282,7 @@ export const GridView: React.FC<GridViewProps> = ({
                                     onPointerDown={(e) => handleHeaderPointerDown(idx, e)}
                                     onPointerMove={handleHeaderPointerMove}
                                     onPointerUp={(e) => handleHeaderPointerUp(idx, e)}
-                                    onPointerCancel={() => {
-                                      panelDragRef.current = null;
-                                      setDragFromIndex(null);
-                                      setDropSlot(null);
-                                      setDragGhostPos(null);
-                                    }}
+                                    onPointerCancel={cancelPanelDrag}
                                     onDoubleClick={() => {
                                       onSelectPanel(idx);
                                       onClose();
@@ -2489,7 +2597,9 @@ export const GridView: React.FC<GridViewProps> = ({
             boxShadow: '0 8px 20px rgba(0,0,0,0.55)',
           }}
         >
-          Moving #{String(dragFromIndex + 1).padStart(3, '0')}
+          {dragShotLabel
+            ? `Moving ${dragShotLabel} (${dragGroupIndices.size} panels)`
+            : `Moving #${String(dragFromIndex + 1).padStart(3, '0')}`}
         </div>
       )}
 
