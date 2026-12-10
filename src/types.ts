@@ -112,6 +112,18 @@ export interface PerspectiveGuide {
   points: { x: number; y: number }[]; // 0..3 vanishing points in world coordinates
 }
 
+export interface AltPanelVersion {
+  id: string;
+  label: string;
+  author?: string;
+  createdAt: string;
+  elements: VectorElement[];
+  backgroundElements?: VectorElement[];
+  sketchElements?: VectorElement[];
+  perspectiveGuide?: PerspectiveGuide;
+  durationSeconds?: number;
+}
+
 export interface StoryboardPanel {
   id: string;
   scriptType: ScriptLineType;
@@ -141,6 +153,8 @@ export interface StoryboardPanel {
   lineGroupId?: string;
   /** Optional inclusive 0-based word-index highlight range within `text` for this panel */
   highlightRange?: { startWord: number; endWord: number };
+  /** Alternate drawing versions stacked behind the active panel (e.g. from Drive merge conflicts) */
+  altPanels?: AltPanelVersion[];
 }
 
 export interface ScrapItem {

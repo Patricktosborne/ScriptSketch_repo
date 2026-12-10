@@ -1,4 +1,4 @@
-import { ScriptSketchProject, StoryboardPanel, VectorElement } from '../types';
+import { AltPanelVersion, ScriptSketchProject, StoryboardPanel } from '../types';
 
 export interface GoogleUserProfile {
   email: string;
@@ -236,71 +236,25 @@ export async function saveBackupToDriveSubfolder(
   }
 }
 
-// --- Conflict-Free 3-Way Project Merge (Never Overwrite Each Other's Drawings!) ---
+// --- Conflict-Free 3-Way Project Merge with A/B Alt Panel Stacks ---
 
-function mergeElementLists3Way(
-  baseList: VectorElement[],
-  localList: VectorElement[],
-  remoteList: VectorElement[]
-): VectorElement[] {
-  const baseMap = new Map<string, string>();
-  for (const el of baseList) baseMap.set(el.id, JSON.stringify(el));
-
-  const localMap = new Map<string, { el: VectorElement; json: string }>();
-  for (const el of localList) localMap.set(el.id, { el, json: JSON.stringify(el) });
-
-  const remoteMap = new Map<string, { el: VectorElement; json: string }>();
-  for (const el of remoteList) remoteMap.set(el.id, { el, json: JSON.stringify(el) });
-
-  const merged: VectorElement[] = [];
-  const added = new Set<string>();
-
-  // 1. Walk local order first
-  for (const el of localList) {
-    const id = el.id;
-    const inBase = baseMap.has(id);
-    const inRemote = remoteMap.has(id);
-    if (!inRemote && inBase) {
-      // Remote explicitly deleted it — respect deletion unless local modified it
-      if (localMap.get(id)!.json === baseMap.get(id)) {
-        continue;
-      }
-    }
-    if (inRemote) {
-      const localChanged = !inBase || localMap.get(id)!.json !== baseMap.get(id);
-      const remoteChanged = !inBase || remoteMap.get(id)!.json !== baseMap.get(id);
-      if (!localChanged && remoteChanged) {
-        merged.push(remoteMap.get(id)!.el);
-        added.add(id);
-        continue;
-      }
-    }
-    merged.push(el);
-    added.add(id);
-  }
-
-  // 2. Append any elements added remotely (or modified remotely) that aren't in local
-  for (const el of remoteList) {
-    const id = el.id;
-    if (added.has(id)) continue;
-    const inBase = baseMap.has(id);
-    if (inBase) {
-      // Was in base, absent in local -> local deleted it. Keep deleted unless remote modified it.
-      if (remoteMap.get(id)!.json === baseMap.get(id)) {
-        continue;
-      }
-    }
-    merged.push(el);
-    added.add(id);
-  }
-
-  return merged;
+function panelArtworkSignature(panel: {
+  elements?: unknown[];
+  backgroundElements?: unknown[];
+  sketchElements?: unknown[];
+}): string {
+  return JSON.stringify({
+    e: panel.elements || [],
+    b: panel.backgroundElements || [],
+    s: panel.sketchElements || [],
+  });
 }
 
 function mergePanel3Way(
   basePanel: StoryboardPanel | undefined,
   localPanel: StoryboardPanel,
-  remotePanel: StoryboardPanel
+  remotePanel: StoryboardPanel,
+  remoteAuthor?: string
 ): StoryboardPanel {
   const pickScalar = <K extends keyof StoryboardPanel>(key: K): StoryboardPanel[K] => {
     const bVal = basePanel ? JSON.stringify(basePanel[key] ?? null) : null;
@@ -313,6 +267,70 @@ function mergePanel3Way(
     }
     return localPanel[key];
   };
+
+  const baseSig = basePanel ? panelArtworkSignature(basePanel) : null;
+  const localSig = panelArtworkSignature(localPanel);
+  const remoteSig = panelArtworkSignature(remotePanel);
+
+  // Merge any existing altPanels carried on either side (deduplicated by artwork signature)
+  const existingAlts: AltPanelVersion[] = [];
+  const seenAltSigs = new Set<string>();
+  for (const alt of [...(localPanel.altPanels || []), ...(remotePanel.altPanels || [])]) {
+    const sig = panelArtworkSignature(alt);
+    if (!seenAltSigs.has(sig)) {
+      seenAltSigs.add(sig);
+      existingAlts.push(alt);
+    }
+  }
+
+  let chosenElements = localPanel.elements || [];
+  let chosenBg = localPanel.backgroundElements || [];
+  let chosenSketch = localPanel.sketchElements || [];
+  let chosenGuide = pickScalar('perspectiveGuide');
+  let nextAlts = existingAlts.filter((a) => panelArtworkSignature(a) !== localSig);
+
+  if (localSig === remoteSig) {
+    // Both sides have identical artwork
+    chosenElements = localPanel.elements || [];
+    chosenBg = localPanel.backgroundElements || [];
+    chosenSketch = localPanel.sketchElements || [];
+  } else if (baseSig !== null && localSig === baseSig && remoteSig !== baseSig) {
+    // Only remote changed this panel -> adopt remote artwork cleanly (no alt needed!)
+    chosenElements = remotePanel.elements || [];
+    chosenBg = remotePanel.backgroundElements || [];
+    chosenSketch = remotePanel.sketchElements || [];
+    chosenGuide = remotePanel.perspectiveGuide;
+    nextAlts = existingAlts.filter((a) => panelArtworkSignature(a) !== remoteSig);
+  } else if (baseSig !== null && remoteSig === baseSig && localSig !== baseSig) {
+    // Only local changed this panel -> keep local artwork cleanly (no alt needed!)
+    chosenElements = localPanel.elements || [];
+    chosenBg = localPanel.backgroundElements || [];
+    chosenSketch = localPanel.sketchElements || [];
+  } else {
+    // BOTH artists drew different artwork on this same panel!
+    // Never mush strokes together -> keep local on top (A) and stack remote behind as Alt (B)!
+    chosenElements = localPanel.elements || [];
+    chosenBg = localPanel.backgroundElements || [];
+    chosenSketch = localPanel.sketchElements || [];
+    if (!seenAltSigs.has(remoteSig)) {
+      nextAlts = [
+        ...nextAlts,
+        {
+          id: `alt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          label: remoteAuthor ? `Alt (${remoteAuthor})` : 'Alt (Drive)',
+          author: remoteAuthor,
+          createdAt: new Date().toISOString(),
+          elements: JSON.parse(JSON.stringify(remotePanel.elements || [])),
+          backgroundElements: JSON.parse(JSON.stringify(remotePanel.backgroundElements || [])),
+          sketchElements: JSON.parse(JSON.stringify(remotePanel.sketchElements || [])),
+          perspectiveGuide: remotePanel.perspectiveGuide
+            ? JSON.parse(JSON.stringify(remotePanel.perspectiveGuide))
+            : undefined,
+          durationSeconds: remotePanel.durationSeconds,
+        },
+      ];
+    }
+  }
 
   return {
     ...localPanel,
@@ -327,34 +345,26 @@ function mergePanel3Way(
     durationSeconds: pickScalar('durationSeconds'),
     lineGroupId: pickScalar('lineGroupId'),
     highlightRange: pickScalar('highlightRange'),
-    perspectiveGuide: pickScalar('perspectiveGuide'),
-    elements: mergeElementLists3Way(
-      basePanel?.elements || [],
-      localPanel.elements || [],
-      remotePanel.elements || []
-    ),
-    backgroundElements: mergeElementLists3Way(
-      basePanel?.backgroundElements || [],
-      localPanel.backgroundElements || [],
-      remotePanel.backgroundElements || []
-    ),
-    sketchElements: mergeElementLists3Way(
-      basePanel?.sketchElements || [],
-      localPanel.sketchElements || [],
-      remotePanel.sketchElements || []
-    ),
+    perspectiveGuide: chosenGuide,
+    elements: chosenElements,
+    backgroundElements: chosenBg,
+    sketchElements: chosenSketch,
+    altPanels: nextAlts.length > 0 ? nextAlts : undefined,
   };
 }
 
 /**
  * 3-Way merge between your local project and a collaborator's newly saved Google Drive file.
- * Preserves drawings from BOTH artists on different panels, different layers, and even the same panel!
+ * - Panels edited by only one artist update cleanly.
+ * - Panels edited by BOTH artists never mush strokes together; instead, the collaborator's
+ *   drawing is stacked behind the top panel as an Alt version (A / B) so you can choose & discard!
  */
 export function mergeProjects3Way(
   base: ScriptSketchProject | null,
   local: ScriptSketchProject,
-  remote: ScriptSketchProject
-): { merged: ScriptSketchProject; remoteChangesDetected: boolean } {
+  remote: ScriptSketchProject,
+  remoteAuthor?: string
+): { merged: ScriptSketchProject; remoteChangesDetected: boolean; altConflictsCreated: number } {
   const basePanelMap = new Map<string, StoryboardPanel>();
   if (base) {
     for (const p of base.panels) basePanelMap.set(p.id, p);
@@ -366,12 +376,18 @@ export function mergeProjects3Way(
 
   const mergedPanels: StoryboardPanel[] = [];
   const seen = new Set<string>();
+  let altConflictsCreated = 0;
 
   for (const lp of local.panels) {
     const bp = basePanelMap.get(lp.id);
     const rp = remotePanelMap.get(lp.id);
     if (rp) {
-      mergedPanels.push(mergePanel3Way(bp, lp, rp));
+      const prevAltCount = lp.altPanels?.length || 0;
+      const mergedP = mergePanel3Way(bp, lp, rp, remoteAuthor);
+      if ((mergedP.altPanels?.length || 0) > prevAltCount) {
+        altConflictsCreated++;
+      }
+      mergedPanels.push(mergedP);
       seen.add(lp.id);
     } else if (!bp) {
       // Newly added locally
@@ -392,7 +408,6 @@ export function mergeProjects3Way(
     const rp = remote.panels[i];
     if (seen.has(rp.id)) continue;
     if (!basePanelMap.has(rp.id)) {
-      // Find nearest predecessor in mergedPanels to insert in the right position
       let insertAt = mergedPanels.length;
       if (i > 0) {
         const prevId = remote.panels[i - 1].id;
@@ -425,5 +440,5 @@ export function mergeProjects3Way(
     JSON.stringify(merged.panels) !== JSON.stringify(local.panels) ||
     JSON.stringify(merged.notes) !== JSON.stringify(local.notes);
 
-  return { merged, remoteChangesDetected };
+  return { merged, remoteChangesDetected, altConflictsCreated };
 }

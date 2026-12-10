@@ -78,6 +78,7 @@ interface GridViewProps {
   onUngroupShot: (panelIndices: number[]) => void;
   onReorderPanels: (fromIndex: number, toIndex: number) => void;
   onSelectPanel: (index: number) => void;
+  onSwapAltPanel?: (panelId: string, altIndex: number) => void;
   onClose: () => void;
 }
 
@@ -121,6 +122,7 @@ export const GridView: React.FC<GridViewProps> = ({
   onUngroupShot,
   onReorderPanels,
   onSelectPanel,
+  onSwapAltPanel,
   onClose,
 }) => {
   const [columns, setColumns] = useState(3);
@@ -1926,6 +1928,29 @@ export const GridView: React.FC<GridViewProps> = ({
                                       )}
                                     </span>
                                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                      {panel.altPanels && panel.altPanels.length > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            onSwapAltPanel?.(panel.id, 0);
+                                          }}
+                                          className="font-script"
+                                          style={{
+                                            fontSize: 9,
+                                            fontWeight: 700,
+                                            padding: '0px 5px',
+                                            borderRadius: 4,
+                                            background: 'rgba(250, 204, 21, 0.2)',
+                                            border: '1px solid rgba(250, 204, 21, 0.55)',
+                                            color: '#fde047',
+                                            cursor: 'pointer',
+                                          }}
+                                          title={`Alt version stacked behind (${panel.altPanels[0].label}) — Click to swap A/B, or open in Draw Mode to keep & discard`}
+                                        >
+                                          A/B ({panel.altPanels.length + 1})
+                                        </button>
+                                      )}
                                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
                                         <Clock size={9.5} />
                                         {panel.durationSeconds.toFixed(1)}s

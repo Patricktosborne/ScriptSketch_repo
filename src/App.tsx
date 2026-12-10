@@ -1860,10 +1860,15 @@ export const App: React.FC = () => {
         const remoteProj = JSON.parse(content) as ScriptSketchProject;
         if (!remoteProj || !Array.isArray(remoteProj.panels)) return;
 
-        const { merged, remoteChangesDetected } = mergeProjects3Way(
+        const who =
+          freshMeta.lastModifyingUser?.displayName ||
+          freshMeta.lastModifyingUser?.emailAddress ||
+          'Collaborator';
+        const { merged, remoteChangesDetected, altConflictsCreated } = mergeProjects3Way(
           driveBaseSnapshotRef.current,
           projectLatestRef.current,
-          remoteProj
+          remoteProj,
+          who
         );
         driveBaseSnapshotRef.current = JSON.parse(JSON.stringify(remoteProj));
         setLinkedDriveFile((prev) =>
@@ -1871,11 +1876,11 @@ export const App: React.FC = () => {
         );
         if (remoteChangesDetected) {
           setProject(merged);
-          const who =
-            freshMeta.lastModifyingUser?.displayName ||
-            freshMeta.lastModifyingUser?.emailAddress ||
-            'collaborator';
-          showToast(`Merged new updates from ${who} on Google Drive`);
+          showToast(
+            altConflictsCreated > 0
+              ? `Synced from ${who} — ${altConflictsCreated} panel(s) have an A/B Alt stacked behind`
+              : `Synced new updates from ${who} on Google Drive`
+          );
         } else if (!silent) {
           showToast('Synced with Google Drive (no new changes)');
         }
@@ -1929,21 +1934,31 @@ export const App: React.FC = () => {
           return true;
         }
 
-        // Before overwriting the shared file, check if collaborator saved newer edits -> 3-way merge!
+        // Before overwriting the shared file, check if collaborator saved newer edits -> 3-way A/B Alt merge!
         let projectToSave = projectLatestRef.current;
         let mergedRemote = false;
+        let altConflicts = 0;
         const meta = await getDriveFileMeta(token, linkedDriveFile.fileId);
         if (meta.modifiedTime && meta.modifiedTime !== linkedDriveFile.modifiedTime) {
-          const { content: remoteContent } = await downloadDriveFile(token, linkedDriveFile.fileId);
+          const { content: remoteContent, meta: remoteMeta } = await downloadDriveFile(
+            token,
+            linkedDriveFile.fileId
+          );
           const remoteProj = JSON.parse(remoteContent) as ScriptSketchProject;
           if (remoteProj && Array.isArray(remoteProj.panels)) {
+            const remoteWho =
+              remoteMeta.lastModifyingUser?.displayName ||
+              remoteMeta.lastModifyingUser?.emailAddress ||
+              'Collaborator';
             const res = mergeProjects3Way(
               driveBaseSnapshotRef.current,
               projectToSave,
-              remoteProj
+              remoteProj,
+              remoteWho
             );
             projectToSave = res.merged;
             mergedRemote = res.remoteChangesDetected;
+            altConflicts = res.altConflictsCreated;
             if (mergedRemote) {
               setProject(projectToSave);
             }
@@ -1968,8 +1983,10 @@ export const App: React.FC = () => {
         lastSaveTimeRef.current = Date.now();
         setShowSaveReminder(false);
         showToast(
-          mergedRemote
-            ? `Saved to Google Drive (merged collaborator edits + backup in _backups/)`
+          altConflicts > 0
+            ? `Saved to Drive (${altConflicts} panel(s) stacked as A/B Alt + backup in _backups/)`
+            : mergedRemote
+            ? `Saved to Google Drive (pulled collaborator panels + backup in _backups/)`
             : `Saved "${linkedDriveFile.fileName}" to Google Drive (+ backup in _backups/)`
         );
         return true;
@@ -1988,6 +2005,67 @@ export const App: React.FC = () => {
       linkedDriveFile,
       showToast,
     ]
+  );
+
+  // Swap an Alt Panel (B, C...) behind the active panel (A) to the top so you can A/B compare!
+  const handleSwapAltPanel = useCallback(
+    (panelId: string, altIndex: number) => {
+      setProject((proj) => {
+        const target = proj.panels.find((p) => p.id === panelId);
+        if (!target || !target.altPanels || !target.altPanels[altIndex]) return proj;
+        pushUndoSnapshot(proj.panels);
+        const chosenAlt = target.altPanels[altIndex];
+        const demotedCurrent = {
+          id: `alt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          label: 'Previous Active',
+          createdAt: new Date().toISOString(),
+          elements: target.elements || [],
+          backgroundElements: target.backgroundElements || [],
+          sketchElements: target.sketchElements || [],
+          perspectiveGuide: target.perspectiveGuide,
+          durationSeconds: target.durationSeconds,
+        };
+        const nextAlts = [...target.altPanels];
+        nextAlts[altIndex] = demotedCurrent;
+        return {
+          ...proj,
+          panels: proj.panels.map((p) =>
+            p.id === panelId
+              ? {
+                  ...p,
+                  elements: chosenAlt.elements || [],
+                  backgroundElements: chosenAlt.backgroundElements || [],
+                  sketchElements: chosenAlt.sketchElements || [],
+                  perspectiveGuide: chosenAlt.perspectiveGuide ?? p.perspectiveGuide,
+                  durationSeconds: chosenAlt.durationSeconds ?? p.durationSeconds,
+                  altPanels: nextAlts,
+                }
+              : p
+          ),
+        };
+      });
+      setSelectedIds(new Set());
+    },
+    [pushUndoSnapshot]
+  );
+
+  // Keep the currently visible drawing on top and discard the behind Alt version(s)
+  const handleKeepActiveDiscardAlts = useCallback(
+    (panelId: string) => {
+      setProject((proj) => {
+        const target = proj.panels.find((p) => p.id === panelId);
+        if (!target || !target.altPanels || target.altPanels.length === 0) return proj;
+        pushUndoSnapshot(proj.panels);
+        return {
+          ...proj,
+          panels: proj.panels.map((p) =>
+            p.id === panelId ? { ...p, altPanels: undefined } : p
+          ),
+        };
+      });
+      showToast('Kept active drawing and discarded alt version(s)');
+    },
+    [pushUndoSnapshot, showToast]
   );
 
   // Automatic 12-second live sync check when a shared Google Drive file is open
@@ -3862,6 +3940,68 @@ export const App: React.FC = () => {
         </div>
       )}
 
+      {/* DRAW MODE A/B ALT STACK BAR (appears only when this panel has an Alt drawing stacked behind it!) */}
+      {!showSplash &&
+        !showGridView &&
+        !showOutlineView &&
+        !showScriptMode &&
+        !showPitchMode &&
+        currentPanel?.altPanels &&
+        currentPanel.altPanels.length > 0 && (
+          <div
+            className="ss-panel-bar"
+            style={{
+              position: 'fixed',
+              top: 62,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 48,
+              borderRadius: 9,
+              padding: '5px 8px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              border: '1px solid rgba(250, 204, 21, 0.45)',
+              boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
+              fontSize: 11.5,
+            }}
+          >
+            <span className="font-script" style={{ fontSize: 10.5, fontWeight: 700, color: '#fde047' }}>
+              ALT STACK
+            </span>
+            <button
+              type="button"
+              className="ss-btn ss-btn-active"
+              style={{ padding: '3px 8px', fontSize: 11, fontWeight: 700 }}
+              title="Currently visible active drawing (A)"
+            >
+              A &middot; Active
+            </button>
+            {currentPanel.altPanels.map((alt, aIdx) => (
+              <button
+                key={alt.id}
+                type="button"
+                className="ss-btn"
+                style={{ padding: '3px 8px', fontSize: 11 }}
+                onClick={() => handleSwapAltPanel(currentPanel.id, aIdx)}
+                title={`Click to swap ${alt.label} onto the top so you can compare A / B`}
+              >
+                {String.fromCharCode(66 + aIdx)} &middot; {alt.label}
+              </button>
+            ))}
+            <div style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.14)' }} />
+            <button
+              type="button"
+              className="ss-btn"
+              style={{ padding: '3px 8px', fontSize: 11, color: '#4ade80', fontWeight: 600 }}
+              onClick={() => handleKeepActiveDiscardAlts(currentPanel.id)}
+              title="Keep the currently visible drawing and discard the alt version(s) behind it"
+            >
+              Keep Active &amp; Discard Alt
+            </button>
+          </div>
+        )}
+
       {/* SOFT-FADING 5-PANEL FLIP CAROUSEL ABOVE BOTTOM SCRIPT BAR */}
       {!showSplash && !showGridView && !showOutlineView && currentPanel && (
         <FlipCarousel
@@ -4495,6 +4635,7 @@ export const App: React.FC = () => {
           onUngroupShot={handleUngroupShot}
           onReorderPanels={handleReorderPanels}
           onSelectPanel={(idx) => goToPanel(idx)}
+          onSwapAltPanel={handleSwapAltPanel}
           onClose={() => setShowGridView(false)}
         />
       )}
