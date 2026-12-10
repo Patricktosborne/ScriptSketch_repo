@@ -1259,22 +1259,82 @@ export const App: React.FC = () => {
     [pushUndoSnapshot, project.panels.length, showToast]
   );
 
-  // Group selected panels in Grid View into a single camera Shot (undoable!)
+/**
+ * If an insertion index falls strictly between two panels belonging to a different grouped shot,
+ * snap it to the closer edge of that shot so grouped shots are NEVER split apart.
+ */
+function snapInsertOutOfForeignShot(
+  remaining: StoryboardPanel[],
+  insertIdx: number,
+  movingShotId?: string
+): number {
+  const idx = Math.max(0, Math.min(insertIdx, remaining.length));
+  if (idx <= 0 || idx >= remaining.length) return idx;
+  const leftShot = remaining[idx - 1].shotId;
+  const rightShot = remaining[idx].shotId;
+  if (!leftShot || leftShot !== rightShot || (movingShotId && leftShot === movingShotId)) {
+    return idx;
+  }
+  let start = idx - 1;
+  while (start > 0 && remaining[start - 1].shotId === leftShot) start--;
+  let end = idx;
+  while (end < remaining.length && remaining[end].shotId === leftShot) end++;
+  return idx - start <= end - idx ? start : end;
+}
+
+/**
+ * Guarantee that every grouped shot consists solely of 2+ adjacent panels.
+ * Any panel isolated from its shotId (neither neighbor shares it) has its shotId cleared.
+ */
+function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
+  let changed = false;
+  const out = panels.map((p, i) => {
+    if (!p.shotId) return p;
+    const leftSame = i > 0 && panels[i - 1].shotId === p.shotId;
+    const rightSame = i < panels.length - 1 && panels[i + 1].shotId === p.shotId;
+    if (!leftSame && !rightSame) {
+      changed = true;
+      return { ...p, shotId: undefined };
+    }
+    return p;
+  });
+  return changed ? out : panels;
+}
+
+  // Group selected panels in Grid View into a single camera Shot (always contiguous & undoable!)
   const handleGroupShot = useCallback(
     (panelIndices: number[]) => {
-      if (panelIndices.length < 2) return;
+      const sorted = [...new Set(panelIndices)].sort((a, b) => a - b);
+      if (sorted.length < 2) return;
       const newShotId = uuidv4();
-      const idxSet = new Set(panelIndices);
       setProject((proj) => {
+        const valid = sorted.filter((i) => i >= 0 && i < proj.panels.length);
+        if (valid.length < 2) return proj;
         pushUndoSnapshot(proj.panels);
+        const idxSet = new Set(valid);
+        const isAlreadyContiguous = valid[valid.length - 1] - valid[0] === valid.length - 1;
+        let nextPanels: StoryboardPanel[];
+        if (isAlreadyContiguous) {
+          nextPanels = proj.panels.map((p, idx) =>
+            idxSet.has(idx) ? { ...p, shotId: newShotId } : p
+          );
+        } else {
+          // Pull non-adjacent selected panels together into a contiguous block at the earliest selected slot
+          const groupedItems = valid.map((i) => ({ ...proj.panels[i], shotId: newShotId }));
+          const remaining = proj.panels.filter((_, i) => !idxSet.has(i));
+          const insertAt = snapInsertOutOfForeignShot(remaining, valid[0], newShotId);
+          nextPanels = [
+            ...remaining.slice(0, insertAt),
+            ...groupedItems,
+            ...remaining.slice(insertAt),
+          ];
+        }
         return {
           ...proj,
-          panels: proj.panels.map((p, idx) =>
-            idxSet.has(idx) ? { ...p, shotId: newShotId } : p
-          ),
+          panels: clearIsolatedShotPanels(nextPanels),
         };
       });
-      showToast(`Grouped ${panelIndices.length} panels into one Shot`);
+      showToast(`Grouped ${sorted.length} panels into one Shot`);
     },
     [pushUndoSnapshot, showToast]
   );
@@ -1798,9 +1858,13 @@ export const App: React.FC = () => {
   );
 
   // Reorder panels via Grid View drag-and-drop (fully undoable!)
+  // Enforces contiguous shot groups: moving a panel out of its shot removes it from that shot,
+  // and dropping cannot split another grouped shot in half.
   const handleReorderPanels = useCallback(
     (fromIndex: number, toIndex: number) => {
       if (fromIndex === toIndex) return;
+      let finalTargetIdx = toIndex;
+      let leftShotGroup = false;
       setProject((proj) => {
         if (
           fromIndex < 0 ||
@@ -1811,16 +1875,38 @@ export const App: React.FC = () => {
           return proj;
         }
         pushUndoSnapshot(proj.panels);
-        const next = [...proj.panels];
-        const [moved] = next.splice(fromIndex, 1);
-        next.splice(toIndex, 0, moved);
+        const remaining = [...proj.panels];
+        const [movedRaw] = remaining.splice(fromIndex, 1);
+        const snappedTo = snapInsertOutOfForeignShot(remaining, toIndex, movedRaw.shotId);
+        finalTargetIdx = snappedTo;
+
+        // If the moved panel belonged to a shot group and is no longer adjacent to any panel
+        // in that same shot group, remove it from that shot group!
+        let moved = movedRaw;
+        if (movedRaw.shotId) {
+          const leftSame = snappedTo > 0 && remaining[snappedTo - 1].shotId === movedRaw.shotId;
+          const rightSame =
+            snappedTo < remaining.length && remaining[snappedTo].shotId === movedRaw.shotId;
+          if (!leftSame && !rightSame) {
+            moved = { ...movedRaw, shotId: undefined };
+            leftShotGroup = true;
+          }
+        }
+
+        const nextRaw = [
+          ...remaining.slice(0, snappedTo),
+          moved,
+          ...remaining.slice(snappedTo),
+        ];
+        const next = clearIsolatedShotPanels(nextRaw);
+
         // Only log in Script Change Log when a panel with actual script text is rearranged
         const hasScriptText = Boolean(moved.text && moved.text.trim());
         const nextChanges = hasScriptText
           ? [
               makeChangeEntry(
                 'rearranged',
-                `Moved line #${fromIndex + 1} -> #${toIndex + 1}: "${moved.text.trim().slice(0, 60)}"`
+                `Moved line #${fromIndex + 1} -> #${snappedTo + 1}: "${moved.text.trim().slice(0, 60)}"`
               ),
               ...(proj.scriptChanges || []),
             ]
@@ -1832,12 +1918,16 @@ export const App: React.FC = () => {
         };
       });
       setCurrentIndex((curr) => {
-        if (curr === fromIndex) return toIndex;
-        if (fromIndex < curr && curr <= toIndex) return curr - 1;
-        if (toIndex <= curr && curr < fromIndex) return curr + 1;
+        if (curr === fromIndex) return finalTargetIdx;
+        if (fromIndex < curr && curr <= finalTargetIdx) return curr - 1;
+        if (finalTargetIdx <= curr && curr < fromIndex) return curr + 1;
         return curr;
       });
-      showToast(`Moved panel #${fromIndex + 1} -> #${toIndex + 1}`);
+      showToast(
+        leftShotGroup
+          ? `Moved panel #${fromIndex + 1} -> #${finalTargetIdx + 1} (removed from shot group)`
+          : `Moved panel #${fromIndex + 1} -> #${finalTargetIdx + 1}`
+      );
     },
     [pushUndoSnapshot, showToast]
   );
@@ -1859,23 +1949,25 @@ export const App: React.FC = () => {
         const clampedInsert = Math.max(0, Math.min(insertBeforeIndex, proj.panels.length));
         const movingSet = new Set(valid);
         const movingItems = valid.map((i) => proj.panels[i]);
+        const movingShotId = movingItems[0]?.shotId;
         const remaining = proj.panels.filter((_, i) => !movingSet.has(i));
         // Count how many moved items were originally before clampedInsert
         let removedBefore = 0;
         for (const i of valid) {
           if (i < clampedInsert) removedBefore++;
         }
-        const finalInsert = Math.max(0, Math.min(remaining.length, clampedInsert - removedBefore));
+        const rawInsert = Math.max(0, Math.min(remaining.length, clampedInsert - removedBefore));
+        const finalInsert = snapInsertOutOfForeignShot(remaining, rawInsert, movingShotId);
         // No-op if the block ends up in the exact same position
         if (finalInsert === valid[0] && valid[valid.length - 1] - valid[0] === valid.length - 1) {
           return proj;
         }
         pushUndoSnapshot(proj.panels);
-        const next = [
+        const next = clearIsolatedShotPanels([
           ...remaining.slice(0, finalInsert),
           ...movingItems,
           ...remaining.slice(finalInsert),
-        ];
+        ]);
         const hasScriptText = movingItems.some((p) => Boolean(p.text && p.text.trim()));
         const nextChanges = hasScriptText
           ? [
