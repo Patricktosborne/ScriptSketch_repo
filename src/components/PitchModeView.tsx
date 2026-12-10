@@ -180,7 +180,7 @@ export const PitchModeView: React.FC<PitchModeViewProps> = ({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    ctx.fillStyle = canvasBgColor;
+    ctx.fillStyle = panel.bgColor || canvasBgColor;
     ctx.fillRect(0, 0, drawW, drawH);
 
     ctx.beginPath();
@@ -882,7 +882,7 @@ export const PitchModeView: React.FC<PitchModeViewProps> = ({
             ref={canvasRef}
             style={{
               display: 'block',
-              background: canvasBgColor,
+              background: panel.bgColor || canvasBgColor,
               outline: isRecordingPace ? '3px solid #ef4444' : 'none',
             }}
           />

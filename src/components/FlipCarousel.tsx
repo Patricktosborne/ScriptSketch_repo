@@ -199,7 +199,7 @@ export const FlipCarousel: React.FC<FlipCarouselProps> = ({
                 elements={panel.elements}
                 backgroundElements={panel.backgroundElements}
                 aspectRatio={aspectRatio}
-                canvasBgColor={canvasBgColor}
+                canvasBgColor={panel.bgColor || canvasBgColor}
                 width={220}
               />
               {showRedTone && (

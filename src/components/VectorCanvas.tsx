@@ -74,8 +74,10 @@ interface VectorCanvasProps {
   /** Inline eyedropper mode: clicking/tapping the canvas samples the pixel color under the pointer */
   isEyedropping?: boolean;
   onEyedropColor?: (hex: string) => void;
-  /** Custom paper background color (defaults to 18% neutral grey) */
+  /** Custom paper background color for this panel (defaults to 18% neutral grey) */
   canvasBgColor?: string;
+  /** Paint bucket gap-closing forgiveness radius (0 = watertight, higher = ignores bigger gaps) */
+  paintBucketGapSensitivity?: number;
   /** Non-interactive script text rendered in the passepartout directly below the drawing frame */
   panelText?: string;
   panelCharacter?: string;
@@ -139,6 +141,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   isEyedropping = false,
   onEyedropColor,
   canvasBgColor = DEFAULT_CANVAS_BG,
+  paintBucketGapSensitivity = 4,
   panelText,
   panelCharacter,
   panelCharacterColor,
@@ -384,17 +387,23 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // 1. Drawing paper surface across the entire canvas (custom bg or 18% neutral grey default)
-    ctx.fillStyle = isScratchPad ? '#6e6e6e' : canvasBgColor;
+    // 1. Neutral overscan surface outside the frame; panel BG color is strictly clipped inside the drawing area!
+    ctx.fillStyle = isScratchPad ? '#6e6e6e' : DEFAULT_CANVAS_BG;
     ctx.fillRect(0, 0, w, h);
 
     const scale = getBaseScale() * zoom;
     const cx = w / 2 + pan.x;
     const cy = h / 2 + pan.y;
+    const frameWorld = getFrameBounds(aspectRatio);
 
     ctx.save();
     ctx.translate(cx, cy);
     ctx.scale(scale, scale);
+
+    if (!isScratchPad) {
+      ctx.fillStyle = canvasBgColor;
+      ctx.fillRect(frameWorld.left, frameWorld.top, frameWorld.width, frameWorld.height);
+    }
 
     // 2. Onion skin (previous = pink default, next = green default)
     if (!isScratchPad && onionSkin.enabled) {
@@ -471,8 +480,12 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       }
     };
 
-    // 3a. Background Layer (always rendered UNDERNEATH the Character layer!)
+    // 3a. Background Layer (always rendered UNDERNEATH Character and strictly clipped inside the drawing area!)
     if (!isScratchPad) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(frameWorld.left, frameWorld.top, frameWorld.width, frameWorld.height);
+      ctx.clip();
       if (hasLiveFillPreview && isBgTarget) {
         drawVectorElements(
           ctx,
@@ -492,6 +505,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       if (activeStrokeRef.current && isBgTarget) {
         drawVectorStroke(ctx, activeStrokeRef.current);
       }
+      ctx.restore();
     }
 
     // 3b. Character Layer (primary draw layer, rendered ON TOP of Background!)
@@ -1013,7 +1027,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         pt.y,
         color,
         fillOpacity,
-        uuidv4()
+        uuidv4(),
+        paintBucketGapSensitivity
       );
       if (fillEl) {
         emitTargetElements([...getTargetElements(), fillEl], true);

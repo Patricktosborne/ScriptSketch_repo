@@ -49,6 +49,7 @@ interface GridViewProps {
   currentIndex: number;
   aspectRatio: number;
   canvasBgColor?: string;
+  paintBucketGapSensitivity?: number;
   characterColors: Record<string, string>;
   /** Optional active Working Section bounds — restricts Grid View to only load this section of a long script */
   sectionRange?: { startIndex: number; endIndex: number } | null;
@@ -95,6 +96,7 @@ export const GridView: React.FC<GridViewProps> = ({
   currentIndex,
   aspectRatio,
   canvasBgColor,
+  paintBucketGapSensitivity = 4,
   characterColors,
   sectionRange = null,
   neighborRadius,
@@ -1149,7 +1151,8 @@ export const GridView: React.FC<GridViewProps> = ({
         worldY,
         color,
         fillOpacity,
-        uuidv4()
+        uuidv4(),
+        paintBucketGapSensitivity
       );
       if (fillEl) {
         onBatchUpdatePanels([
@@ -2283,7 +2286,7 @@ export const GridView: React.FC<GridViewProps> = ({
                                         elements={panel.elements}
                                         backgroundElements={panel.backgroundElements}
                                         aspectRatio={aspectRatio}
-                                        canvasBgColor={canvasBgColor}
+                                        canvasBgColor={panel.bgColor || canvasBgColor}
                                         width={560}
                                       />
                                     </div>

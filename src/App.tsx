@@ -387,6 +387,27 @@ export const App: React.FC = () => {
     [updateActiveToolSetting]
   );
   const [pressureEnabled, setPressureEnabled] = useState<boolean>(true);
+  const [paintBucketGapSensitivity, setPaintBucketGapSensitivityState] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem('scriptsketch_bucket_gap_v1');
+      if (raw !== null) {
+        const n = Number(raw);
+        if (Number.isFinite(n)) return Math.max(0, Math.min(15, Math.round(n)));
+      }
+    } catch {
+      // ignore
+    }
+    return 4;
+  });
+  const setPaintBucketGapSensitivity = useCallback((next: number) => {
+    const clamped = Math.max(0, Math.min(15, Math.round(next)));
+    setPaintBucketGapSensitivityState(clamped);
+    try {
+      localStorage.setItem('scriptsketch_bucket_gap_v1', String(clamped));
+    } catch {
+      // ignore
+    }
+  }, []);
   const [pressureCurve, setPressureCurveState] = useState<PressureCurve>(() => {
     try {
       const raw = localStorage.getItem('scriptsketch_pressure_curve_v1');
@@ -2263,7 +2284,8 @@ export const App: React.FC = () => {
     showToast(`Cleared panel #${safeIndex + 1} (Undo to restore)`);
   }, [currentPanel, safeIndex, pushUndoSnapshot, showToast]);
 
-  // Add a fresh Alt drawing on top, tucking the current official drawing underneath in the Alt stack
+  // Add a fresh Alt drawing on top, tucking the current drawing underneath in the Alt stack
+  // The very first drawing is always labeled "Original", followed by Alternate A, Alternate B, etc.
   const handleAddAltPanel = useCallback(
     (panelId: string) => {
       setProject((proj) => {
@@ -2271,16 +2293,19 @@ export const App: React.FC = () => {
         if (!target) return proj;
         pushUndoSnapshot(proj.panels);
         const existingAlts = target.altPanels || [];
+        const demotedLabel = target.activeVersionLabel || 'Original';
         const demoted = {
           id: `alt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          label: `Alternate ${String.fromCharCode(65 + existingAlts.length)}`,
+          label: demotedLabel,
           createdAt: new Date().toISOString(),
           elements: target.elements || [],
           backgroundElements: target.backgroundElements || [],
           sketchElements: target.sketchElements || [],
+          bgColor: target.bgColor,
           perspectiveGuide: target.perspectiveGuide,
           durationSeconds: target.durationSeconds,
         };
+        const nextAltLabel = `Alternate ${String.fromCharCode(65 + existingAlts.length)}`;
         return {
           ...proj,
           panels: proj.panels.map((p) =>
@@ -2290,6 +2315,7 @@ export const App: React.FC = () => {
                   elements: [],
                   backgroundElements: [],
                   sketchElements: [],
+                  activeVersionLabel: nextAltLabel,
                   altPanels: [demoted, ...existingAlts],
                 }
               : p
@@ -2297,7 +2323,7 @@ export const App: React.FC = () => {
         };
       });
       setSelectedIds(new Set());
-      showToast('Created Alt drawing — previous version stacked underneath');
+      showToast('Created Alt drawing — Original stacked underneath');
     },
     [pushUndoSnapshot, showToast]
   );
@@ -2314,7 +2340,11 @@ export const App: React.FC = () => {
           ...proj,
           panels: proj.panels.map((p) =>
             p.id === panelId
-              ? { ...p, altPanels: nextAlts.length > 0 ? nextAlts : undefined }
+              ? {
+                  ...p,
+                  altPanels: nextAlts.length > 0 ? nextAlts : undefined,
+                  activeVersionLabel: nextAlts.length > 0 ? p.activeVersionLabel : undefined,
+                }
               : p
           ),
         };
@@ -2324,7 +2354,7 @@ export const App: React.FC = () => {
     [pushUndoSnapshot, showToast]
   );
 
-  // Swap an Alt Panel (B, C...) behind the active panel (A) to the top so you can A/B compare!
+  // Swap an Alt Panel behind the active panel to the top so you can A/B compare!
   const handleSwapAltPanel = useCallback(
     (panelId: string, altIndex: number) => {
       setProject((proj) => {
@@ -2334,11 +2364,12 @@ export const App: React.FC = () => {
         const chosenAlt = target.altPanels[altIndex];
         const demotedCurrent = {
           id: `alt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          label: `Alternate ${String.fromCharCode(65 + altIndex)}`,
+          label: target.activeVersionLabel || 'Original',
           createdAt: new Date().toISOString(),
           elements: target.elements || [],
           backgroundElements: target.backgroundElements || [],
           sketchElements: target.sketchElements || [],
+          bgColor: target.bgColor,
           perspectiveGuide: target.perspectiveGuide,
           durationSeconds: target.durationSeconds,
         };
@@ -2353,8 +2384,10 @@ export const App: React.FC = () => {
                   elements: chosenAlt.elements || [],
                   backgroundElements: chosenAlt.backgroundElements || [],
                   sketchElements: chosenAlt.sketchElements || [],
+                  bgColor: chosenAlt.bgColor ?? p.bgColor,
                   perspectiveGuide: chosenAlt.perspectiveGuide ?? p.perspectiveGuide,
                   durationSeconds: chosenAlt.durationSeconds ?? p.durationSeconds,
+                  activeVersionLabel: chosenAlt.label || `Alternate ${String.fromCharCode(65 + altIndex)}`,
                   altPanels: nextAlts,
                 }
               : p
@@ -2376,7 +2409,7 @@ export const App: React.FC = () => {
         return {
           ...proj,
           panels: proj.panels.map((p) =>
-            p.id === panelId ? { ...p, altPanels: undefined } : p
+            p.id === panelId ? { ...p, altPanels: undefined, activeVersionLabel: undefined } : p
           ),
         };
       });
@@ -2929,9 +2962,21 @@ export const App: React.FC = () => {
     [tool, activeGradientStop, setColor]
   );
 
+  const setCurrentPanelBgColor = useCallback(
+    (nextBg: string) => {
+      if (!currentPanel) return;
+      const targetId = currentPanel.id;
+      setProject((proj) => ({
+        ...proj,
+        panels: proj.panels.map((p) => (p.id === targetId ? { ...p, bgColor: nextBg } : p)),
+      }));
+    },
+    [currentPanel]
+  );
+
   const handleSwatchColorPick = (newHex: string) => {
     if (editingCanvasBg) {
-      setProject((proj) => ({ ...proj, canvasBgColor: newHex }));
+      setCurrentPanelBgColor(newHex);
       return;
     }
     if (editingSwatch) {
@@ -2951,9 +2996,9 @@ export const App: React.FC = () => {
   const handleEyedropColor = useCallback(
     (sampledHex: string) => {
       if (editingCanvasBg) {
-        setProject((proj) => ({ ...proj, canvasBgColor: sampledHex }));
+        setCurrentPanelBgColor(sampledHex);
         setIsEyedropping(false);
-        showToast(`Background set to ${sampledHex.toUpperCase()}`);
+        showToast(`Panel BG set to ${sampledHex.toUpperCase()}`);
         return;
       }
       if (editingSwatch) {
@@ -2971,7 +3016,7 @@ export const App: React.FC = () => {
       setIsEyedropping(false);
       showToast(`Sampled ${sampledHex.toUpperCase()}`);
     },
-    [editingCanvasBg, editingSwatch, applyPickedColor]
+    [editingCanvasBg, editingSwatch, applyPickedColor, setCurrentPanelBgColor]
   );
 
   const currentCharColor =
@@ -3112,7 +3157,8 @@ export const App: React.FC = () => {
           onRedo={handleRedo}
           isEyedropping={isEyedropping}
           onEyedropColor={handleEyedropColor}
-          canvasBgColor={project.canvasBgColor || DEFAULT_CANVAS_BG}
+          canvasBgColor={currentPanel.bgColor || project.canvasBgColor || DEFAULT_CANVAS_BG}
+          paintBucketGapSensitivity={paintBucketGapSensitivity}
           panelText={currentPanel.text}
           panelCharacter={currentPanel.character}
           panelCharacterColor={currentCharColor}
@@ -3679,13 +3725,62 @@ export const App: React.FC = () => {
           >
             <Blend size={16} />
           </button>
-          <button
-            className={`ss-btn ${tool === 'paint-bucket' ? 'ss-btn-active' : ''}`}
-            onClick={() => setTool('paint-bucket')}
-            title="Paint Bucket — flood-fill enclosed area behind lines (F / K)"
-          >
-            <PaintBucket size={16} />
-          </button>
+          <div style={{ position: 'relative' }}>
+            <button
+              className={`ss-btn ${tool === 'paint-bucket' ? 'ss-btn-active' : ''}`}
+              onClick={() => setTool('paint-bucket')}
+              title="Paint Bucket — flood-fill enclosed area behind lines (F / K)"
+            >
+              <PaintBucket size={16} />
+            </button>
+            {tool === 'paint-bucket' && (
+              <div
+                className="ss-panel-bar"
+                style={{
+                  position: 'absolute',
+                  right: 'calc(100% + 10px)',
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  width: 176,
+                  borderRadius: 9,
+                  padding: '6px 10px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  boxShadow: '0 10px 28px rgba(0,0,0,0.55)',
+                  zIndex: 58,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    fontSize: 9.5,
+                    fontWeight: 700,
+                    color: '#d4d4d4',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.03em',
+                  }}
+                >
+                  <span>Gap Sensitivity</span>
+                  <span style={{ color: '#38bdf8', fontVariantNumeric: 'tabular-nums' }}>
+                    {paintBucketGapSensitivity}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={15}
+                  step={1}
+                  value={paintBucketGapSensitivity}
+                  onChange={(e) => setPaintBucketGapSensitivity(Number(e.target.value))}
+                  style={{ width: '100%' }}
+                  title="Ignore small gaps in linework (0 = watertight, 15 = closes larger gaps)"
+                />
+              </div>
+            )}
+          </div>
           <button
             className={`ss-btn ${tool === 'eraser' ? 'ss-btn-active' : ''}`}
             onClick={() => {
@@ -4565,7 +4660,7 @@ export const App: React.FC = () => {
             <ColorSamplerBox
               color={
                 editingCanvasBg
-                  ? project.canvasBgColor || DEFAULT_CANVAS_BG
+                  ? currentPanel?.bgColor || project.canvasBgColor || DEFAULT_CANVAS_BG
                   : editingSwatch
                   ? project.palette[editingSwatch.group][editingSwatch.index]
                   : color
@@ -4656,7 +4751,7 @@ export const App: React.FC = () => {
 
           <div style={{ width: 18, height: 1, background: 'rgba(255,255,255,0.14)' }} />
 
-          {/* Canvas Background Color Swatch (click to pick any BG color, double-click / right-click to reset 18% grey) */}
+          {/* Per-Panel Background Color Swatch (click to pick any BG color for this panel, double-click / right-click to reset 18% grey) */}
           <button
             type="button"
             onClick={() => {
@@ -4665,19 +4760,19 @@ export const App: React.FC = () => {
               setShowColorBox(true);
             }}
             onDoubleClick={() => {
-              setProject((proj) => ({ ...proj, canvasBgColor: DEFAULT_CANVAS_BG }));
-              showToast('Reset canvas background to 18% grey');
+              setCurrentPanelBgColor(DEFAULT_CANVAS_BG);
+              showToast('Reset panel background to 18% grey');
             }}
             onContextMenu={(e) => {
               e.preventDefault();
-              setProject((proj) => ({ ...proj, canvasBgColor: DEFAULT_CANVAS_BG }));
-              showToast('Reset canvas background to 18% grey');
+              setCurrentPanelBgColor(DEFAULT_CANVAS_BG);
+              showToast('Reset panel background to 18% grey');
             }}
             style={{
               width: 24,
               height: 20,
               borderRadius: 5,
-              background: project.canvasBgColor || DEFAULT_CANVAS_BG,
+              background: currentPanel?.bgColor || project.canvasBgColor || DEFAULT_CANVAS_BG,
               border: editingCanvasBg && showColorBox
                 ? '2px solid #38bdf8'
                 : '1px solid rgba(255,255,255,0.35)',
@@ -4690,7 +4785,7 @@ export const App: React.FC = () => {
               cursor: 'pointer',
               padding: 0,
             }}
-            title={`Canvas Background Color (${project.canvasBgColor || DEFAULT_CANVAS_BG}) — Click to change, double-click to reset to 18% grey`}
+            title={`Panel Background Color (${currentPanel?.bgColor || project.canvasBgColor || DEFAULT_CANVAS_BG}) — Click to change for this panel, double-click to reset`}
           >
             BG
           </button>
@@ -4774,12 +4869,11 @@ export const App: React.FC = () => {
               style={{ padding: '3px 8px', fontSize: 11, fontWeight: 700 }}
               title="Currently visible panel on top"
             >
-              Current
+              {currentPanel.activeVersionLabel || 'Original'}
             </button>
             {currentPanel.altPanels.map((alt, aIdx) => {
-              const altName = `Alternate ${String.fromCharCode(65 + aIdx)}${
-                alt.author ? ` (${alt.author})` : ''
-              }`;
+              const baseLabel = alt.label || `Alternate ${String.fromCharCode(65 + aIdx)}`;
+              const altName = `${baseLabel}${alt.author ? ` (${alt.author})` : ''}`;
               return (
                 <span
                   key={alt.id}
@@ -5410,6 +5504,7 @@ export const App: React.FC = () => {
           currentIndex={safeIndex}
           aspectRatio={aspectPreset.ratio}
           canvasBgColor={project.canvasBgColor || DEFAULT_CANVAS_BG}
+          paintBucketGapSensitivity={paintBucketGapSensitivity}
           characterColors={project.characterColors}
           sectionRange={workingSection}
           neighborRadius={gridNeighborRadius}

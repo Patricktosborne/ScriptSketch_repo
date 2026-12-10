@@ -1300,7 +1300,8 @@ export function computeVectorPaintBucketFill(
   worldY: number,
   color: string,
   opacity: number,
-  id: string
+  id: string,
+  gapSensitivity = 4
 ): VectorFill | null {
   if (typeof document === 'undefined') return null;
   const frame = getFrameBounds(aspectRatio);
@@ -1344,15 +1345,109 @@ export function computeVectorPaintBucketFill(
   ctx.restore();
 
   const img = ctx.getImageData(0, 0, gridW, gridH).data;
-  // Use alpha > 128 so flood-fill reaches cleanly into the stroke's anti-aliased edge
-  const isBarrier = (idx: number) => img[idx * 4 + 3] > 128;
+  const totalPx = gridW * gridH;
+  const origBarrier = new Uint8Array(totalPx);
+  for (let i = 0; i < totalPx; i++) {
+    if (img[i * 4 + 3] > 128) origBarrier[i] = 1;
+  }
 
   // If clicked directly on a stroke line, abort cleanly
-  if (isBarrier(seedY * gridW + seedX)) return null;
+  if (origBarrier[seedY * gridW + seedX] === 1) return null;
+
+  const gapR = Math.max(0, Math.min(18, Math.round(gapSensitivity)));
+  let activeBarrier = origBarrier;
+  let actualSeedX = seedX;
+  let actualSeedY = seedY;
+  let usedGapClosing = false;
+
+  if (gapR > 0) {
+    // Fast 2-pass Chebyshev distance transform from origBarrier to seal gaps of width <= 2 * gapR
+    const INF = 255;
+    const dist = new Uint8Array(totalPx);
+    for (let i = 0; i < totalPx; i++) {
+      dist[i] = origBarrier[i] === 1 ? 0 : INF;
+    }
+    // Forward pass (top-left -> bottom-right)
+    for (let y = 0; y < gridH; y++) {
+      const ro = y * gridW;
+      for (let x = 0; x < gridW; x++) {
+        const idx = ro + x;
+        let d = dist[idx];
+        if (d === 0) continue;
+        if (x > 0 && dist[idx - 1] + 1 < d) d = dist[idx - 1] + 1;
+        if (y > 0) {
+          const up = idx - gridW;
+          if (dist[up] + 1 < d) d = dist[up] + 1;
+          if (x > 0 && dist[up - 1] + 1 < d) d = dist[up - 1] + 1;
+          if (x < gridW - 1 && dist[up + 1] + 1 < d) d = dist[up + 1] + 1;
+        }
+        dist[idx] = d;
+      }
+    }
+    // Backward pass (bottom-right -> top-left)
+    for (let y = gridH - 1; y >= 0; y--) {
+      const ro = y * gridW;
+      for (let x = gridW - 1; x >= 0; x--) {
+        const idx = ro + x;
+        let d = dist[idx];
+        if (d === 0) continue;
+        if (x < gridW - 1 && dist[idx + 1] + 1 < d) d = dist[idx + 1] + 1;
+        if (y < gridH - 1) {
+          const dn = idx + gridW;
+          if (dist[dn] + 1 < d) d = dist[dn] + 1;
+          if (x > 0 && dist[dn - 1] + 1 < d) d = dist[dn - 1] + 1;
+          if (x < gridW - 1 && dist[dn + 1] + 1 < d) d = dist[dn + 1] + 1;
+        }
+        dist[idx] = d;
+      }
+    }
+
+    const closedBarrier = new Uint8Array(totalPx);
+    for (let i = 0; i < totalPx; i++) {
+      if (dist[i] <= gapR) closedBarrier[i] = 1;
+    }
+
+    // If the seed clicked near a stroke (inside the temporary gap halo), nudge to nearest open core pixel
+    if (closedBarrier[seedY * gridW + seedX] === 1) {
+      let bestDist2 = Infinity;
+      let foundX = -1;
+      let foundY = -1;
+      const searchR = gapR + 2;
+      const minX = Math.max(1, seedX - searchR);
+      const maxX = Math.min(gridW - 2, seedX + searchR);
+      const minY = Math.max(1, seedY - searchR);
+      const maxY = Math.min(gridH - 2, seedY + searchR);
+      for (let y = minY; y <= maxY; y++) {
+        const ro = y * gridW;
+        for (let x = minX; x <= maxX; x++) {
+          if (closedBarrier[ro + x] === 0) {
+            const d2 = (x - seedX) * (x - seedX) + (y - seedY) * (y - seedY);
+            if (d2 < bestDist2) {
+              bestDist2 = d2;
+              foundX = x;
+              foundY = y;
+            }
+          }
+        }
+      }
+      if (foundX >= 0) {
+        actualSeedX = foundX;
+        actualSeedY = foundY;
+        activeBarrier = closedBarrier;
+        usedGapClosing = true;
+      }
+      // If no open core pixel exists (very tiny enclosed shape), fall back cleanly to origBarrier
+    } else {
+      activeBarrier = closedBarrier;
+      usedGapClosing = true;
+    }
+  }
+
+  const isBarrier = (idx: number) => activeBarrier[idx] === 1;
 
   // Fast iterative scanline flood-fill
-  const mask = new Uint8Array(gridW * gridH);
-  const stack: number[] = [seedX, seedY];
+  const mask = new Uint8Array(totalPx);
+  const stack: number[] = [actualSeedX, actualSeedY];
   let filledCount = 0;
 
   while (stack.length > 0) {
@@ -1394,13 +1489,61 @@ export function computeVectorPaintBucketFill(
 
   if (filledCount < 12) return null;
 
+  // If gap-closing dilated the barrier by gapR, expand the filled region back out by gapR steps
+  // stopping strictly at origBarrier so the fill touches the original strokes with zero halo!
+  let expandedMask = mask;
+  if (usedGapClosing && gapR > 0) {
+    const stepDist = new Int16Array(totalPx).fill(-1);
+    const queue = new Int32Array(totalPx);
+    let qHead = 0;
+    let qTail = 0;
+
+    for (let y = 1; y < gridH - 1; y++) {
+      const ro = y * gridW;
+      for (let x = 1; x < gridW - 1; x++) {
+        const idx = ro + x;
+        if (mask[idx] === 1) {
+          stepDist[idx] = 0;
+          // Only seed boundary pixels of mask into the expansion queue
+          if (
+            mask[idx - 1] === 0 ||
+            mask[idx + 1] === 0 ||
+            mask[idx - gridW] === 0 ||
+            mask[idx + gridW] === 0
+          ) {
+            queue[qTail++] = idx;
+          }
+        }
+      }
+    }
+
+    const dirs = [-1, 1, -gridW, gridW, -gridW - 1, -gridW + 1, gridW - 1, gridW + 1];
+    while (qHead < qTail) {
+      const idx = queue[qHead++];
+      const d = stepDist[idx];
+      if (d >= gapR) continue;
+      const x = idx % gridW;
+      const y = (idx - x) / gridW;
+      if (x <= 0 || x >= gridW - 1 || y <= 0 || y >= gridH - 1) continue;
+      for (let k = 0; k < 8; k++) {
+        const nIdx = idx + dirs[k];
+        if (stepDist[nIdx] === -1 && origBarrier[nIdx] === 0) {
+          stepDist[nIdx] = d + 1;
+          mask[nIdx] = 1;
+          queue[qTail++] = nIdx;
+        }
+      }
+    }
+    expandedMask = mask;
+  }
+
   // Single 1px 8-connected dilation on the 960px grid (~2 world units) tucks the fill neatly
   // underneath the center of ink lines WITHOUT bleeding outside the stroke!
-  const dilated = new Uint8Array(mask);
+  const dilated = new Uint8Array(expandedMask);
   for (let y = 1; y < gridH - 1; y++) {
     const ro = y * gridW;
     for (let x = 1; x < gridW - 1; x++) {
-      if (mask[ro + x] === 1) {
+      if (expandedMask[ro + x] === 1) {
         dilated[ro - gridW + x - 1] = 1;
         dilated[ro - gridW + x] = 1;
         dilated[ro - gridW + x + 1] = 1;

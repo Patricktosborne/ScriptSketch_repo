@@ -126,6 +126,7 @@ export interface AltPanelVersion {
   elements: VectorElement[];
   backgroundElements?: VectorElement[];
   sketchElements?: VectorElement[];
+  bgColor?: string;
   perspectiveGuide?: PerspectiveGuide;
   durationSeconds?: number;
 }
@@ -145,6 +146,8 @@ export interface StoryboardPanel {
   elements: VectorElement[];
   /** Background layer rendered underneath the Character layer */
   backgroundElements?: VectorElement[];
+  /** Per-panel drawing area background color (defaults to 18% neutral grey) */
+  bgColor?: string;
   /** Optional Draw Mode faded sketch overlay layer (off by default) */
   sketchElements?: VectorElement[];
   sketchLayerEnabled?: boolean;
@@ -161,6 +164,8 @@ export interface StoryboardPanel {
   highlightRange?: { startWord: number; endWord: number };
   /** Alternate drawing versions stacked behind the active panel (e.g. from Drive merge conflicts) */
   altPanels?: AltPanelVersion[];
+  /** Label of the currently active drawing when altPanels exist (e.g. "Original" or "Alternate A") */
+  activeVersionLabel?: string;
 }
 
 export interface ScrapItem {
