@@ -449,6 +449,11 @@ export const App: React.FC = () => {
 
   // UI visibility & modals
   const [showSplash, setShowSplash] = useState(true);
+  const [showSplashSavePrompt, setShowSplashSavePrompt] = useState(false);
+  const requestReturnToSplash = useCallback(() => {
+    setShowFileMenu(false);
+    setShowSplashSavePrompt(true);
+  }, []);
   const [sparseMode, setSparseMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showScratchPad, setShowScratchPad] = useState(false);
@@ -2239,7 +2244,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
     async (createNew = false) => {
       const token = cloudConfig.googleAccessToken;
       if (!token) {
-        setShowSplash(true);
+        requestReturnToSplash();
         showToast('Sign in to Google Drive to save & sync');
         return false;
       }
@@ -3507,8 +3512,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           <button
             className="ss-btn"
             onClick={() => {
-              setShowFileMenu(false);
-              setShowSplash(true);
+              requestReturnToSplash();
             }}
             style={{ padding: '4px 7px' }}
             title="Home / Splash Screen — Manage Accounts, Google Drive & Simultaneous Work"
@@ -3547,8 +3551,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                   className="ss-btn"
                   style={{ justifyContent: 'flex-start' }}
                   onClick={() => {
-                    setShowFileMenu(false);
-                    setShowSplash(true);
+                    requestReturnToSplash();
                   }}
                 >
                   <Home size={14} /> Splash Screen / Accounts / Collab...
@@ -3696,7 +3699,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           {collabConfig.active && (
             <button
               className="ss-btn"
-              onClick={() => setShowSplash(true)}
+              onClick={() => requestReturnToSplash()}
               style={{
                 padding: '3px 7px',
                 fontSize: 10.5,
@@ -6118,6 +6121,76 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           >
             Later
           </button>
+        </div>
+      )}
+
+      {/* SAVE BEFORE RETURNING TO SPLASH SCREEN MODAL */}
+      {showSplashSavePrompt && !showSplash && (
+        <div
+          onClick={() => setShowSplashSavePrompt(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 140,
+            background: 'rgba(0, 0, 0, 0.65)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+        >
+          <div
+            className="ss-panel-bar"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: 'min(400px, 92vw)',
+              borderRadius: 12,
+              padding: '18px 20px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+              border: '1px solid rgba(255,255,255,0.14)',
+              boxShadow: '0 20px 56px rgba(0,0,0,0.72)',
+            }}
+          >
+            <div style={{ fontSize: 14.5, fontWeight: 700, color: '#f4f4f5' }}>
+              Save before going to Splash Screen?
+            </div>
+            <div style={{ fontSize: 12.5, color: '#bdbdbd', lineHeight: 1.45 }}>
+              Would you like to save <strong style={{ color: '#f4f4f5' }}>{project.name}</strong> before returning to the Splash Screen?
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+              <button
+                type="button"
+                className="ss-btn"
+                onClick={() => setShowSplashSavePrompt(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="ss-btn"
+                onClick={() => {
+                  setShowSplashSavePrompt(false);
+                  setShowSplash(true);
+                }}
+              >
+                Don&apos;t Save
+              </button>
+              <button
+                type="button"
+                className="ss-btn ss-btn-active"
+                style={{ fontWeight: 700 }}
+                onClick={async () => {
+                  setShowSplashSavePrompt(false);
+                  await handleSave();
+                  setShowSplash(true);
+                }}
+              >
+                <Save size={13} /> Save &amp; Continue
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
