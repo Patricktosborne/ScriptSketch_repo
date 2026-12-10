@@ -96,6 +96,8 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
   const [query, setQuery] = useState('');
   const [selectedSceneStarts, setSelectedSceneStarts] = useState<Set<number>>(new Set());
   const [lastSelectedIdx, setLastSelectedIdx] = useState<number | null>(null);
+  const workAreaAnchorRef = useRef<{ startIndex: number; endIndex: number } | null>(null);
+  const preClickWorkAreaRef = useRef<{ range: WorkingSectionRange; time: number } | null>(null);
   const [seqInput, setSeqInput] = useState<string>('');
   const [isRailHovered, setIsRailHovered] = useState(false);
 
@@ -432,11 +434,52 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
           setDropTargetSceneStart(null);
         }}
         onClick={(e) => {
-          if (e.shiftKey || e.ctrlKey || e.metaKey) {
+          e.stopPropagation();
+          if (e.ctrlKey || e.metaKey) {
             toggleSceneSelect(scene, listIndex, e);
             return;
           }
-          onJumpToPanel(scene.panelIndex);
+          if (e.shiftKey) {
+            // Shift-click extends the current Working Area to include everything between the anchor/current work area and this scene!
+            const anchor =
+              workAreaAnchorRef.current ||
+              (workingSection
+                ? { startIndex: workingSection.startIndex, endIndex: workingSection.endIndex }
+                : null);
+            const nextStart = anchor ? Math.min(anchor.startIndex, scene.panelIndex) : scene.panelIndex;
+            const nextEnd = anchor ? Math.max(anchor.endIndex, scene.endPanelIndex) : scene.endPanelIndex;
+            onSetWorkingSection({ startIndex: nextStart, endIndex: nextEnd });
+            toggleSceneSelect(scene, listIndex, e);
+            return;
+          }
+          // Preserve multi-scene working area briefly so double-clicking inside it enters Draw Mode at the work area's first panel
+          if (
+            workingSection &&
+            scene.panelIndex >= workingSection.startIndex &&
+            scene.endPanelIndex <= workingSection.endIndex
+          ) {
+            preClickWorkAreaRef.current = { range: workingSection, time: performance.now() };
+          } else {
+            preClickWorkAreaRef.current = null;
+          }
+          workAreaAnchorRef.current = { startIndex: scene.panelIndex, endIndex: scene.endPanelIndex };
+          setSelectedSceneStarts(new Set([scene.panelIndex]));
+          setLastSelectedIdx(listIndex);
+          onSetWorkingSection({ startIndex: scene.panelIndex, endIndex: scene.endPanelIndex });
+        }}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          const preserved =
+            preClickWorkAreaRef.current && performance.now() - preClickWorkAreaRef.current.time < 450
+              ? preClickWorkAreaRef.current.range
+              : null;
+          preClickWorkAreaRef.current = null;
+          const targetRange = preserved || workingSection || {
+            startIndex: scene.panelIndex,
+            endIndex: scene.endPanelIndex,
+          };
+          onSetWorkingSection(targetRange);
+          onJumpToPanel(targetRange.startIndex);
           onClose();
         }}
         style={{
@@ -769,6 +812,53 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
                 return (
                   <div
                     key={`seq-bubble-${seqCode}-${gIdx}`}
+                    onClick={(e) => {
+                      // Clicking the sequence bubble selects the entire sequence as the current Working Area
+                      // Shift-click adds everything between the anchor/current work area and this sequence
+                      const firstP = group.scenes[0].panelIndex;
+                      const lastP = group.scenes[group.scenes.length - 1].endPanelIndex;
+                      if (e.shiftKey) {
+                        const anchor =
+                          workAreaAnchorRef.current ||
+                          (workingSection
+                            ? { startIndex: workingSection.startIndex, endIndex: workingSection.endIndex }
+                            : null);
+                        const nextStart = anchor ? Math.min(anchor.startIndex, firstP) : firstP;
+                        const nextEnd = anchor ? Math.max(anchor.endIndex, lastP) : lastP;
+                        onSetWorkingSection({ startIndex: nextStart, endIndex: nextEnd });
+                        return;
+                      }
+                      if (
+                        workingSection &&
+                        firstP >= workingSection.startIndex &&
+                        lastP <= workingSection.endIndex
+                      ) {
+                        preClickWorkAreaRef.current = { range: workingSection, time: performance.now() };
+                      } else {
+                        preClickWorkAreaRef.current = null;
+                      }
+                      workAreaAnchorRef.current = { startIndex: firstP, endIndex: lastP };
+                      setSelectedSceneStarts(new Set(group.scenes.map((s) => s.panelIndex)));
+                      onSetWorkingSection({ startIndex: firstP, endIndex: lastP });
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      const firstP = group.scenes[0].panelIndex;
+                      const lastP = group.scenes[group.scenes.length - 1].endPanelIndex;
+                      const preserved =
+                        preClickWorkAreaRef.current &&
+                        performance.now() - preClickWorkAreaRef.current.time < 450
+                          ? preClickWorkAreaRef.current.range
+                          : null;
+                      preClickWorkAreaRef.current = null;
+                      const targetRange = preserved || workingSection || {
+                        startIndex: firstP,
+                        endIndex: lastP,
+                      };
+                      onSetWorkingSection(targetRange);
+                      onJumpToPanel(targetRange.startIndex);
+                      onClose();
+                    }}
                     style={{
                       borderRadius: 20,
                       border: `2px solid ${accent.border}`,
@@ -778,6 +868,7 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
                       flexDirection: 'column',
                       gap: 6,
                       boxShadow: '0 6px 20px rgba(0, 0, 0, 0.28)',
+                      cursor: 'pointer',
                     }}
                   >
                     <div
@@ -802,11 +893,52 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
                             setDraggingSeqCode(null);
                             setDropTargetSceneStart(null);
                           }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const firstP = group.scenes[0].panelIndex;
+                            const lastP = group.scenes[group.scenes.length - 1].endPanelIndex;
+                            if (e.shiftKey) {
+                              const anchor =
+                                workAreaAnchorRef.current ||
+                                (workingSection
+                                  ? { startIndex: workingSection.startIndex, endIndex: workingSection.endIndex }
+                                  : null);
+                              onSetWorkingSection({
+                                startIndex: anchor ? Math.min(anchor.startIndex, firstP) : firstP,
+                                endIndex: anchor ? Math.max(anchor.endIndex, lastP) : lastP,
+                              });
+                              return;
+                            }
+                            if (
+                              workingSection &&
+                              firstP >= workingSection.startIndex &&
+                              lastP <= workingSection.endIndex
+                            ) {
+                              preClickWorkAreaRef.current = { range: workingSection, time: performance.now() };
+                            } else {
+                              preClickWorkAreaRef.current = null;
+                            }
+                            workAreaAnchorRef.current = { startIndex: firstP, endIndex: lastP };
+                            setSelectedSceneStarts(new Set(group.scenes.map((s) => s.panelIndex)));
+                            onSetWorkingSection({ startIndex: firstP, endIndex: lastP });
+                          }}
                           onDoubleClick={(e) => {
                             e.stopPropagation();
                             const firstP = group.scenes[0].panelIndex;
                             const lastP = group.scenes[group.scenes.length - 1].endPanelIndex;
-                            onSetWorkingSection({ startIndex: firstP, endIndex: lastP });
+                            const preserved =
+                              preClickWorkAreaRef.current &&
+                              performance.now() - preClickWorkAreaRef.current.time < 450
+                                ? preClickWorkAreaRef.current.range
+                                : null;
+                            preClickWorkAreaRef.current = null;
+                            const targetRange = preserved || workingSection || {
+                              startIndex: firstP,
+                              endIndex: lastP,
+                            };
+                            onSetWorkingSection(targetRange);
+                            onJumpToPanel(targetRange.startIndex);
+                            onClose();
                           }}
                           className="font-script"
                           style={{
@@ -833,7 +965,11 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
                         </span>
                       </div>
 
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <div
+                        style={{ display: 'flex', alignItems: 'center', gap: 4 }}
+                        onClick={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           className="ss-btn"
                           style={{ padding: '2px 5px', fontSize: 10.5 }}
