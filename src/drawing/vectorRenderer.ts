@@ -560,7 +560,7 @@ function buildCharcoalBins(stroke: VectorStroke): CachedCharcoalMesh | null {
   for (let i = 0; i < n; i++) {
     const p = samples[i].pressure;
     sumP += p;
-    const w = Math.max(3.0, stroke.size * (0.48 + Math.pow(p, 0.55) * 1.1));
+    const w = computePressureStrokeWidth(stroke, p, 3.0, true);
     hwArr[i] = w * 0.5;
     alphaArr[i] = Math.max(0.08, Math.min(1, 0.08 + Math.pow(p, 0.95) * 0.92));
 
@@ -775,6 +775,33 @@ function drawCharcoalStroke(
 }
 
 /**
+ * Compute stroke width for a given pen pressure in [0, 1].
+ * When minSize & maxSize are defined, p=0 -> minSize, p=0.5 -> base size (middle), p=1 -> maxSize.
+ */
+function computePressureStrokeWidth(
+  stroke: VectorStroke,
+  pressure: number,
+  minFloor: number,
+  isCharcoal = false
+): number {
+  const p = Number.isFinite(pressure) ? Math.max(0, Math.min(1, pressure)) : 0.5;
+  if (stroke.minSize !== undefined && stroke.maxSize !== undefined) {
+    const minS = Math.max(0.5, stroke.minSize);
+    const baseS = Math.max(minS, stroke.size);
+    const maxS = Math.max(baseS, stroke.maxSize);
+    const w =
+      p <= 0.5
+        ? minS + (baseS - minS) * (p * 2)
+        : baseS + (maxS - baseS) * ((p - 0.5) * 2);
+    return Math.max(0.5, w);
+  }
+  const safeP = Math.max(0.05, p);
+  return isCharcoal
+    ? Math.max(minFloor, stroke.size * (0.48 + Math.pow(safeP, 0.55) * 1.1))
+    : Math.max(minFloor, stroke.size * (0.35 + Math.pow(safeP, 0.55) * 1.05));
+}
+
+/**
  * Draw a single variable-width or uniform-width vector stroke onto a 2D canvas context.
  */
 export function drawVectorStroke(
@@ -794,7 +821,10 @@ export function drawVectorStroke(
 
   if (pts.length === 1) {
     const p = pts[0];
-    const r = Math.max(0.8, (stroke.size * (stroke.pressureEnabled ? 0.25 + p.pressure * 0.95 : 1)) / 2);
+    const w = stroke.pressureEnabled
+      ? computePressureStrokeWidth(stroke, p.pressure, 1.6)
+      : stroke.size;
+    const r = Math.max(0.8, w / 2);
     ctx.fillStyle = color;
     ctx.beginPath();
     ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
@@ -822,17 +852,12 @@ export function drawVectorStroke(
   }
 
   // Pressure-sensitive variable-width smooth quadratic Bézier segments
-  // Tuned with a fuller pressure curve (0.35 + p^0.55 * 1.05) so Apple Pencil & Wacom
-  // produce consistent, confident line weights with zero stutter or faceting!
   ctx.save();
   ctx.strokeStyle = color;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  const getWidth = (pressure: number) => {
-    const p = Number.isFinite(pressure) ? Math.max(0.05, Math.min(1, pressure)) : 0.6;
-    return Math.max(1.6, stroke.size * (0.35 + Math.pow(p, 0.55) * 1.05));
-  };
+  const getWidth = (pressure: number) => computePressureStrokeWidth(stroke, pressure, 1.6);
 
   if (pts.length === 2) {
     const a = pts[0];

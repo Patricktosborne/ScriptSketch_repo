@@ -35,6 +35,8 @@ interface VectorCanvasProps {
   tool: ToolType;
   color: string;
   brushSize: number;
+  brushMinSize?: number;
+  brushMaxSize?: number;
   smoothing: number;
   fillOpacity?: number;
   pressureEnabled: boolean;
@@ -105,6 +107,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   tool,
   color,
   brushSize,
+  brushMinSize,
+  brushMaxSize,
   smoothing,
   fillOpacity = 1,
   pressureEnabled,
@@ -1106,6 +1110,9 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       points: [p],
       color,
       size: brushSize,
+      ...(brushMinSize !== undefined && brushMaxSize !== undefined
+        ? { minSize: brushMinSize, maxSize: brushMaxSize }
+        : {}),
       pressureEnabled,
     };
     render();

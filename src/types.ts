@@ -64,7 +64,11 @@ export interface VectorStroke {
   brushType?: BrushKind;
   points: VectorPoint[];
   color: string;
-  size: number; // logical stroke width
+  size: number; // logical base (middle) stroke width
+  /** Optional smallest stroke width at minimum pen pressure */
+  minSize?: number;
+  /** Optional largest stroke width at maximum pen pressure */
+  maxSize?: number;
   pressureEnabled: boolean;
 }
 
@@ -315,6 +319,10 @@ export function evaluatePressureCurve(rawPressure: number, curve?: PressureCurve
 export interface ToolPreset {
   color: string;
   size: number;
+  /** Optional smallest stroke width at minimum pen pressure (<= size) */
+  minSize?: number;
+  /** Optional largest stroke width at maximum pen pressure (>= size) */
+  maxSize?: number;
   smoothing: number;
   opacity?: number; // 0.05..1.0 (used by lasso-fill, gradient-lasso, and paint-bucket)
 }
@@ -323,8 +331,8 @@ export type ProjectToolSettings = Record<DrawingToolId, ToolPreset>;
 
 export function createDefaultToolSettings(palette: ProjectPalette = DEFAULT_PALETTE): ProjectToolSettings {
   return {
-    pen: { color: palette.greys[0], size: 6, smoothing: 3, opacity: 1 },
-    charcoal: { color: palette.greys[3], size: 18, smoothing: 2, opacity: 1 },
+    pen: { color: palette.greys[0], size: 6, minSize: 2, maxSize: 10, smoothing: 3, opacity: 1 },
+    charcoal: { color: palette.greys[3], size: 18, minSize: 8, maxSize: 28, smoothing: 2, opacity: 1 },
     'lasso-fill': { color: palette.greys[3], size: 6, smoothing: 3, opacity: 1 },
     'gradient-lasso': { color: '#ffffff', size: 6, smoothing: 3, opacity: 1 },
     'paint-bucket': { color: palette.greys[3], size: 6, smoothing: 3, opacity: 1 },

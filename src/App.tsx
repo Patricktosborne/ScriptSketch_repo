@@ -307,11 +307,28 @@ export const App: React.FC = () => {
   const currentToolPreset = toolSettings[activeDrawingTool];
   const color = currentToolPreset.color;
   const brushSize = currentToolPreset.size;
+  const brushMinSize =
+    currentToolPreset.minSize !== undefined
+      ? Math.max(0.5, Math.min(brushSize, currentToolPreset.minSize))
+      : Math.max(1, Math.round(brushSize * 0.35));
+  const brushMaxSize =
+    currentToolPreset.maxSize !== undefined
+      ? Math.max(brushSize, currentToolPreset.maxSize)
+      : Math.max(brushSize, Math.round(brushSize * 1.65));
   const smoothing = currentToolPreset.smoothing;
   const fillOpacity = currentToolPreset.opacity ?? 1;
 
   const updateActiveToolSetting = useCallback(
-    (patch: Partial<{ color: string; size: number; smoothing: number; opacity: number }>) => {
+    (
+      patch: Partial<{
+        color: string;
+        size: number;
+        minSize: number;
+        maxSize: number;
+        smoothing: number;
+        opacity: number;
+      }>
+    ) => {
       setProject((proj) => {
         const defaults = createDefaultToolSettings(proj.palette);
         const existing = proj.toolSettings || defaults;
@@ -336,8 +353,30 @@ export const App: React.FC = () => {
     [updateActiveToolSetting]
   );
   const setBrushSize = useCallback(
-    (nextSize: number) => updateActiveToolSetting({ size: nextSize }),
-    [updateActiveToolSetting]
+    (nextSize: number) => {
+      const clamped = Math.max(1, Math.min(80, Math.round(nextSize)));
+      const prevBase = Math.max(1, brushSize);
+      const minRatio = Math.max(0.05, Math.min(1, brushMinSize / prevBase));
+      const maxRatio = Math.max(1, brushMaxSize / prevBase);
+      const nextMin = Math.max(0.5, Math.min(clamped, Math.round(clamped * minRatio * 2) / 2));
+      const nextMax = Math.max(clamped, Math.min(160, Math.round(clamped * maxRatio * 2) / 2));
+      updateActiveToolSetting({ size: clamped, minSize: nextMin, maxSize: nextMax });
+    },
+    [brushSize, brushMinSize, brushMaxSize, updateActiveToolSetting]
+  );
+  const setBrushMinSize = useCallback(
+    (nextMin: number) => {
+      const clamped = Math.max(0.5, Math.min(brushSize, Math.round(nextMin * 2) / 2));
+      updateActiveToolSetting({ minSize: clamped });
+    },
+    [brushSize, updateActiveToolSetting]
+  );
+  const setBrushMaxSize = useCallback(
+    (nextMax: number) => {
+      const clamped = Math.max(brushSize, Math.min(160, Math.round(nextMax * 2) / 2));
+      updateActiveToolSetting({ maxSize: clamped });
+    },
+    [brushSize, updateActiveToolSetting]
   );
   const setSmoothing = useCallback(
     (nextSmoothing: number) => updateActiveToolSetting({ smoothing: nextSmoothing }),
@@ -370,32 +409,6 @@ export const App: React.FC = () => {
       // ignore
     }
   }, []);
-  const [brushSizeRange, setBrushSizeRangeState] = useState<{ min: number; max: number }>(() => {
-    try {
-      const raw = localStorage.getItem('scriptsketch_brush_size_range_v1');
-      if (raw) {
-        const parsed = JSON.parse(raw) as { min: number; max: number };
-        if (typeof parsed.min === 'number' && typeof parsed.max === 'number' && parsed.max > parsed.min) {
-          return {
-            min: Math.max(1, Math.min(100, Math.round(parsed.min))),
-            max: Math.max(2, Math.min(200, Math.round(parsed.max))),
-          };
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return { min: 1, max: 40 };
-  });
-  const setBrushSizeRange = useCallback((next: { min: number; max: number }) => {
-    setBrushSizeRangeState(next);
-    try {
-      localStorage.setItem('scriptsketch_brush_size_range_v1', JSON.stringify(next));
-    } catch {
-      // ignore
-    }
-  }, []);
-  const [showSizeMinMax, setShowSizeMinMax] = useState(false);
   const [onionSkin, setOnionSkin] = useState<OnionSkinSettings>(DEFAULT_ONION_SKIN);
 
   // Viewport & selection
@@ -3065,6 +3078,8 @@ export const App: React.FC = () => {
           tool={tool}
           color={color}
           brushSize={brushSize}
+          brushMinSize={brushMinSize}
+          brushMaxSize={brushMaxSize}
           smoothing={smoothing}
           fillOpacity={fillOpacity}
           pressureEnabled={pressureEnabled}
@@ -3831,106 +3846,95 @@ export const App: React.FC = () => {
                       <span style={{ fontSize: 10.5, color: '#bdbdbd', whiteSpace: 'nowrap' }}>Size</span>
                       <input
                         type="range"
-                        min={brushSizeRange.min}
-                        max={brushSizeRange.max}
+                        min={1}
+                        max={60}
                         step={1}
-                        value={Math.max(brushSizeRange.min, Math.min(brushSizeRange.max, brushSize))}
-                        onChange={(e) =>
-                          setBrushSize(
-                            Math.max(brushSizeRange.min, Math.min(brushSizeRange.max, Number(e.target.value)))
-                          )
-                        }
-                        style={{ flex: 1, minWidth: 80 }}
-                      />
-                      <input
-                        type="number"
-                        className="ss-input"
-                        min={brushSizeRange.min}
-                        max={brushSizeRange.max}
-                        step={1}
-                        value={brushSize}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          if (!Number.isNaN(v)) {
-                            setBrushSize(Math.max(brushSizeRange.min, Math.min(brushSizeRange.max, v)));
-                          }
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === 'Escape') setShowSizePopover(false);
-                        }}
-                        style={{ width: 46, textAlign: 'right', padding: '2px 4px', fontSize: 11 }}
+                        value={Math.max(1, Math.min(60, brushSize))}
+                        onChange={(e) => setBrushSize(Number(e.target.value))}
+                        style={{ flex: 1, minWidth: 96 }}
                       />
                     </div>
 
-                    {/* Optional Min / Max Scale Bounds */}
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <button
-                        type="button"
-                        className="ss-btn"
-                        onClick={() => setShowSizeMinMax((v) => !v)}
-                        style={{
-                          fontSize: 9.5,
-                          padding: '2px 6px',
-                          color: '#a3a3a3',
-                        }}
-                      >
-                        Min / Max ({brushSizeRange.min}–{brushSizeRange.max}px) {showSizeMinMax ? '▴' : '▾'}
-                      </button>
+                    {/* Min — Base (middle) — Max brush width in px */}
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 1fr 1fr',
+                        gap: 6,
+                        paddingTop: 4,
+                        borderTop: '1px solid rgba(255,255,255,0.08)',
+                      }}
+                    >
+                      <label style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
+                        <span style={{ fontSize: 9, color: '#999999', textTransform: 'uppercase' }}>Min</span>
+                        <input
+                          type="number"
+                          className="ss-input"
+                          min={0.5}
+                          max={brushSize}
+                          step={0.5}
+                          value={brushMinSize}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            if (!Number.isNaN(v)) setBrushMinSize(v);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === 'Escape') setShowSizePopover(false);
+                          }}
+                          style={{ width: '100%', textAlign: 'center', padding: '2px 3px', fontSize: 11 }}
+                          title="Smallest brush width at light pressure (px)"
+                        />
+                      </label>
+                      <label style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
+                        <span style={{ fontSize: 9, color: '#e5e5e5', fontWeight: 700, textTransform: 'uppercase' }}>
+                          Base
+                        </span>
+                        <input
+                          type="number"
+                          className="ss-input"
+                          min={1}
+                          max={80}
+                          step={1}
+                          value={brushSize}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            if (!Number.isNaN(v)) setBrushSize(v);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === 'Escape') setShowSizePopover(false);
+                          }}
+                          style={{
+                            width: '100%',
+                            textAlign: 'center',
+                            padding: '2px 3px',
+                            fontSize: 11,
+                            fontWeight: 700,
+                            borderColor: 'rgba(56, 189, 248, 0.5)',
+                          }}
+                          title="Base (middle) brush width (px)"
+                        />
+                      </label>
+                      <label style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
+                        <span style={{ fontSize: 9, color: '#999999', textTransform: 'uppercase' }}>Max</span>
+                        <input
+                          type="number"
+                          className="ss-input"
+                          min={brushSize}
+                          max={160}
+                          step={0.5}
+                          value={brushMaxSize}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            if (!Number.isNaN(v)) setBrushMaxSize(v);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === 'Escape') setShowSizePopover(false);
+                          }}
+                          style={{ width: '100%', textAlign: 'center', padding: '2px 3px', fontSize: 11 }}
+                          title="Biggest brush width at full pressure (px)"
+                        />
+                      </label>
                     </div>
-
-                    {showSizeMinMax && (
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 8,
-                          paddingTop: 2,
-                          borderTop: '1px solid rgba(255,255,255,0.08)',
-                        }}
-                      >
-                        <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10.5, color: '#bdbdbd' }}>
-                          <span>Min</span>
-                          <input
-                            type="number"
-                            className="ss-input"
-                            min={1}
-                            max={Math.max(1, brushSizeRange.max - 1)}
-                            step={1}
-                            value={brushSizeRange.min}
-                            onChange={(e) => {
-                              const v = Number(e.target.value);
-                              if (!Number.isNaN(v)) {
-                                const nextMin = Math.max(1, Math.min(brushSizeRange.max - 1, Math.round(v)));
-                                setBrushSizeRange({ min: nextMin, max: brushSizeRange.max });
-                                if (brushSize < nextMin) setBrushSize(nextMin);
-                              }
-                            }}
-                            style={{ width: 48, textAlign: 'right', padding: '2px 4px', fontSize: 10.5 }}
-                          />
-                        </label>
-                        <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10.5, color: '#bdbdbd' }}>
-                          <span>Max</span>
-                          <input
-                            type="number"
-                            className="ss-input"
-                            min={brushSizeRange.min + 1}
-                            max={200}
-                            step={1}
-                            value={brushSizeRange.max}
-                            onChange={(e) => {
-                              const v = Number(e.target.value);
-                              if (!Number.isNaN(v)) {
-                                const nextMax = Math.max(brushSizeRange.min + 1, Math.min(200, Math.round(v)));
-                                setBrushSizeRange({ min: brushSizeRange.min, max: nextMax });
-                                if (brushSize > nextMax) setBrushSize(nextMax);
-                              }
-                            }}
-                            style={{ width: 52, textAlign: 'right', padding: '2px 4px', fontSize: 10.5 }}
-                          />
-                        </label>
-                      </div>
-                    )}
                   </>
                 )}
               </div>
@@ -5371,6 +5375,8 @@ export const App: React.FC = () => {
           tool={tool}
           color={color}
           brushSize={brushSize}
+          brushMinSize={brushMinSize}
+          brushMaxSize={brushMaxSize}
           smoothing={smoothing}
           fillOpacity={fillOpacity}
           pressureEnabled={pressureEnabled}

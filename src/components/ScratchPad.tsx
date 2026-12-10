@@ -19,6 +19,8 @@ interface ScratchPadProps {
   tool: ToolType;
   color: string;
   brushSize: number;
+  brushMinSize?: number;
+  brushMaxSize?: number;
   smoothing: number;
   fillOpacity: number;
   pressureEnabled: boolean;
@@ -37,6 +39,8 @@ export const ScratchPad: React.FC<ScratchPadProps> = ({
   tool,
   color,
   brushSize,
+  brushMinSize,
+  brushMaxSize,
   smoothing,
   fillOpacity,
   pressureEnabled,
@@ -252,6 +256,8 @@ export const ScratchPad: React.FC<ScratchPadProps> = ({
           tool={tool}
           color={color}
           brushSize={brushSize}
+          brushMinSize={brushMinSize}
+          brushMaxSize={brushMaxSize}
           smoothing={smoothing}
           fillOpacity={fillOpacity}
           pressureEnabled={pressureEnabled}
