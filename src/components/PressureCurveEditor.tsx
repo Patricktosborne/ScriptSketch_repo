@@ -3,7 +3,6 @@ import { DEFAULT_PRESSURE_CURVE, PressureCurve } from '../types';
 
 interface PressureCurveEditorProps {
   enabled: boolean;
-  onToggleEnabled: (enabled: boolean) => void;
   curve: PressureCurve;
   onChangeCurve: (next: PressureCurve) => void;
 }
@@ -47,7 +46,6 @@ function toSvgY(ny: number): number {
 
 export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({
   enabled,
-  onToggleEnabled,
   curve,
   onChangeCurve,
 }) => {
@@ -132,21 +130,19 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({
         fontSize: 11.5,
       }}
     >
-      <label
+      <div
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          fontWeight: 600,
+          fontWeight: 700,
+          fontSize: 11,
+          color: '#e5e5e5',
         }}
       >
-        <span>Pen Pressure</span>
-        <input
-          type="checkbox"
-          checked={enabled}
-          onChange={(e) => onToggleEnabled(e.target.checked)}
-        />
-      </label>
+        <span>Pressure Curve</span>
+        <span style={{ fontSize: 9.5, color: '#38bdf8' }}>ON</span>
+      </div>
 
       {/* Interactive 2D Pressure Curve Graph */}
       <svg

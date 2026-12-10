@@ -50,6 +50,9 @@ interface GridViewProps {
   aspectRatio: number;
   canvasBgColor?: string;
   paintBucketGapSensitivity?: number;
+  activeLayer?: 'background' | 'character' | 'sketch';
+  sketchLayerEnabled?: boolean;
+  sketchLayerOpacity?: number;
   characterColors: Record<string, string>;
   /** Optional active Working Section bounds — restricts Grid View to only load this section of a long script */
   sectionRange?: { startIndex: number; endIndex: number } | null;
@@ -98,6 +101,9 @@ export const GridView: React.FC<GridViewProps> = ({
   aspectRatio,
   canvasBgColor,
   paintBucketGapSensitivity = 4,
+  activeLayer = 'character',
+  sketchLayerEnabled = false,
+  sketchLayerOpacity = 0.35,
   characterColors,
   sectionRange = null,
   neighborRadius,
@@ -223,6 +229,17 @@ export const GridView: React.FC<GridViewProps> = ({
     tool === 'select'
       ? tool
       : 'pen';
+
+  const effectiveLayer: 'background' | 'character' | 'sketch' =
+    activeLayer === 'sketch' && !sketchLayerEnabled ? 'character' : activeLayer;
+  const getLayerElements = useCallback(
+    (panel: StoryboardPanel): VectorElement[] => {
+      if (effectiveLayer === 'background') return panel.backgroundElements || [];
+      if (effectiveLayer === 'sketch') return panel.sketchElements || [];
+      return panel.elements;
+    },
+    [effectiveLayer]
+  );
 
   // Compute human-readable shot numbers (SHOT 01, SHOT 02...) for panels with a shotId
   const shotNumberById = useMemo(() => {
@@ -924,7 +941,7 @@ export const GridView: React.FC<GridViewProps> = ({
           onBatchUpdatePanels([
             {
               panelId: p.id,
-              elements: p.elements.filter((el) => !gridVectorSel.ids.has(el.id)),
+              elements: getLayerElements(p).filter((el) => !gridVectorSel.ids.has(el.id)),
             },
           ]);
           setGridVectorSel(null);
@@ -960,10 +977,11 @@ export const GridView: React.FC<GridViewProps> = ({
           const hitTol = Math.max(14, 14 / Math.max(0.05, scale));
           const latestPanel = panelsRef.current.find((p) => p.id === panel.id);
           if (!latestPanel) return;
+          const latestLayerEls = getLayerElements(latestPanel);
           const lockedType = shiftHeld ? shiftEraseFilterRef.current : null;
           const candidates = lockedType
-            ? latestPanel.elements.filter((item) => getEraseCategory(item) === lockedType)
-            : latestPanel.elements;
+            ? latestLayerEls.filter((item) => getEraseCategory(item) === lockedType)
+            : latestLayerEls;
           const hitId = hitTestVectorElement(candidates, wx, wy, hitTol);
           if (hitId) {
             if (shiftHeld && shiftEraseFilterRef.current === null) {
@@ -973,7 +991,7 @@ export const GridView: React.FC<GridViewProps> = ({
             onBatchUpdatePanels([
               {
                 panelId: latestPanel.id,
-                elements: latestPanel.elements.filter((e) => e.id !== hitId),
+                elements: latestLayerEls.filter((e) => e.id !== hitId),
               },
             ]);
           }
@@ -1247,7 +1265,7 @@ export const GridView: React.FC<GridViewProps> = ({
       );
       if (fillEl) {
         onBatchUpdatePanels([
-          { panelId: hitPanel.panel.id, elements: [...hitPanel.panel.elements, fillEl] },
+          { panelId: hitPanel.panel.id, elements: [...getLayerElements(hitPanel.panel), fillEl] },
         ]);
       }
       return;
@@ -1701,7 +1719,7 @@ export const GridView: React.FC<GridViewProps> = ({
         };
         batchUpdates.push({
           panelId: latestPanel.id,
-          elements: [...latestPanel.elements, newFill],
+          elements: [...getLayerElements(latestPanel), newFill],
         });
       } else if (activeDrawTool === 'pen' || activeDrawTool === 'charcoal') {
         const finalPoints =
@@ -1717,7 +1735,7 @@ export const GridView: React.FC<GridViewProps> = ({
         };
         batchUpdates.push({
           panelId: latestPanel.id,
-          elements: [...latestPanel.elements, newStroke],
+          elements: [...getLayerElements(latestPanel), newStroke],
         });
       }
     }
@@ -2393,6 +2411,9 @@ export const GridView: React.FC<GridViewProps> = ({
                                       <PanelThumbnail
                                         elements={panel.elements}
                                         backgroundElements={panel.backgroundElements}
+                                        sketchElements={panel.sketchElements}
+                                        sketchLayerEnabled={sketchLayerEnabled}
+                                        sketchLayerOpacity={sketchLayerOpacity}
                                         aspectRatio={aspectRatio}
                                         canvasBgColor={panel.bgColor || canvasBgColor}
                                         width={560}

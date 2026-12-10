@@ -3970,17 +3970,26 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
 
           <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
 
-          {/* Pressure Sensitivity & Interactive Pressure Curve Popover */}
+          {/* Pressure Sensitivity Toggle (click to turn ON/OFF; opens Pressure Curve when turned ON; right-click to open curve) */}
           <div ref={pressurePopoverWrapRef} style={{ position: 'relative' }}>
             <button
               type="button"
-              className={`ss-btn ${pressureEnabled || showPressurePopover ? 'ss-btn-active' : ''}`}
+              className={`ss-btn ${pressureEnabled ? 'ss-btn-active' : ''}`}
               onClick={() => {
                 setShowSizePopover(false);
                 setShowSmoothPopover(false);
-                setShowPressurePopover((v) => !v);
+                const nextEnabled = !pressureEnabled;
+                setPressureEnabled(nextEnabled);
+                setShowPressurePopover(nextEnabled);
               }}
-              title={`Pen Pressure (${pressureEnabled ? 'ON' : 'OFF'}) — click to edit Pressure Curve`}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setShowSizePopover(false);
+                setShowSmoothPopover(false);
+                setPressureEnabled(true);
+                setShowPressurePopover(true);
+              }}
+              title={`Pen Pressure: ${pressureEnabled ? 'ON' : 'OFF'} — click to toggle (opens Pressure Curve when ON; right-click to edit curve)`}
               style={{
                 fontSize: 9.5,
                 fontWeight: 700,
@@ -3990,10 +3999,9 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             >
               Pressure
             </button>
-            {showPressurePopover && (
+            {showPressurePopover && pressureEnabled && (
               <PressureCurveEditor
                 enabled={pressureEnabled}
-                onToggleEnabled={setPressureEnabled}
                 curve={pressureCurve}
                 onChangeCurve={setPressureCurve}
               />
@@ -4262,181 +4270,177 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             )}
           </div>
 
-          {/* DRAW LAYERS (Top to Bottom): Sketch -> Character -> Background */}
-          {!showGridView && (
-            <>
-              <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
-              <span
+          {/* DRAW LAYERS (Top to Bottom): Sketch -> Character -> Background — exposed in both Draw & Grid Mode! */}
+          <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
+          <span
+            style={{
+              fontSize: 8.5,
+              fontWeight: 700,
+              color: '#8f8f8f',
+              textTransform: 'uppercase',
+              letterSpacing: '0.04em',
+              userSelect: 'none',
+            }}
+          >
+            Layers
+          </span>
+
+          {/* Sketch Mode Layer (ALWAYS on top — faded overlay over Character across all frames) */}
+          <div ref={sketchPopoverWrapRef} style={{ position: 'relative' }}>
+            <button
+              className={`ss-btn ${
+                activeDrawLayer === 'sketch' || project.sketchModeEnabled ? 'ss-btn-active' : ''
+              }`}
+              onClick={() => {
+                if (project.sketchModeEnabled) {
+                  setActiveDrawLayer('sketch');
+                }
+                setShowSketchPopover((v) => !v);
+              }}
+              title="Sketch Layer / Sketch Mode (always on top, faded overlay across all frames)"
+              style={{ padding: '4px 5px', position: 'relative' }}
+            >
+              <Pencil size={14} />
+              {project.sketchModeEnabled && (
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: 2,
+                    right: 2,
+                    width: 5,
+                    height: 5,
+                    borderRadius: '50%',
+                    background: activeDrawLayer === 'sketch' ? '#fde047' : '#a3a3a3',
+                  }}
+                />
+              )}
+            </button>
+            {showSketchPopover && currentPanel && (
+              <div
+                className="ss-panel-bar"
                 style={{
-                  fontSize: 8.5,
-                  fontWeight: 700,
-                  color: '#8f8f8f',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.04em',
-                  userSelect: 'none',
+                  position: 'absolute',
+                  right: 'calc(100% + 10px)',
+                  top: -12,
+                  width: 244,
+                  borderRadius: 9,
+                  padding: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                  boxShadow: '0 14px 36px rgba(0,0,0,0.6)',
+                  zIndex: 60,
+                  fontSize: 12,
                 }}
               >
-                Layers
-              </span>
-
-              {/* Sketch Mode Layer (ALWAYS on top — faded overlay over Character across all frames) */}
-              <div ref={sketchPopoverWrapRef} style={{ position: 'relative' }}>
-                <button
-                  className={`ss-btn ${
-                    activeDrawLayer === 'sketch' || project.sketchModeEnabled ? 'ss-btn-active' : ''
-                  }`}
-                  onClick={() => {
-                    if (project.sketchModeEnabled) {
-                      setActiveDrawLayer('sketch');
-                    }
-                    setShowSketchPopover((v) => !v);
-                  }}
-                  title="Sketch Layer / Sketch Mode (always on top, faded overlay across all frames)"
-                  style={{ padding: '4px 5px', position: 'relative' }}
-                >
-                  <Pencil size={14} />
-                  {project.sketchModeEnabled && (
-                    <span
-                      style={{
-                        position: 'absolute',
-                        top: 2,
-                        right: 2,
-                        width: 5,
-                        height: 5,
-                        borderRadius: '50%',
-                        background: activeDrawLayer === 'sketch' ? '#fde047' : '#a3a3a3',
-                      }}
-                    />
-                  )}
-                </button>
-                {showSketchPopover && currentPanel && (
-                  <div
-                    className="ss-panel-bar"
-                    style={{
-                      position: 'absolute',
-                      right: 'calc(100% + 10px)',
-                      top: -12,
-                      width: 244,
-                      borderRadius: 9,
-                      padding: 12,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 10,
-                      boxShadow: '0 14px 36px rgba(0,0,0,0.6)',
-                      zIndex: 60,
-                      fontSize: 12,
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span>Sketch Mode (All Frames)</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(project.sketchModeEnabled)}
+                    onChange={(e) => {
+                      const enabled = e.target.checked;
+                      setProject((proj) => ({
+                        ...proj,
+                        sketchModeEnabled: enabled,
+                        sketchLayerOpacity: proj.sketchLayerOpacity ?? 0.35,
+                      }));
+                      if (enabled) setActiveDrawLayer('sketch');
+                      else if (activeDrawLayer === 'sketch') setActiveDrawLayer('character');
                     }}
-                  >
-                    <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <span>Sketch Mode (All Frames)</span>
+                  />
+                </label>
+
+                {project.sketchModeEnabled && (
+                  <>
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 1fr 1fr',
+                        gap: 3,
+                        background: '#161616',
+                        padding: 3,
+                        borderRadius: 7,
+                      }}
+                    >
+                      <button
+                        className={`ss-btn ${activeDrawLayer === 'sketch' ? 'ss-btn-active' : ''}`}
+                        style={{ justifyContent: 'center', fontSize: 10.5, padding: '3px 4px' }}
+                        onClick={() => setActiveDrawLayer('sketch')}
+                      >
+                        Sketch
+                      </button>
+                      <button
+                        className={`ss-btn ${activeDrawLayer === 'character' ? 'ss-btn-active' : ''}`}
+                        style={{ justifyContent: 'center', fontSize: 10.5, padding: '3px 4px' }}
+                        onClick={() => setActiveDrawLayer('character')}
+                      >
+                        Char
+                      </button>
+                      <button
+                        className={`ss-btn ${activeDrawLayer === 'background' ? 'ss-btn-active' : ''}`}
+                        style={{ justifyContent: 'center', fontSize: 10.5, padding: '3px 4px' }}
+                        onClick={() => setActiveDrawLayer('background')}
+                      >
+                        BG
+                      </button>
+                    </div>
+
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span>Sketch Opacity</span>
+                        <span>{Math.round((project.sketchLayerOpacity ?? 0.35) * 100)}%</span>
+                      </div>
                       <input
-                        type="checkbox"
-                        checked={Boolean(project.sketchModeEnabled)}
+                        type="range"
+                        min={0.1}
+                        max={1}
+                        step={0.05}
+                        value={project.sketchLayerOpacity ?? 0.35}
                         onChange={(e) => {
-                          const enabled = e.target.checked;
+                          const op = Number(e.target.value);
                           setProject((proj) => ({
                             ...proj,
-                            sketchModeEnabled: enabled,
-                            sketchLayerOpacity: proj.sketchLayerOpacity ?? 0.35,
+                            sketchLayerOpacity: op,
                           }));
-                          if (enabled) setActiveDrawLayer('sketch');
-                          else if (activeDrawLayer === 'sketch') setActiveDrawLayer('character');
                         }}
                       />
                     </label>
 
-                    {project.sketchModeEnabled && (
-                      <>
-                        <div
-                          style={{
-                            display: 'grid',
-                            gridTemplateColumns: '1fr 1fr 1fr',
-                            gap: 3,
-                            background: '#161616',
-                            padding: 3,
-                            borderRadius: 7,
-                          }}
-                        >
-                          <button
-                            className={`ss-btn ${activeDrawLayer === 'sketch' ? 'ss-btn-active' : ''}`}
-                            style={{ justifyContent: 'center', fontSize: 10.5, padding: '3px 4px' }}
-                            onClick={() => setActiveDrawLayer('sketch')}
-                          >
-                            Sketch
-                          </button>
-                          <button
-                            className={`ss-btn ${activeDrawLayer === 'character' ? 'ss-btn-active' : ''}`}
-                            style={{ justifyContent: 'center', fontSize: 10.5, padding: '3px 4px' }}
-                            onClick={() => setActiveDrawLayer('character')}
-                          >
-                            Char
-                          </button>
-                          <button
-                            className={`ss-btn ${activeDrawLayer === 'background' ? 'ss-btn-active' : ''}`}
-                            style={{ justifyContent: 'center', fontSize: 10.5, padding: '3px 4px' }}
-                            onClick={() => setActiveDrawLayer('background')}
-                          >
-                            BG
-                          </button>
-                        </div>
-
-                        <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                            <span>Sketch Opacity</span>
-                            <span>{Math.round((project.sketchLayerOpacity ?? 0.35) * 100)}%</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={0.1}
-                            max={1}
-                            step={0.05}
-                            value={project.sketchLayerOpacity ?? 0.35}
-                            onChange={(e) => {
-                              const op = Number(e.target.value);
-                              setProject((proj) => ({
-                                ...proj,
-                                sketchLayerOpacity: op,
-                              }));
-                            }}
-                          />
-                        </label>
-
-                        {(currentPanel.sketchElements?.length || 0) > 0 && (
-                          <button
-                            className="ss-btn"
-                            style={{ color: '#f87171', justifyContent: 'center' }}
-                            onClick={() => handleUpdateCurrentSketchElements([], true)}
-                          >
-                            Clear Frame Sketch
-                          </button>
-                        )}
-                      </>
+                    {(currentPanel.sketchElements?.length || 0) > 0 && (
+                      <button
+                        className="ss-btn"
+                        style={{ color: '#f87171', justifyContent: 'center' }}
+                        onClick={() => handleUpdateCurrentSketchElements([], true)}
+                      >
+                        Clear Frame Sketch
+                      </button>
                     )}
-                  </div>
+                  </>
                 )}
               </div>
+            )}
+          </div>
 
-              {/* Character Layer (primary draw layer, renders ON TOP of Background) */}
-              <button
-                className={`ss-btn ${activeDrawLayer === 'character' ? 'ss-btn-active' : ''}`}
-                onClick={() => setActiveDrawLayer('character')}
-                title="Character Layer (renders on top of Background)"
-                style={{ padding: '4px 5px' }}
-              >
-                <User size={15} />
-              </button>
+          {/* Character Layer (primary draw layer, renders ON TOP of Background) */}
+          <button
+            className={`ss-btn ${activeDrawLayer === 'character' ? 'ss-btn-active' : ''}`}
+            onClick={() => setActiveDrawLayer('character')}
+            title="Character Layer (renders on top of Background)"
+            style={{ padding: '4px 5px' }}
+          >
+            <User size={15} />
+          </button>
 
-              {/* Background Layer (renders UNDERNEATH Character) */}
-              <button
-                className={`ss-btn ${activeDrawLayer === 'background' ? 'ss-btn-active' : ''}`}
-                onClick={() => setActiveDrawLayer('background')}
-                title="Background Layer (renders underneath Character)"
-                style={{ padding: '4px 5px' }}
-              >
-                <Mountain size={15} />
-              </button>
-            </>
-          )}
+          {/* Background Layer (renders UNDERNEATH Character) */}
+          <button
+            className={`ss-btn ${activeDrawLayer === 'background' ? 'ss-btn-active' : ''}`}
+            onClick={() => setActiveDrawLayer('background')}
+            title="Background Layer (renders underneath Character)"
+            style={{ padding: '4px 5px' }}
+          >
+            <Mountain size={15} />
+          </button>
 
           {/* DRAW-MODE-ONLY TOOLS ON THE RIGHT VERTICAL TOOL BAR */}
           {!showGridView && (
@@ -5660,6 +5664,13 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           aspectRatio={aspectPreset.ratio}
           canvasBgColor={project.canvasBgColor || DEFAULT_CANVAS_BG}
           paintBucketGapSensitivity={paintBucketGapSensitivity}
+          activeLayer={
+            activeDrawLayer === 'sketch' && !project.sketchModeEnabled
+              ? 'character'
+              : activeDrawLayer
+          }
+          sketchLayerEnabled={Boolean(project.sketchModeEnabled)}
+          sketchLayerOpacity={project.sketchLayerOpacity ?? 0.35}
           characterColors={project.characterColors}
           sectionRange={workingSection}
           neighborRadius={gridNeighborRadius}
@@ -5677,13 +5688,21 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           palette={project.palette}
           onBatchUpdatePanels={(updates) => {
             const updateMap = new Map(updates.map((u) => [u.panelId, u.elements]));
+            const targetLayer =
+              activeDrawLayer === 'sketch' && !project.sketchModeEnabled
+                ? 'character'
+                : activeDrawLayer;
             setProject((proj) => {
               pushUndoSnapshot(proj.panels);
               return {
                 ...proj,
-                panels: proj.panels.map((p) =>
-                  updateMap.has(p.id) ? { ...p, elements: updateMap.get(p.id)! } : p
-                ),
+                panels: proj.panels.map((p) => {
+                  if (!updateMap.has(p.id)) return p;
+                  const nextEls = updateMap.get(p.id)!;
+                  if (targetLayer === 'background') return { ...p, backgroundElements: nextEls };
+                  if (targetLayer === 'sketch') return { ...p, sketchElements: nextEls };
+                  return { ...p, elements: nextEls };
+                }),
               };
             });
           }}

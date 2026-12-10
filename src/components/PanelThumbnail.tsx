@@ -5,6 +5,9 @@ import { drawVectorElements } from '../drawing/vectorRenderer';
 interface PanelThumbnailProps {
   elements: VectorElement[];
   backgroundElements?: VectorElement[];
+  sketchElements?: VectorElement[];
+  sketchLayerEnabled?: boolean;
+  sketchLayerOpacity?: number;
   aspectRatio: number;
   width?: number;
   canvasBgColor?: string;
@@ -14,6 +17,9 @@ interface PanelThumbnailProps {
 export const PanelThumbnail: React.FC<PanelThumbnailProps> = ({
   elements,
   backgroundElements,
+  sketchElements,
+  sketchLayerEnabled = false,
+  sketchLayerOpacity = 0.35,
   aspectRatio,
   width = 320,
   canvasBgColor = DEFAULT_CANVAS_BG,
@@ -44,8 +50,21 @@ export const PanelThumbnail: React.FC<PanelThumbnailProps> = ({
       drawVectorElements(ctx, backgroundElements);
     }
     drawVectorElements(ctx, elements);
+    if (sketchLayerEnabled && sketchElements && sketchElements.length > 0) {
+      drawVectorElements(ctx, sketchElements, { alpha: sketchLayerOpacity });
+    }
     ctx.restore();
-  }, [elements, backgroundElements, aspectRatio, width, height, canvasBgColor]);
+  }, [
+    elements,
+    backgroundElements,
+    sketchElements,
+    sketchLayerEnabled,
+    sketchLayerOpacity,
+    aspectRatio,
+    width,
+    height,
+    canvasBgColor,
+  ]);
 
   return (
     <canvas
