@@ -391,7 +391,8 @@ ipcMain.handle('cloud:open-auth', async (_event, url) => {
   }
 
   // Start temporary loopback listener to receive Google OAuth #access_token callback cleanly
-  if (url.includes('127.0.0.1:48291')) {
+  // Note: redirect_uri is URL-encoded (127.0.0.1%3A48291), so check host & port separately!
+  if (url.includes('127.0.0.1') && url.includes('48291')) {
     if (oauthServer) {
       try {
         oauthServer.close();
