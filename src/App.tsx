@@ -248,6 +248,7 @@ export const App: React.FC = () => {
 
   // Drawing tool state: color, size, and smoothing are remembered per brush/tool AND saved with the project file!
   const [tool, setTool] = useState<ToolType>('pen');
+  const prevDrawToolRef = useRef<ToolType>('pen');
   const activeDrawingTool: DrawingToolId =
     tool === 'charcoal' ||
     tool === 'lasso-fill' ||
@@ -1296,6 +1297,22 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!showSplash) setHasEnteredWorkspace(true);
   }, [showSplash]);
+
+  // Every time Grid Mode is activated, default to the Hand (pan) tool so the user
+  // can scroll/navigate safely and explicitly pick a draw tool when ready.
+  // Restores the previous drawing tool when returning to Draw Mode if still on Hand.
+  const prevShowGridRef = useRef(showGridView);
+  useEffect(() => {
+    if (showGridView && !prevShowGridRef.current) {
+      setTool((curr) => {
+        if (curr !== 'pan') prevDrawToolRef.current = curr;
+        return 'pan';
+      });
+    } else if (!showGridView && prevShowGridRef.current) {
+      setTool((curr) => (curr === 'pan' ? prevDrawToolRef.current || 'pen' : curr));
+    }
+    prevShowGridRef.current = showGridView;
+  }, [showGridView]);
 
   // Reset activeDrawLayer to character if project-wide Sketch Mode is disabled
   useEffect(() => {

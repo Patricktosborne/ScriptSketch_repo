@@ -1044,14 +1044,7 @@ export const GridView: React.FC<GridViewProps> = ({
 
   // Start drawing, lasso-selecting/moving vectors, marquee-selecting cards, or inertial pan-scrolling
   const handleGridPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button === 1 || tool === 'pan') {
-      e.currentTarget.setPointerCapture(e.pointerId);
-      isPanScrollingRef.current = { startY: e.clientY, lastY: e.clientY, lastTime: performance.now() };
-      momentumVelYRef.current = 0;
-      return;
-    }
-
-    // Multi-touch iPad gestures in Grid Mode: 2-finger scroll, 2-finger tap Undo, 3-finger tap Redo
+    // Multi-touch iPad gestures in Grid Mode: 2-finger pinch-zoom & scroll, 2-finger tap Undo, 3-finger tap Redo
     if (e.pointerType === 'touch') {
       gridTouchesRef.current.set(e.pointerId, {
         x: e.clientX,
@@ -1071,6 +1064,7 @@ export const GridView: React.FC<GridViewProps> = ({
         };
       } else {
         gridGestureRef.current.maxFingers = Math.max(gridGestureRef.current.maxFingers, count);
+        isPanScrollingRef.current = null;
         activeScreenPointsRef.current = null;
         isErasingRef.current = false;
         marqueeStartRef.current = null;
@@ -1084,6 +1078,13 @@ export const GridView: React.FC<GridViewProps> = ({
         renderOverlay();
         return;
       }
+    }
+
+    if (e.button === 1 || tool === 'pan') {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      isPanScrollingRef.current = { startY: e.clientY, lastY: e.clientY, lastTime: performance.now() };
+      momentumVelYRef.current = 0;
+      return;
     }
 
     const isPenEraser = e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32) !== 0);
@@ -1328,8 +1329,16 @@ export const GridView: React.FC<GridViewProps> = ({
     }
 
     if (isPanScrollingRef.current) {
+      const panInfo = isPanScrollingRef.current;
       isPanScrollingRef.current = null;
-      if (Math.abs(momentumVelYRef.current) > 0.5) {
+      const movedY = e ? Math.abs(e.clientY - panInfo.startY) : 999;
+      if (e && movedY < 6) {
+        // Quick tap with Hand tool -> select/highlight the tapped panel!
+        const hit = findPanelAtClient(e.clientX, e.clientY);
+        if (hit) {
+          handleCardSelectClick(hit.index, e as unknown as React.MouseEvent);
+        }
+      } else if (Math.abs(momentumVelYRef.current) > 0.5) {
         kickMomentumScroll(0);
       } else {
         snapToNearestRow();
