@@ -261,28 +261,47 @@ export const GridView: React.FC<GridViewProps> = ({
     return indices;
   }, [panels]);
 
-  // Always load MORE panels than visible on screen (at least 4 full rows above & below current),
+  // Stable window anchor so stepping with arrows NEVER shifts DOM rows above the viewport and glitches scrollTop!
+  const [windowAnchorIndex, setWindowAnchorIndex] = useState(currentIndex);
+
+  // Always load MORE panels than visible on screen (at least 6 full rows above & below anchor),
   // clamped cleanly to `sectionRange` when a Working Section is active so long scripts stay fast!
   const visibleSlice = useMemo(() => {
     const minBound = sectionRange ? Math.max(0, sectionRange.startIndex) : 0;
     const maxBound = sectionRange
       ? Math.min(panels.length - 1, sectionRange.endIndex)
       : panels.length - 1;
-    const effectiveRadius = Math.max(neighborRadius, columns * 4);
-    const rawStart = Math.max(minBound, currentIndex - effectiveRadius);
-    const start = sectionRange
-      ? rawStart
-      : Math.floor(rawStart / columns) * columns;
-    const rawEnd = Math.min(maxBound, currentIndex + effectiveRadius);
-    const end = sectionRange
-      ? rawEnd
-      : Math.min(maxBound, Math.ceil((rawEnd + 1) / columns) * columns - 1);
+    // When a Working Section is active, load the entire working section stably so DOM height never shifts!
+    if (sectionRange) {
+      const items: { panel: StoryboardPanel; index: number }[] = [];
+      for (let i = minBound; i <= maxBound; i++) {
+        items.push({ panel: panels[i], index: i });
+      }
+      return { start: minBound, end: maxBound, items };
+    }
+    const effectiveRadius = Math.max(neighborRadius, columns * 6);
+    const rawStart = Math.max(minBound, windowAnchorIndex - effectiveRadius);
+    const start = Math.floor(rawStart / columns) * columns;
+    const rawEnd = Math.min(maxBound, windowAnchorIndex + effectiveRadius);
+    const end = Math.min(maxBound, Math.ceil((rawEnd + 1) / columns) * columns - 1);
     const items: { panel: StoryboardPanel; index: number }[] = [];
     for (let i = start; i <= end; i++) {
       items.push({ panel: panels[i], index: i });
     }
     return { start, end, items };
-  }, [panels, currentIndex, neighborRadius, columns, sectionRange]);
+  }, [panels, windowAnchorIndex, neighborRadius, columns, sectionRange]);
+
+  // Only re-anchor the virtual window when currentIndex approaches the edge of the loaded slice
+  useEffect(() => {
+    if (sectionRange) return;
+    const margin = Math.max(columns * 2, 6);
+    if (
+      (currentIndex < visibleSlice.start + margin && visibleSlice.start > 0) ||
+      (currentIndex > visibleSlice.end - margin && visibleSlice.end < panels.length - 1)
+    ) {
+      setWindowAnchorIndex(currentIndex);
+    }
+  }, [currentIndex, visibleSlice.start, visibleSlice.end, columns, panels.length, sectionRange]);
 
   // Group visible panels by Sequence -> Scene so both Sequences and Scenes can be collapsed cleanly in Grid Mode!
   const groupedHierarchy = useMemo(() => {
@@ -531,30 +550,179 @@ export const GridView: React.FC<GridViewProps> = ({
     container.scrollTop = Math.max(0, offsetTop - (container.clientHeight - cardRect.height) / 2);
   }, []);
 
-  // Arrow keys in Grid View smoothly glide by one row without any snap-back glitch
+  // Softly glide scrollTop to keep a specific card comfortably framed (single rAF loop, zero fighting/jumping!)
+  const glideToPanelCard = useCallback((panelId: string) => {
+    const container = scrollAreaRef.current;
+    const cardEl = cardRefsMap.current.get(panelId);
+    if (!container || !cardEl) return;
+
+    const cRect = container.getBoundingClientRect();
+    const cardRect = cardEl.getBoundingClientRect();
+    const marginY = Math.min(110, cRect.height * 0.18);
+
+    // If the highlighted card is already comfortably inside the viewport, don't nudge scroll at all!
+    if (cardRect.top >= cRect.top + marginY && cardRect.bottom <= cRect.bottom - marginY) {
+      return;
+    }
+
+    // Cancel any competing scroll animations so nothing ever fights or snaps back
+    if (momentumRafRef.current !== null) {
+      cancelAnimationFrame(momentumRafRef.current);
+      momentumRafRef.current = null;
+      momentumVelYRef.current = 0;
+    }
+    if (scrollAnimRef.current !== null) {
+      cancelAnimationFrame(scrollAnimRef.current);
+      scrollAnimRef.current = null;
+    }
+
+    const offsetTop = cardRect.top - cRect.top + container.scrollTop;
+    const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    const desiredTop = Math.max(
+      0,
+      Math.min(maxTop, offsetTop - (container.clientHeight - cardRect.height) / 2)
+    );
+    glideTargetTopRef.current = desiredTop;
+
+    if (glideRafRef.current !== null) return;
+
+    const tick = () => {
+      const c = scrollAreaRef.current;
+      const target = glideTargetTopRef.current;
+      if (!c || target === null) {
+        glideRafRef.current = null;
+        return;
+      }
+      const diff = target - c.scrollTop;
+      if (Math.abs(diff) < 0.75) {
+        c.scrollTop = target;
+        glideTargetTopRef.current = null;
+        glideRafRef.current = null;
+        return;
+      }
+      // Smooth exponential lag-follow (never overshoots, never jumps!)
+      c.scrollTop += diff * 0.12;
+      glideRafRef.current = requestAnimationFrame(tick);
+    };
+
+    glideRafRef.current = requestAnimationFrame(tick);
+  }, []);
+
+  // Find the visually closest card in the row directly above (-1) or below (+1) the current card
+  const findVerticalNeighborIndex = useCallback(
+    (fromIndex: number, dir: -1 | 1): number => {
+      const fromPanel = panels[fromIndex];
+      if (!fromPanel) return fromIndex;
+      const fromEl = cardRefsMap.current.get(fromPanel.id);
+      if (!fromEl) {
+        return Math.max(
+          visibleSlice.start,
+          Math.min(visibleSlice.end, fromIndex + dir * columns)
+        );
+      }
+      const fromRect = fromEl.getBoundingClientRect();
+      const fromMidX = fromRect.left + fromRect.width * 0.5;
+      const fromMidY = fromRect.top + fromRect.height * 0.5;
+
+      // Collect candidate cards strictly in the desired vertical direction
+      let bestRowY: number | null = null;
+      const candidates: { idx: number; midX: number; midY: number }[] = [];
+
+      for (const item of visibleSlice.items) {
+        if (item.index === fromIndex) continue;
+        const el = cardRefsMap.current.get(item.panel.id);
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        const midY = r.top + r.height * 0.5;
+        const dy = dir * (midY - fromMidY);
+        if (dy > fromRect.height * 0.45) {
+          candidates.push({ idx: item.index, midX: r.left + r.width * 0.5, midY });
+          if (bestRowY === null || dir * (midY - bestRowY) < 0) {
+            bestRowY = midY;
+          }
+        }
+      }
+
+      if (bestRowY === null) return fromIndex;
+
+      // Among cards in the closest row, pick the one closest horizontally to fromMidX
+      let bestIdx = fromIndex;
+      let bestDx = Infinity;
+      for (const c of candidates) {
+        if (Math.abs(c.midY - bestRowY) <= fromRect.height * 0.55) {
+          const dx = Math.abs(c.midX - fromMidX);
+          if (dx < bestDx) {
+            bestDx = dx;
+            bestIdx = c.idx;
+          }
+        }
+      }
+      return bestIdx;
+    },
+    [panels, visibleSlice.items, visibleSlice.start, visibleSlice.end, columns]
+  );
+
+  // Arrow keys in Grid View: Left/Right/Up/Down highlight the target panel and softly glide to keep it framed!
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         e.target instanceof HTMLElement &&
-        (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')
+        (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)
       ) {
         return;
       }
-      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+      const minBound = sectionRange ? Math.max(0, sectionRange.startIndex) : 0;
+      const maxBound = sectionRange
+        ? Math.min(panels.length - 1, sectionRange.endIndex)
+        : panels.length - 1;
+
+      let nextIdx: number | null = null;
+      if (e.key === 'ArrowRight') {
         e.preventDefault();
         e.stopPropagation();
-        stepArrowGlide(1);
-      } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+        nextIdx = Math.min(maxBound, currentIndex + 1);
+      } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         e.stopPropagation();
-        stepArrowGlide(-1);
+        nextIdx = Math.max(minBound, currentIndex - 1);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        nextIdx = Math.max(minBound, Math.min(maxBound, findVerticalNeighborIndex(currentIndex, 1)));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        nextIdx = Math.max(minBound, Math.min(maxBound, findVerticalNeighborIndex(currentIndex, -1)));
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        return;
       } else if (e.key === 'Escape' && selectedIndices.size > 0) {
         setSelectedIndices(new Set());
+        return;
+      }
+
+      if (nextIdx !== null && nextIdx !== currentIndex) {
+        onSelectPanel(nextIdx);
+        const targetPanel = panels[nextIdx];
+        if (targetPanel) {
+          requestAnimationFrame(() => glideToPanelCard(targetPanel.id));
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [stepArrowGlide, selectedIndices.size]);
+  }, [
+    currentIndex,
+    panels,
+    sectionRange,
+    findVerticalNeighborIndex,
+    glideToPanelCard,
+    onSelectPanel,
+    onClose,
+    selectedIndices.size,
+  ]);
 
   const handleGridScroll = useCallback(() => {
     // Scroll position managed smoothly by momentum + gentle row snap
