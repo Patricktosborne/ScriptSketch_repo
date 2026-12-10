@@ -9,6 +9,7 @@ interface PitchModeViewProps {
   minIndex: number;
   maxIndex: number;
   aspectRatio: number;
+  canvasBgColor?: string;
   characterColors: Record<string, string>;
   onSelectPanel: (index: number) => void;
   onRecordPanelDuration: (panelIndex: number, durationSeconds: number) => void;
@@ -78,6 +79,7 @@ export const PitchModeView: React.FC<PitchModeViewProps> = ({
   minIndex,
   maxIndex,
   aspectRatio,
+  canvasBgColor = DEFAULT_CANVAS_BG,
   characterColors,
   onSelectPanel,
   onRecordPanelDuration,
@@ -178,7 +180,7 @@ export const PitchModeView: React.FC<PitchModeViewProps> = ({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    ctx.fillStyle = DEFAULT_CANVAS_BG;
+    ctx.fillStyle = canvasBgColor;
     ctx.fillRect(0, 0, drawW, drawH);
 
     ctx.beginPath();
@@ -190,9 +192,12 @@ export const PitchModeView: React.FC<PitchModeViewProps> = ({
     const scaleY = drawH / frame.height;
     ctx.translate(drawW / 2, drawH / 2);
     ctx.scale(scaleX, scaleY);
+    if (panel.backgroundElements && panel.backgroundElements.length > 0) {
+      drawVectorElements(ctx, panel.backgroundElements);
+    }
     drawVectorElements(ctx, panel.elements);
     ctx.restore();
-  }, [panel, aspectRatio, stageSize]);
+  }, [panel, aspectRatio, stageSize, canvasBgColor]);
 
   // Build Final Draft-style flowing paragraph blocks for the teleprompter:
   // 1) Panels sharing `lineGroupId` collapse into one single sentence (no duplicated lines).
@@ -877,7 +882,7 @@ export const PitchModeView: React.FC<PitchModeViewProps> = ({
             ref={canvasRef}
             style={{
               display: 'block',
-              background: DEFAULT_CANVAS_BG,
+              background: canvasBgColor,
               outline: isRecordingPace ? '3px solid #ef4444' : 'none',
             }}
           />

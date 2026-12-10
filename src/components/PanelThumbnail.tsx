@@ -7,6 +7,7 @@ interface PanelThumbnailProps {
   backgroundElements?: VectorElement[];
   aspectRatio: number;
   width?: number;
+  canvasBgColor?: string;
   className?: string;
 }
 
@@ -15,6 +16,7 @@ export const PanelThumbnail: React.FC<PanelThumbnailProps> = ({
   backgroundElements,
   aspectRatio,
   width = 320,
+  canvasBgColor = DEFAULT_CANVAS_BG,
   className = '',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -28,7 +30,7 @@ export const PanelThumbnail: React.FC<PanelThumbnailProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.fillStyle = DEFAULT_CANVAS_BG;
+    ctx.fillStyle = canvasBgColor;
     ctx.fillRect(0, 0, width, height);
 
     const frame = getFrameBounds(aspectRatio);
@@ -43,7 +45,7 @@ export const PanelThumbnail: React.FC<PanelThumbnailProps> = ({
     }
     drawVectorElements(ctx, elements);
     ctx.restore();
-  }, [elements, backgroundElements, aspectRatio, width, height]);
+  }, [elements, backgroundElements, aspectRatio, width, height, canvasBgColor]);
 
   return (
     <canvas

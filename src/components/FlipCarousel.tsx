@@ -6,6 +6,7 @@ interface FlipCarouselProps {
   panels: StoryboardPanel[];
   currentIndex: number;
   aspectRatio: number;
+  canvasBgColor?: string;
   navMinIndex?: number;
   navMaxIndex?: number;
   boundaryBumpTick?: number;
@@ -22,6 +23,7 @@ export const FlipCarousel: React.FC<FlipCarouselProps> = ({
   panels,
   currentIndex,
   aspectRatio,
+  canvasBgColor,
   navMinIndex = 0,
   navMaxIndex = Math.max(0, panels.length - 1),
   boundaryBumpTick = 0,
@@ -197,6 +199,7 @@ export const FlipCarousel: React.FC<FlipCarouselProps> = ({
                 elements={panel.elements}
                 backgroundElements={panel.backgroundElements}
                 aspectRatio={aspectRatio}
+                canvasBgColor={canvasBgColor}
                 width={220}
               />
               {showRedTone && (

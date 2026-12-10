@@ -3,6 +3,7 @@ import {
   optimizeProjectVectors,
   simplifyPolygonPoints,
   simplifyStrokePoints,
+  traceMaskOuterContour,
 } from './vectorRenderer';
 import { DEFAULT_PALETTE, ScriptSketchProject, VectorPoint } from '../types';
 
@@ -92,5 +93,25 @@ describe('Vector simplification and file-size optimization', () => {
     const newSize = JSON.stringify(optimized).length;
 
     expect(newSize).toBeLessThan(oldSize * 0.2); // > 80% smaller!
+  });
+
+  it('traces the outer contour of a flood-filled Paint Bucket region cleanly', () => {
+    const w = 20;
+    const h = 20;
+    const mask = new Uint8Array(w * h);
+    // Fill an 8x6 rectangle from (5,6) to (12,11)
+    for (let y = 6; y <= 11; y++) {
+      for (let x = 5; x <= 12; x++) {
+        mask[y * w + x] = 1;
+      }
+    }
+    const contour = traceMaskOuterContour(mask, w, h);
+    expect(contour.length).toBeGreaterThanOrEqual(20);
+    const xs = contour.map((p) => p.x);
+    const ys = contour.map((p) => p.y);
+    expect(Math.min(...xs)).toBe(5);
+    expect(Math.max(...xs)).toBe(12);
+    expect(Math.min(...ys)).toBe(6);
+    expect(Math.max(...ys)).toBe(11);
   });
 });

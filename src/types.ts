@@ -254,17 +254,18 @@ export type ToolType =
   | 'charcoal'
   | 'lasso-fill'
   | 'gradient-lasso'
+  | 'paint-bucket'
   | 'eraser'
   | 'select'
   | 'pan';
 
-export type DrawingToolId = 'pen' | 'charcoal' | 'lasso-fill' | 'gradient-lasso';
+export type DrawingToolId = 'pen' | 'charcoal' | 'lasso-fill' | 'gradient-lasso' | 'paint-bucket';
 
 export interface ToolPreset {
   color: string;
   size: number;
   smoothing: number;
-  opacity?: number; // 0.05..1.0 (used by lasso-fill and gradient-lasso)
+  opacity?: number; // 0.05..1.0 (used by lasso-fill, gradient-lasso, and paint-bucket)
 }
 
 export type ProjectToolSettings = Record<DrawingToolId, ToolPreset>;
@@ -275,6 +276,7 @@ export function createDefaultToolSettings(palette: ProjectPalette = DEFAULT_PALE
     charcoal: { color: palette.greys[3], size: 18, smoothing: 2, opacity: 1 },
     'lasso-fill': { color: palette.greys[3], size: 6, smoothing: 3, opacity: 1 },
     'gradient-lasso': { color: '#ffffff', size: 6, smoothing: 3, opacity: 1 },
+    'paint-bucket': { color: palette.greys[3], size: 6, smoothing: 3, opacity: 1 },
   };
 }
 
@@ -294,6 +296,8 @@ export interface ScriptSketchProject {
   name: string;
   fps: number;
   aspectRatioId: AspectRatioId;
+  /** Custom canvas paper background color (defaults to 18% neutral grey #b8b8b8) */
+  canvasBgColor?: string;
   palette: ProjectPalette;
   toolSettings?: ProjectToolSettings;
   characterColors: Record<string, string>;

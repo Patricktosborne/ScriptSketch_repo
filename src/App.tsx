@@ -32,6 +32,7 @@ import {
   Minimize2,
   Mountain,
   Paintbrush,
+  PaintBucket,
   Pencil,
   PenTool,
   Pipette,
@@ -53,6 +54,7 @@ import {
   ASPECT_RATIOS,
   AspectRatioId,
   createDefaultToolSettings,
+  DEFAULT_CANVAS_BG,
   DEFAULT_ONION_SKIN,
   DEFAULT_PALETTE,
   DEFAULT_PDF_OPTIONS,
@@ -215,6 +217,10 @@ function createInitialProject(): ScriptSketchProject {
       ...defaultTools['gradient-lasso'],
       ...savedColors?.toolSettings?.['gradient-lasso'],
     },
+    'paint-bucket': {
+      ...defaultTools['paint-bucket'],
+      ...savedColors?.toolSettings?.['paint-bucket'],
+    },
   };
 
   return {
@@ -243,7 +249,10 @@ export const App: React.FC = () => {
   // Drawing tool state: color, size, and smoothing are remembered per brush/tool AND saved with the project file!
   const [tool, setTool] = useState<ToolType>('pen');
   const activeDrawingTool: DrawingToolId =
-    tool === 'charcoal' || tool === 'lasso-fill' || tool === 'gradient-lasso'
+    tool === 'charcoal' ||
+    tool === 'lasso-fill' ||
+    tool === 'gradient-lasso' ||
+    tool === 'paint-bucket'
       ? tool
       : 'pen';
 
@@ -254,6 +263,7 @@ export const App: React.FC = () => {
       charcoal: { ...defaults.charcoal, ...project.toolSettings?.charcoal },
       'lasso-fill': { ...defaults['lasso-fill'], ...project.toolSettings?.['lasso-fill'] },
       'gradient-lasso': { ...defaults['gradient-lasso'], ...project.toolSettings?.['gradient-lasso'] },
+      'paint-bucket': { ...defaults['paint-bucket'], ...project.toolSettings?.['paint-bucket'] },
     };
   }, [project.palette, project.toolSettings]);
 
@@ -389,6 +399,7 @@ export const App: React.FC = () => {
   const [showSketchPopover, setShowSketchPopover] = useState(false);
   const [isEyedropping, setIsEyedropping] = useState(false);
   const [showColorBox, setShowColorBox] = useState(false);
+  const [editingCanvasBg, setEditingCanvasBg] = useState(false);
   const paletteDockRef = useRef<HTMLDivElement>(null);
   const [activeDrawLayer, setActiveDrawLayer] = useState<'background' | 'character' | 'sketch'>('character');
   const [showPanelNotePopover, setShowPanelNotePopover] = useState(false);
@@ -1203,6 +1214,7 @@ export const App: React.FC = () => {
       ) {
         setShowColorBox(false);
         setEditingSwatch(null);
+        setEditingCanvasBg(false);
       }
     };
     window.addEventListener('pointerdown', onPointerDownOutside, true);
@@ -2275,7 +2287,7 @@ export const App: React.FC = () => {
     strategy: ProjectMergeStrategy
   ) => {
     const loadedPalette: ProjectPalette =
-      parsed.palette?.greys?.length === 6 && parsed.palette?.colors?.length === 6
+      parsed.palette?.greys && parsed.palette.greys.length >= 6 && parsed.palette?.colors?.length === 6
         ? parsed.palette
         : {
             greys: [...DEFAULT_PALETTE.greys] as ProjectPalette['greys'],
@@ -2287,6 +2299,7 @@ export const App: React.FC = () => {
       charcoal: { ...defaultTools.charcoal, ...parsed.toolSettings?.charcoal },
       'lasso-fill': { ...defaultTools['lasso-fill'], ...parsed.toolSettings?.['lasso-fill'] },
       'gradient-lasso': { ...defaultTools['gradient-lasso'], ...parsed.toolSettings?.['gradient-lasso'] },
+      'paint-bucket': { ...defaultTools['paint-bucket'], ...parsed.toolSettings?.['paint-bucket'] },
     };
 
     if (strategy === 'replace') {
@@ -2668,6 +2681,7 @@ export const App: React.FC = () => {
         else if (k === 'c') setTool('charcoal');
         else if (k === 'l') setTool('lasso-fill');
         else if (k === 'd') setTool('gradient-lasso');
+        else if (k === 'f' || k === 'k') setTool('paint-bucket');
         else if (k === 'e') setTool('eraser');
         else if (k === 's') setTool('select');
         else if (k === 'h') setTool('pan');
@@ -2711,11 +2725,16 @@ export const App: React.FC = () => {
   ]);
 
   const openSwatchEditor = (group: 'greys' | 'colors', index: number) => {
+    setEditingCanvasBg(false);
     setEditingSwatch({ group, index });
     setShowColorBox(true);
   };
 
   const handleSwatchColorPick = (newHex: string) => {
+    if (editingCanvasBg) {
+      setProject((proj) => ({ ...proj, canvasBgColor: newHex }));
+      return;
+    }
     if (editingSwatch) {
       setProject((proj) => {
         const nextPalette: ProjectPalette = {
@@ -2732,6 +2751,12 @@ export const App: React.FC = () => {
 
   const handleEyedropColor = useCallback(
     (sampledHex: string) => {
+      if (editingCanvasBg) {
+        setProject((proj) => ({ ...proj, canvasBgColor: sampledHex }));
+        setIsEyedropping(false);
+        showToast(`Background set to ${sampledHex.toUpperCase()}`);
+        return;
+      }
       if (editingSwatch) {
         setProject((proj) => {
           const nextPalette: ProjectPalette = {
@@ -2747,7 +2772,7 @@ export const App: React.FC = () => {
       setIsEyedropping(false);
       showToast(`Sampled ${sampledHex.toUpperCase()}`);
     },
-    [editingSwatch, setColor]
+    [editingCanvasBg, editingSwatch, setColor]
   );
 
   const currentCharColor =
@@ -2885,6 +2910,7 @@ export const App: React.FC = () => {
           onRedo={handleRedo}
           isEyedropping={isEyedropping}
           onEyedropColor={handleEyedropColor}
+          canvasBgColor={project.canvasBgColor || DEFAULT_CANVAS_BG}
           panelText={currentPanel.text}
           panelCharacter={currentPanel.character}
           panelCharacterColor={currentCharColor}
@@ -3427,6 +3453,13 @@ export const App: React.FC = () => {
             <Blend size={16} />
           </button>
           <button
+            className={`ss-btn ${tool === 'paint-bucket' ? 'ss-btn-active' : ''}`}
+            onClick={() => setTool('paint-bucket')}
+            title="Paint Bucket — flood-fill enclosed area behind lines (F / K)"
+          >
+            <PaintBucket size={16} />
+          </button>
+          <button
             className={`ss-btn ${tool === 'eraser' ? 'ss-btn-active' : ''}`}
             onClick={() => setTool('eraser')}
             title="Whole-Vector Eraser (E)"
@@ -3465,8 +3498,8 @@ export const App: React.FC = () => {
             Pressure
           </button>
 
-          {/* Brush Size (or Fill Opacity when Lasso Fill / Gradient Lasso is active) */}
-          {tool === 'lasso-fill' || tool === 'gradient-lasso' ? (
+          {/* Brush Size (or Fill Opacity when Lasso Fill / Gradient Lasso / Paint Bucket is active) */}
+          {tool === 'lasso-fill' || tool === 'gradient-lasso' || tool === 'paint-bucket' ? (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '2px 0' }}>
               <span style={{ fontSize: 9, color: '#9ca3af' }} title="Fill Opacity">
                 {Math.round(fillOpacity * 100)}%
@@ -4021,6 +4054,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             onClick={() => {
+              setEditingCanvasBg(false);
               setEditingSwatch(null);
               setShowColorBox((v) => !v);
             }}
@@ -4029,9 +4063,10 @@ export const App: React.FC = () => {
               height: 24,
               borderRadius: 6,
               background: color,
-              border: showColorBox
-                ? '2px solid #38bdf8'
-                : '1.5px solid rgba(255,255,255,0.45)',
+              border:
+                showColorBox && !editingCanvasBg && !editingSwatch
+                  ? '2px solid #38bdf8'
+                  : '1.5px solid rgba(255,255,255,0.45)',
               cursor: 'pointer',
               boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.4)',
             }}
@@ -4052,12 +4087,16 @@ export const App: React.FC = () => {
           {showColorBox && (
             <ColorSamplerBox
               color={
-                editingSwatch
+                editingCanvasBg
+                  ? project.canvasBgColor || DEFAULT_CANVAS_BG
+                  : editingSwatch
                   ? project.palette[editingSwatch.group][editingSwatch.index]
                   : color
               }
               label={
-                editingSwatch
+                editingCanvasBg
+                  ? 'Background Color'
+                  : editingSwatch
                   ? `${editingSwatch.group === 'greys' ? 'Grey' : 'Color'} ${editingSwatch.index + 1}`
                   : 'Sample Color'
               }
@@ -4067,6 +4106,7 @@ export const App: React.FC = () => {
               onClose={() => {
                 setShowColorBox(false);
                 setEditingSwatch(null);
+                setEditingCanvasBg(false);
               }}
             />
           )}
@@ -4124,6 +4164,47 @@ export const App: React.FC = () => {
               />
             ))}
           </div>
+
+          <div style={{ width: 18, height: 1, background: 'rgba(255,255,255,0.14)' }} />
+
+          {/* Canvas Background Color Swatch (click to pick any BG color, double-click / right-click to reset 18% grey) */}
+          <button
+            type="button"
+            onClick={() => {
+              setEditingSwatch(null);
+              setEditingCanvasBg(true);
+              setShowColorBox(true);
+            }}
+            onDoubleClick={() => {
+              setProject((proj) => ({ ...proj, canvasBgColor: DEFAULT_CANVAS_BG }));
+              showToast('Reset canvas background to 18% grey');
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setProject((proj) => ({ ...proj, canvasBgColor: DEFAULT_CANVAS_BG }));
+              showToast('Reset canvas background to 18% grey');
+            }}
+            style={{
+              width: 24,
+              height: 20,
+              borderRadius: 5,
+              background: project.canvasBgColor || DEFAULT_CANVAS_BG,
+              border: editingCanvasBg && showColorBox
+                ? '2px solid #38bdf8'
+                : '1px solid rgba(255,255,255,0.35)',
+              color: '#141414',
+              fontSize: 8.5,
+              fontWeight: 800,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              padding: 0,
+            }}
+            title={`Canvas Background Color (${project.canvasBgColor || DEFAULT_CANVAS_BG}) — Click to change, double-click to reset to 18% grey`}
+          >
+            BG
+          </button>
         </div>
       )}
 
@@ -4222,6 +4303,7 @@ export const App: React.FC = () => {
           panels={project.panels}
           currentIndex={safeIndex}
           aspectRatio={aspectPreset.ratio}
+          canvasBgColor={project.canvasBgColor || DEFAULT_CANVAS_BG}
           navMinIndex={navMinIndex}
           navMaxIndex={navMaxIndex}
           boundaryBumpTick={carouselBoundaryBumpTick}
@@ -4794,6 +4876,7 @@ export const App: React.FC = () => {
           panels={project.panels}
           currentIndex={safeIndex}
           aspectRatio={aspectPreset.ratio}
+          canvasBgColor={project.canvasBgColor || DEFAULT_CANVAS_BG}
           characterColors={project.characterColors}
           sectionRange={workingSection}
           neighborRadius={gridNeighborRadius}
@@ -4969,6 +5052,7 @@ export const App: React.FC = () => {
           minIndex={navMinIndex}
           maxIndex={navMaxIndex}
           aspectRatio={aspectPreset.ratio}
+          canvasBgColor={project.canvasBgColor || DEFAULT_CANVAS_BG}
           characterColors={project.characterColors}
           onSelectPanel={(idx) => goToPanel(idx)}
           onRecordPanelDuration={(panelIdx, durationSeconds) => {

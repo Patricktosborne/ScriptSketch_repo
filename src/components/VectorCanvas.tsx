@@ -11,6 +11,7 @@ import {
   VectorStroke,
 } from '../types';
 import {
+  computeVectorPaintBucketFill,
   drawVectorElements,
   drawVectorFill,
   drawVectorStroke,
@@ -67,6 +68,8 @@ interface VectorCanvasProps {
   /** Inline eyedropper mode: clicking/tapping the canvas samples the pixel color under the pointer */
   isEyedropping?: boolean;
   onEyedropColor?: (hex: string) => void;
+  /** Custom paper background color (defaults to 18% neutral grey) */
+  canvasBgColor?: string;
   /** Non-interactive script text rendered in the passepartout directly below the drawing frame */
   panelText?: string;
   panelCharacter?: string;
@@ -111,6 +114,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   onRedo,
   isEyedropping = false,
   onEyedropColor,
+  canvasBgColor = DEFAULT_CANVAS_BG,
   panelText,
   panelCharacter,
   panelCharacterColor,
@@ -331,8 +335,8 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // 1. Drawing paper surface across the entire canvas (18% neutral grey default)
-    ctx.fillStyle = isScratchPad ? '#6e6e6e' : DEFAULT_CANVAS_BG;
+    // 1. Drawing paper surface across the entire canvas (custom bg or 18% neutral grey default)
+    ctx.fillStyle = isScratchPad ? '#6e6e6e' : canvasBgColor;
     ctx.fillRect(0, 0, w, h);
 
     const scale = getBaseScale() * zoom;
@@ -792,6 +796,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     isSketchTarget,
     perspectiveGuide,
     isEditingPerspective,
+    canvasBgColor,
     panelText,
     panelCharacter,
     panelCharacterColor,
@@ -948,6 +953,28 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
 
     // Wacom pen barrel eraser button (pointerType === 'pen' && e.buttons === 32)
     const isPenEraser = e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32) !== 0);
+
+    if (tool === 'paint-bucket') {
+      // Flood-fill bounded by all visible strokes on the panel; commit as a clean VectorFill behind lines!
+      const boundaryEls: VectorElement[] = [
+        ...backgroundElementsRef.current,
+        ...elementsRef.current,
+        ...(sketchLayerEnabled ? sketchElementsRef.current : []),
+      ];
+      const fillEl = computeVectorPaintBucketFill(
+        boundaryEls,
+        aspectRatio,
+        pt.x,
+        pt.y,
+        color,
+        fillOpacity,
+        uuidv4()
+      );
+      if (fillEl) {
+        emitTargetElements([...getTargetElements(), fillEl], true);
+      }
+      return;
+    }
 
     if (tool === 'eraser' || isPenEraser) {
       isErasingRef.current = true;

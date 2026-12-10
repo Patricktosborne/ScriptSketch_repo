@@ -47,6 +47,7 @@ interface GridViewProps {
   panels: StoryboardPanel[];
   currentIndex: number;
   aspectRatio: number;
+  canvasBgColor?: string;
   characterColors: Record<string, string>;
   /** Optional active Working Section bounds — restricts Grid View to only load this section of a long script */
   sectionRange?: { startIndex: number; endIndex: number } | null;
@@ -92,6 +93,7 @@ export const GridView: React.FC<GridViewProps> = ({
   panels,
   currentIndex,
   aspectRatio,
+  canvasBgColor,
   characterColors,
   sectionRange = null,
   neighborRadius,
@@ -2199,6 +2201,7 @@ export const GridView: React.FC<GridViewProps> = ({
                                         elements={panel.elements}
                                         backgroundElements={panel.backgroundElements}
                                         aspectRatio={aspectRatio}
+                                        canvasBgColor={canvasBgColor}
                                         width={560}
                                       />
                                     </div>

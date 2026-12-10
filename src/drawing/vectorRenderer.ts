@@ -1198,3 +1198,200 @@ export function renderPanelToCanvas(
 
   return canvas;
 }
+
+/**
+ * Trace the outer boundary contour of a binary flood-fill mask using Moore-Neighbor tracing.
+ */
+export function traceMaskOuterContour(
+  mask: Uint8Array,
+  w: number,
+  h: number
+): { x: number; y: number }[] {
+  // Find topmost-leftmost filled pixel
+  let startX = -1;
+  let startY = -1;
+  outer: for (let y = 0; y < h; y++) {
+    const rowOff = y * w;
+    for (let x = 0; x < w; x++) {
+      if (mask[rowOff + x] === 1) {
+        startX = x;
+        startY = y;
+        break outer;
+      }
+    }
+  }
+  if (startX === -1) return [];
+
+  // 8-connected clockwise neighbor offsets starting from West (0:W, 1:NW, 2:N, 3:NE, 4:E, 5:SE, 6:S, 7:SW)
+  const dx = [-1, -1, 0, 1, 1, 1, 0, -1];
+  const dy = [0, -1, -1, -1, 0, 1, 1, 1];
+
+  const contour: { x: number; y: number }[] = [{ x: startX, y: startY }];
+  let cx = startX;
+  let cy = startY;
+  // Came from West (since startX, startY is leftmost on topmost row)
+  let backDir = 0;
+  const maxSteps = w * h * 2;
+
+  for (let step = 0; step < maxSteps; step++) {
+    let found = false;
+    for (let i = 1; i <= 8; i++) {
+      const dir = (backDir + i) & 7;
+      const nx = cx + dx[dir];
+      const ny = cy + dy[dir];
+      if (nx >= 0 && nx < w && ny >= 0 && ny < h && mask[ny * w + nx] === 1) {
+        cx = nx;
+        cy = ny;
+        // Backtrack direction is opposite of entry direction
+        backDir = (dir + 4) & 7;
+        found = true;
+        break;
+      }
+    }
+    if (!found) break;
+    if (cx === startX && cy === startY && contour.length > 2) break;
+    contour.push({ x: cx, y: cy });
+  }
+
+  return contour;
+}
+
+/**
+ * Literal Vector Paint Bucket (flood-fill) tool:
+ * Rasterizes visible linework onto an offscreen grid, flood-fills from (worldX, worldY),
+ * traces the enclosed region's outer contour, and returns a clean simplified VectorFill
+ * that tucks neatly behind lines.
+ */
+export function computeVectorPaintBucketFill(
+  boundaryElements: VectorElement[],
+  aspectRatio: number,
+  worldX: number,
+  worldY: number,
+  color: string,
+  opacity: number,
+  id: string
+): VectorFill | null {
+  if (typeof document === 'undefined') return null;
+  const frame = getFrameBounds(aspectRatio);
+
+  // Include a small overscan margin around the cinema frame
+  const padX = frame.width * 0.08;
+  const padY = frame.height * 0.08;
+  const worldLeft = frame.left - padX;
+  const worldTop = frame.top - padY;
+  const worldW = frame.width + padX * 2;
+  const worldH = frame.height + padY * 2;
+
+  const gridW = 640;
+  const gridH = Math.max(160, Math.round(gridW * (worldH / worldW)));
+  const sx = gridW / worldW;
+  const sy = gridH / worldH;
+
+  const seedX = Math.round((worldX - worldLeft) * sx);
+  const seedY = Math.round((worldY - worldTop) * sy);
+  if (seedX < 1 || seedX >= gridW - 1 || seedY < 1 || seedY >= gridH - 1) return null;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = gridW;
+  canvas.height = gridH;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+
+  // Draw all visible strokes in solid black as flood-fill barriers
+  ctx.save();
+  ctx.scale(sx, sy);
+  ctx.translate(-worldLeft, -worldTop);
+  for (const el of boundaryElements) {
+    if (el.kind === 'stroke') {
+      drawVectorStroke(ctx, el, '#000000');
+    }
+  }
+  // Draw cinema frame border so filling sky/ground inside the frame stops cleanly at the frame edge
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = Math.max(2, 2 / sx);
+  ctx.strokeRect(frame.left, frame.top, frame.width, frame.height);
+  ctx.restore();
+
+  const img = ctx.getImageData(0, 0, gridW, gridH).data;
+  const isBarrier = (idx: number) => img[idx * 4 + 3] > 60;
+
+  // If clicked directly on a stroke line, abort cleanly
+  if (isBarrier(seedY * gridW + seedX)) return null;
+
+  // Fast iterative scanline flood-fill
+  const mask = new Uint8Array(gridW * gridH);
+  const stack: number[] = [seedX, seedY];
+  let filledCount = 0;
+
+  while (stack.length > 0) {
+    const y = stack.pop()!;
+    let x = stack.pop()!;
+    const rowOff = y * gridW;
+
+    while (x >= 0 && !isBarrier(rowOff + x) && mask[rowOff + x] === 0) x--;
+    x++;
+
+    let spanAbove = false;
+    let spanBelow = false;
+
+    while (x < gridW && !isBarrier(rowOff + x) && mask[rowOff + x] === 0) {
+      mask[rowOff + x] = 1;
+      filledCount++;
+
+      if (y > 0) {
+        const upOpen = !isBarrier((y - 1) * gridW + x) && mask[(y - 1) * gridW + x] === 0;
+        if (!spanAbove && upOpen) {
+          stack.push(x, y - 1);
+          spanAbove = true;
+        } else if (spanAbove && !upOpen) {
+          spanAbove = false;
+        }
+      }
+      if (y < gridH - 1) {
+        const downOpen = !isBarrier((y + 1) * gridW + x) && mask[(y + 1) * gridW + x] === 0;
+        if (!spanBelow && downOpen) {
+          stack.push(x, y + 1);
+          spanBelow = true;
+        } else if (spanBelow && !downOpen) {
+          spanBelow = false;
+        }
+      }
+      x++;
+    }
+  }
+
+  if (filledCount < 8) return null;
+
+  // Dilate mask by 1px so the vector fill tucks neatly underneath ink strokes with zero halo gap!
+  const dilated = new Uint8Array(mask);
+  for (let y = 1; y < gridH - 1; y++) {
+    const ro = y * gridW;
+    for (let x = 1; x < gridW - 1; x++) {
+      if (mask[ro + x] === 1) {
+        dilated[ro + x - 1] = 1;
+        dilated[ro + x + 1] = 1;
+        dilated[ro - gridW + x] = 1;
+        dilated[ro + gridW + x] = 1;
+      }
+    }
+  }
+
+  const contourPx = traceMaskOuterContour(dilated, gridW, gridH);
+  if (contourPx.length < 3) return null;
+
+  const worldContour = contourPx.map((p) => ({
+    x: worldLeft + p.x / sx,
+    y: worldTop + p.y / sy,
+  }));
+
+  const simplified = simplifyPolygonPoints(worldContour, 1.6);
+  if (simplified.length < 3) return null;
+
+  return {
+    id,
+    kind: 'fill',
+    points: simplified,
+    color,
+    opacity,
+  };
+}
