@@ -263,6 +263,55 @@ export type ToolType =
 
 export type DrawingToolId = 'pen' | 'charcoal' | 'lasso-fill' | 'gradient-lasso' | 'paint-bucket';
 
+export interface PressureCurve {
+  /** Cubic Bézier control point 1 (x1, y1 in 0..1) */
+  x1: number;
+  y1: number;
+  /** Cubic Bézier control point 2 (x2, y2 in 0..1) */
+  x2: number;
+  y2: number;
+  /** Optional minimum output pressure (0..1, default 0) */
+  minOutput?: number;
+  /** Optional maximum output pressure (0..1, default 1) */
+  maxOutput?: number;
+}
+
+export const DEFAULT_PRESSURE_CURVE: PressureCurve = {
+  x1: 0.33,
+  y1: 0.33,
+  x2: 0.67,
+  y2: 0.67,
+  minOutput: 0,
+  maxOutput: 1,
+};
+
+/**
+ * Evaluate a cubic Bézier pressure response curve from (0,0) -> (x1,y1) -> (x2,y2) -> (1,1)
+ * for an input pen pressure x in [0, 1], then map into [minOutput, maxOutput].
+ */
+export function evaluatePressureCurve(rawPressure: number, curve?: PressureCurve): number {
+  const x = Math.max(0, Math.min(1, Number.isFinite(rawPressure) ? rawPressure : 0.5));
+  if (!curve) return x;
+  const { x1, y1, x2, y2 } = curve;
+  const minOut = curve.minOutput !== undefined ? Math.max(0, Math.min(1, curve.minOutput)) : 0;
+  const maxOut = curve.maxOutput !== undefined ? Math.max(minOut, Math.min(1, curve.maxOutput)) : 1;
+
+  // Binary search for parameter t in [0, 1] such that B_x(t) == x (monotonic since x1, x2 in [0, 1])
+  let lo = 0;
+  let hi = 1;
+  let t = x;
+  for (let i = 0; i < 12; i++) {
+    t = (lo + hi) * 0.5;
+    const mt = 1 - t;
+    const bx = 3 * mt * mt * t * x1 + 3 * mt * t * t * x2 + t * t * t;
+    if (bx < x) lo = t;
+    else hi = t;
+  }
+  const mt = 1 - t;
+  const by = Math.max(0, Math.min(1, 3 * mt * mt * t * y1 + 3 * mt * t * t * y2 + t * t * t));
+  return minOut + by * (maxOut - minOut);
+}
+
 export interface ToolPreset {
   color: string;
   size: number;

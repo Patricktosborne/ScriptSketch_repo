@@ -3,9 +3,11 @@ import { v4 as uuidv4 } from 'uuid';
 import { Undo2, Redo2, Copy, ClipboardPaste } from 'lucide-react';
 import {
   DEFAULT_CANVAS_BG,
+  evaluatePressureCurve,
   getFrameBounds,
   OnionSkinSettings,
   PerspectiveGuide,
+  PressureCurve,
   ToolType,
   VectorElement,
   VectorPoint,
@@ -36,6 +38,7 @@ interface VectorCanvasProps {
   smoothing: number;
   fillOpacity?: number;
   pressureEnabled: boolean;
+  pressureCurve?: PressureCurve;
   onionSkin: OnionSkinSettings;
   selectedIds: Set<string>;
   onSelectedIdsChange: (ids: Set<string>) => void;
@@ -105,6 +108,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   smoothing,
   fillOpacity = 1,
   pressureEnabled,
+  pressureCurve,
   onionSkin,
   selectedIds,
   onSelectedIdsChange,
@@ -1089,10 +1093,11 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     // Pen or Charcoal tool (holding Shift draws a straight line while obeying pen pressure!)
     const rawPressure = e.pointerType === 'pen' ? e.pressure : 0.65;
     straightLineModeRef.current = e.shiftKey;
+    const baseP = rawPressure > 0 ? Math.min(1, rawPressure) : 0.5;
     const p: VectorPoint = {
       x: pt.x,
       y: pt.y,
-      pressure: rawPressure > 0 ? rawPressure : 0.5,
+      pressure: evaluatePressureCurve(baseP, pressureCurve),
     };
     activeStrokeRef.current = {
       id: uuidv4(),
@@ -1266,7 +1271,9 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 1.5) {
           const rawP = ev.pointerType === 'pen' ? ev.pressure : 0.65;
           const safePressure =
-            Number.isFinite(rawP) && rawP > 0 ? Math.min(1, rawP) : last?.pressure ?? 0.5;
+            Number.isFinite(rawP) && rawP > 0
+              ? evaluatePressureCurve(Math.min(1, rawP), pressureCurve)
+              : last?.pressure ?? evaluatePressureCurve(0.5, pressureCurve);
           pts.push({
             x: pt.x,
             y: pt.y,

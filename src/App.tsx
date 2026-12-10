@@ -58,12 +58,14 @@ import {
   DEFAULT_ONION_SKIN,
   DEFAULT_PALETTE,
   DEFAULT_PDF_OPTIONS,
+  DEFAULT_PRESSURE_CURVE,
   DeletedPanelItem,
   DrawingToolId,
   getAspectRatioPreset,
   OnionSkinSettings,
   PdfExportOptions,
   PerspectiveGuide,
+  PressureCurve,
   ProjectNote,
   ProjectPalette,
   ProjectToolSettings,
@@ -96,6 +98,7 @@ import {
 } from './exporters/imageSequenceExporter';
 import { VectorCanvas } from './components/VectorCanvas';
 import { ColorSamplerBox } from './components/ColorSamplerBox';
+import { PressureCurveEditor } from './components/PressureCurveEditor';
 import { ScratchPad, ScratchPadRect } from './components/ScratchPad';
 import { GridView } from './components/GridView';
 import { FlipCarousel } from './components/FlipCarousel';
@@ -345,6 +348,54 @@ export const App: React.FC = () => {
     [updateActiveToolSetting]
   );
   const [pressureEnabled, setPressureEnabled] = useState<boolean>(true);
+  const [pressureCurve, setPressureCurveState] = useState<PressureCurve>(() => {
+    try {
+      const raw = localStorage.getItem('scriptsketch_pressure_curve_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as PressureCurve;
+        if (typeof parsed.x1 === 'number' && typeof parsed.y1 === 'number') {
+          return { ...DEFAULT_PRESSURE_CURVE, ...parsed };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return { ...DEFAULT_PRESSURE_CURVE };
+  });
+  const setPressureCurve = useCallback((next: PressureCurve) => {
+    setPressureCurveState(next);
+    try {
+      localStorage.setItem('scriptsketch_pressure_curve_v1', JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }, []);
+  const [brushSizeRange, setBrushSizeRangeState] = useState<{ min: number; max: number }>(() => {
+    try {
+      const raw = localStorage.getItem('scriptsketch_brush_size_range_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { min: number; max: number };
+        if (typeof parsed.min === 'number' && typeof parsed.max === 'number' && parsed.max > parsed.min) {
+          return {
+            min: Math.max(1, Math.min(100, Math.round(parsed.min))),
+            max: Math.max(2, Math.min(200, Math.round(parsed.max))),
+          };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return { min: 1, max: 40 };
+  });
+  const setBrushSizeRange = useCallback((next: { min: number; max: number }) => {
+    setBrushSizeRangeState(next);
+    try {
+      localStorage.setItem('scriptsketch_brush_size_range_v1', JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }, []);
+  const [showSizeMinMax, setShowSizeMinMax] = useState(false);
   const [onionSkin, setOnionSkin] = useState<OnionSkinSettings>(DEFAULT_ONION_SKIN);
 
   // Viewport & selection
@@ -431,6 +482,7 @@ export const App: React.FC = () => {
   const [showPerspectivePopover, setShowPerspectivePopover] = useState(false);
   const [isEditingPerspective, setIsEditingPerspective] = useState(false);
   const [showSketchPopover, setShowSketchPopover] = useState(false);
+  const [showPressurePopover, setShowPressurePopover] = useState(false);
   const [showSizePopover, setShowSizePopover] = useState(false);
   const [showSmoothPopover, setShowSmoothPopover] = useState(false);
   const [isEyedropping, setIsEyedropping] = useState(false);
@@ -447,6 +499,7 @@ export const App: React.FC = () => {
   const onionPopoverWrapRef = useRef<HTMLDivElement>(null);
   const perspectivePopoverWrapRef = useRef<HTMLDivElement>(null);
   const sketchPopoverWrapRef = useRef<HTMLDivElement>(null);
+  const pressurePopoverWrapRef = useRef<HTMLDivElement>(null);
   const sizePopoverWrapRef = useRef<HTMLDivElement>(null);
   const smoothPopoverWrapRef = useRef<HTMLDivElement>(null);
   const scratchBtnRef = useRef<HTMLButtonElement>(null);
@@ -1218,6 +1271,7 @@ export const App: React.FC = () => {
       !showOnionPopover &&
       !showPerspectivePopover &&
       !showSketchPopover &&
+      !showPressurePopover &&
       !showSizePopover &&
       !showSmoothPopover &&
       !showColorBox
@@ -1245,6 +1299,13 @@ export const App: React.FC = () => {
         !sketchPopoverWrapRef.current.contains(e.target)
       ) {
         setShowSketchPopover(false);
+      }
+      if (
+        showPressurePopover &&
+        pressurePopoverWrapRef.current &&
+        !pressurePopoverWrapRef.current.contains(e.target)
+      ) {
+        setShowPressurePopover(false);
       }
       if (
         showSizePopover &&
@@ -1278,6 +1339,7 @@ export const App: React.FC = () => {
     showOnionPopover,
     showPerspectivePopover,
     showSketchPopover,
+    showPressurePopover,
     showSizePopover,
     showSmoothPopover,
     showColorBox,
@@ -3006,6 +3068,7 @@ export const App: React.FC = () => {
           smoothing={smoothing}
           fillOpacity={fillOpacity}
           pressureEnabled={pressureEnabled}
+          pressureCurve={pressureCurve}
           onionSkin={onionSkin}
           selectedIds={selectedIds}
           onSelectedIdsChange={setSelectedIds}
@@ -3642,28 +3705,44 @@ export const App: React.FC = () => {
 
           <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
 
-          {/* Pressure Sensitivity Toggle */}
-          <button
-            className={`ss-btn ${pressureEnabled ? 'ss-btn-active' : ''}`}
-            onClick={() => setPressureEnabled((v) => !v)}
-            title={`Pen Pressure Sensitivity: ${pressureEnabled ? 'ON' : 'OFF'}`}
-            style={{
-              fontSize: 9.5,
-              fontWeight: 700,
-              padding: '4px 5px',
-              opacity: pressureEnabled ? 1 : 0.55,
-            }}
-          >
-            Pressure
-          </button>
+          {/* Pressure Sensitivity & Interactive Pressure Curve Popover */}
+          <div ref={pressurePopoverWrapRef} style={{ position: 'relative' }}>
+            <button
+              type="button"
+              className={`ss-btn ${pressureEnabled || showPressurePopover ? 'ss-btn-active' : ''}`}
+              onClick={() => {
+                setShowSizePopover(false);
+                setShowSmoothPopover(false);
+                setShowPressurePopover((v) => !v);
+              }}
+              title={`Pen Pressure (${pressureEnabled ? 'ON' : 'OFF'}) — click to edit Pressure Curve`}
+              style={{
+                fontSize: 9.5,
+                fontWeight: 700,
+                padding: '4px 5px',
+                opacity: pressureEnabled ? 1 : 0.55,
+              }}
+            >
+              Pressure
+            </button>
+            {showPressurePopover && (
+              <PressureCurveEditor
+                enabled={pressureEnabled}
+                onToggleEnabled={setPressureEnabled}
+                curve={pressureCurve}
+                onChangeCurve={setPressureCurve}
+              />
+            )}
+          </div>
 
-          {/* Compact Brush Size / Fill Opacity Trigger -> Opens Horizontal Slider + Numeric Input */}
+          {/* Compact Brush Size / Fill Opacity Trigger -> Opens Horizontal Slider + Numeric Input + Optional Min/Max */}
           <div ref={sizePopoverWrapRef} style={{ position: 'relative' }}>
             {tool === 'lasso-fill' || tool === 'gradient-lasso' || tool === 'paint-bucket' ? (
               <button
                 type="button"
                 className={`ss-btn ${showSizePopover ? 'ss-btn-active' : ''}`}
                 onClick={() => {
+                  setShowPressurePopover(false);
                   setShowSmoothPopover(false);
                   setShowSizePopover((v) => !v);
                 }}
@@ -3681,6 +3760,7 @@ export const App: React.FC = () => {
                 type="button"
                 className={`ss-btn ${showSizePopover ? 'ss-btn-active' : ''}`}
                 onClick={() => {
+                  setShowPressurePopover(false);
                   setShowSmoothPopover(false);
                   setShowSizePopover((v) => !v);
                 }}
@@ -3689,7 +3769,7 @@ export const App: React.FC = () => {
                   fontWeight: 700,
                   padding: '4px 5px',
                 }}
-                title={`Brush Size (${brushSize}px) — click for horizontal slider or type exact px`}
+                title={`Brush Size (${brushSize}px) — click for horizontal slider, type exact px, or set Min/Max`}
               >
                 Size
               </button>
@@ -3703,19 +3783,19 @@ export const App: React.FC = () => {
                   right: 'calc(100% + 10px)',
                   top: '50%',
                   transform: 'translateY(-50%)',
-                  width: 226,
+                  width: 236,
                   borderRadius: 9,
                   padding: '8px 10px',
                   display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
+                  flexDirection: 'column',
+                  gap: 7,
                   boxShadow: '0 14px 36px rgba(0,0,0,0.6)',
                   zIndex: 60,
                   fontSize: 11.5,
                 }}
               >
                 {tool === 'lasso-fill' || tool === 'gradient-lasso' || tool === 'paint-bucket' ? (
-                  <>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <span style={{ fontSize: 10.5, color: '#bdbdbd', whiteSpace: 'nowrap' }}>Opacity</span>
                     <input
                       type="range"
@@ -3744,37 +3824,113 @@ export const App: React.FC = () => {
                       }}
                       style={{ width: 48, textAlign: 'right', padding: '2px 4px', fontSize: 11 }}
                     />
-                  </>
+                  </div>
                 ) : (
                   <>
-                    <span style={{ fontSize: 10.5, color: '#bdbdbd', whiteSpace: 'nowrap' }}>Size</span>
-                    <input
-                      type="range"
-                      min={1}
-                      max={40}
-                      step={1}
-                      value={brushSize}
-                      onChange={(e) => setBrushSize(Math.max(1, Math.min(60, Number(e.target.value))))}
-                      style={{ flex: 1, minWidth: 80 }}
-                    />
-                    <input
-                      type="number"
-                      className="ss-input"
-                      min={1}
-                      max={60}
-                      step={1}
-                      value={brushSize}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        if (!Number.isNaN(v)) {
-                          setBrushSize(Math.max(1, Math.min(60, v)));
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: 10.5, color: '#bdbdbd', whiteSpace: 'nowrap' }}>Size</span>
+                      <input
+                        type="range"
+                        min={brushSizeRange.min}
+                        max={brushSizeRange.max}
+                        step={1}
+                        value={Math.max(brushSizeRange.min, Math.min(brushSizeRange.max, brushSize))}
+                        onChange={(e) =>
+                          setBrushSize(
+                            Math.max(brushSizeRange.min, Math.min(brushSizeRange.max, Number(e.target.value)))
+                          )
                         }
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === 'Escape') setShowSizePopover(false);
-                      }}
-                      style={{ width: 46, textAlign: 'right', padding: '2px 4px', fontSize: 11 }}
-                    />
+                        style={{ flex: 1, minWidth: 80 }}
+                      />
+                      <input
+                        type="number"
+                        className="ss-input"
+                        min={brushSizeRange.min}
+                        max={brushSizeRange.max}
+                        step={1}
+                        value={brushSize}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (!Number.isNaN(v)) {
+                            setBrushSize(Math.max(brushSizeRange.min, Math.min(brushSizeRange.max, v)));
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === 'Escape') setShowSizePopover(false);
+                        }}
+                        style={{ width: 46, textAlign: 'right', padding: '2px 4px', fontSize: 11 }}
+                      />
+                    </div>
+
+                    {/* Optional Min / Max Scale Bounds */}
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <button
+                        type="button"
+                        className="ss-btn"
+                        onClick={() => setShowSizeMinMax((v) => !v)}
+                        style={{
+                          fontSize: 9.5,
+                          padding: '2px 6px',
+                          color: '#a3a3a3',
+                        }}
+                      >
+                        Min / Max ({brushSizeRange.min}–{brushSizeRange.max}px) {showSizeMinMax ? '▴' : '▾'}
+                      </button>
+                    </div>
+
+                    {showSizeMinMax && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          paddingTop: 2,
+                          borderTop: '1px solid rgba(255,255,255,0.08)',
+                        }}
+                      >
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10.5, color: '#bdbdbd' }}>
+                          <span>Min</span>
+                          <input
+                            type="number"
+                            className="ss-input"
+                            min={1}
+                            max={Math.max(1, brushSizeRange.max - 1)}
+                            step={1}
+                            value={brushSizeRange.min}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              if (!Number.isNaN(v)) {
+                                const nextMin = Math.max(1, Math.min(brushSizeRange.max - 1, Math.round(v)));
+                                setBrushSizeRange({ min: nextMin, max: brushSizeRange.max });
+                                if (brushSize < nextMin) setBrushSize(nextMin);
+                              }
+                            }}
+                            style={{ width: 48, textAlign: 'right', padding: '2px 4px', fontSize: 10.5 }}
+                          />
+                        </label>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10.5, color: '#bdbdbd' }}>
+                          <span>Max</span>
+                          <input
+                            type="number"
+                            className="ss-input"
+                            min={brushSizeRange.min + 1}
+                            max={200}
+                            step={1}
+                            value={brushSizeRange.max}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              if (!Number.isNaN(v)) {
+                                const nextMax = Math.max(brushSizeRange.min + 1, Math.min(200, Math.round(v)));
+                                setBrushSizeRange({ min: brushSizeRange.min, max: nextMax });
+                                if (brushSize > nextMax) setBrushSize(nextMax);
+                              }
+                            }}
+                            style={{ width: 52, textAlign: 'right', padding: '2px 4px', fontSize: 10.5 }}
+                          />
+                        </label>
+                      </div>
+                    )}
                   </>
                 )}
               </div>
@@ -3787,6 +3943,7 @@ export const App: React.FC = () => {
               type="button"
               className={`ss-btn ${showSmoothPopover ? 'ss-btn-active' : ''}`}
               onClick={() => {
+                setShowPressurePopover(false);
                 setShowSizePopover(false);
                 setShowSmoothPopover((v) => !v);
               }}
