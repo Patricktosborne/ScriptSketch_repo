@@ -1313,7 +1313,8 @@ export function computeVectorPaintBucketFill(
   ctx.restore();
 
   const img = ctx.getImageData(0, 0, gridW, gridH).data;
-  const isBarrier = (idx: number) => img[idx * 4 + 3] > 60;
+  // Use alpha > 140 so flood-fill pushes cleanly into anti-aliased stroke fringe pixels
+  const isBarrier = (idx: number) => img[idx * 4 + 3] > 140;
 
   // If clicked directly on a stroke line, abort cleanly
   if (isBarrier(seedY * gridW + seedX)) return null;
@@ -1362,21 +1363,30 @@ export function computeVectorPaintBucketFill(
 
   if (filledCount < 8) return null;
 
-  // Dilate mask by 1px so the vector fill tucks neatly underneath ink strokes with zero halo gap!
-  const dilated = new Uint8Array(mask);
-  for (let y = 1; y < gridH - 1; y++) {
-    const ro = y * gridW;
-    for (let x = 1; x < gridW - 1; x++) {
-      if (mask[ro + x] === 1) {
-        dilated[ro + x - 1] = 1;
-        dilated[ro + x + 1] = 1;
-        dilated[ro - gridW + x] = 1;
-        dilated[ro + gridW + x] = 1;
+  // Expand mask outward by 3 passes of 8-connected dilation so the vector fill tucks solidly
+  // underneath surrounding ink strokes with zero anti-aliased white/grey seam!
+  let currMask = mask;
+  for (let pass = 0; pass < 3; pass++) {
+    const nextMask = new Uint8Array(currMask);
+    for (let y = 1; y < gridH - 1; y++) {
+      const ro = y * gridW;
+      for (let x = 1; x < gridW - 1; x++) {
+        if (currMask[ro + x] === 1) {
+          nextMask[ro - gridW + x - 1] = 1;
+          nextMask[ro - gridW + x] = 1;
+          nextMask[ro - gridW + x + 1] = 1;
+          nextMask[ro + x - 1] = 1;
+          nextMask[ro + x + 1] = 1;
+          nextMask[ro + gridW + x - 1] = 1;
+          nextMask[ro + gridW + x] = 1;
+          nextMask[ro + gridW + x + 1] = 1;
+        }
       }
     }
+    currMask = nextMask;
   }
 
-  const contourPx = traceMaskOuterContour(dilated, gridW, gridH);
+  const contourPx = traceMaskOuterContour(currMask, gridW, gridH);
   if (contourPx.length < 3) return null;
 
   const worldContour = contourPx.map((p) => ({
@@ -1384,7 +1394,7 @@ export function computeVectorPaintBucketFill(
     y: worldTop + p.y / sy,
   }));
 
-  const simplified = simplifyPolygonPoints(worldContour, 1.6);
+  const simplified = simplifyPolygonPoints(worldContour, 1.0);
   if (simplified.length < 3) return null;
 
   return {

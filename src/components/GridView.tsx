@@ -707,6 +707,17 @@ export const GridView: React.FC<GridViewProps> = ({
 
       if (nextIdx !== null && nextIdx !== currentIndex) {
         onSelectPanel(nextIdx);
+        if (e.shiftKey) {
+          const anchor = lastClickedIndexRef.current ?? currentIndex;
+          const start = Math.min(anchor, nextIdx);
+          const end = Math.max(anchor, nextIdx);
+          const range = new Set<number>();
+          for (let i = start; i <= end; i++) range.add(i);
+          setSelectedIndices(range);
+        } else {
+          setSelectedIndices(new Set([nextIdx]));
+          lastClickedIndexRef.current = nextIdx;
+        }
         const targetPanel = panels[nextIdx];
         if (targetPanel) {
           requestAnimationFrame(() => glideToPanelCard(targetPanel.id));
@@ -1915,10 +1926,8 @@ export const GridView: React.FC<GridViewProps> = ({
                               const wrapsFromPrevRow = prevPanelInShot && colPos === 0;
                               const wrapsToNextRow = nextPanelInShot && colPos === columns - 1;
 
-                              // Cards NOT in a shot group have NO border!
-                              const cardBorder = isMultiSelected
-                                ? '2px solid rgba(255,255,255,0.75)'
-                                : 'none';
+                              // Highlight surrounds selected or arrow-focused panel using outline (zero layout shift!)
+                              const isHighlighted = isMultiSelected || isCurrent;
 
                               return (
                                 <div
@@ -1936,15 +1945,20 @@ export const GridView: React.FC<GridViewProps> = ({
                                     position: 'relative',
                                     background: cardBg,
                                     borderRadius: 6,
-                                    border: cardBorder,
+                                    border: 'none',
+                                    outline: isHighlighted
+                                      ? '2px solid rgba(255, 255, 255, 0.88)'
+                                      : 'none',
+                                    outlineOffset: 1,
                                     display: 'flex',
                                     flexDirection: 'column',
                                     marginLeft: connectsLeft ? -7 : 0,
                                     marginRight: connectsRight ? -7 : 0,
                                     opacity: dragFromIndex === idx ? 0.45 : 1,
-                                    boxShadow: isMultiSelected
-                                      ? '0 0 0 2px rgba(255,255,255,0.28)'
+                                    boxShadow: isHighlighted
+                                      ? '0 0 0 3px rgba(255,255,255,0.22)'
                                       : 'none',
+                                    zIndex: isHighlighted ? 3 : 1,
                                   }}
                                 >
                                   {/* Elegant 50% neutral grey backdrop surrounding cards in a Shot group (zero color!) */}
