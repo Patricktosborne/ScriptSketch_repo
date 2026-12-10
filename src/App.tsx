@@ -4993,7 +4993,7 @@ export const App: React.FC = () => {
           onAddNote={handleAddNote}
           scriptChanges={project.scriptChanges || []}
           onClearChanges={() => setProject((p) => ({ ...p, scriptChanges: [] }))}
-          onApplyScript={(parsedLines) => {
+          onApplyScript={(parsedLines, silent = false) => {
             const prevPanels = project.panels;
             const diff = mergeRevisedScript(prevPanels, parsedLines);
             const nextColors = assignCharacterColors(parsedLines, project.characterColors);
@@ -5106,9 +5106,11 @@ export const App: React.FC = () => {
             }
             setCurrentIndex((idx) => Math.max(0, Math.min(idx, Math.max(0, diff.panels.length - 1))));
             setSelectedIds(new Set());
-            showToast(
-              `Script updated: ${diff.stats.matched} matched, ${diff.stats.added} added, ${diff.stats.movedToScrap} to Scrap Bin`
-            );
+            if (!silent) {
+              showToast(
+                `Script updated: ${diff.stats.matched} matched, ${diff.stats.added} added, ${diff.stats.movedToScrap} to Scrap Bin`
+              );
+            }
           }}
           onClose={() => setShowScriptMode(false)}
         />

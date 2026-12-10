@@ -69,7 +69,7 @@ interface ScriptModeViewProps {
   onAddNote: (text: string, panelId?: string, panelIndexHint?: number, excerpt?: string) => void;
   scriptChanges: ScriptChangeEntry[];
   onClearChanges: () => void;
-  onApplyScript: (parsedLines: ParsedScriptLine[]) => void;
+  onApplyScript: (parsedLines: ParsedScriptLine[], silent?: boolean) => void;
   onClose: () => void;
 }
 
@@ -514,23 +514,23 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     }
   };
 
-  const commitRawDraftIfChanged = () => {
+  const commitRawDraftIfChanged = (silent = false) => {
     if (draftText !== rawBaselineRef.current) {
-      onApplyScript(livePreview.parsedLines);
+      onApplyScript(livePreview.parsedLines, silent);
       rawBaselineRef.current = draftText;
       return true;
     }
     return false;
   };
 
-  // Auto-commit pending Raw edits if the user switches to Draw/Grid/Outline mode from the top bar
+  // Auto-commit pending Raw edits if the user switches to Draw/Grid/Outline/Pitch mode from the top bar
   const latestRawCommitRef = useRef({ viewMode, draftText, parsedLines: livePreview.parsedLines, onApplyScript });
   latestRawCommitRef.current = { viewMode, draftText, parsedLines: livePreview.parsedLines, onApplyScript };
   useEffect(() => {
     return () => {
       const curr = latestRawCommitRef.current;
       if (curr.viewMode === 'edit' && curr.draftText !== rawBaselineRef.current) {
-        curr.onApplyScript(curr.parsedLines);
+        curr.onApplyScript(curr.parsedLines, true);
         rawBaselineRef.current = curr.draftText;
       }
     };
@@ -881,19 +881,6 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
               </span>
             )}
           </button>
-
-          {viewMode === 'edit' && (
-            <button
-              className="ss-btn ss-btn-active"
-              style={{ justifyContent: 'center', fontWeight: 600, marginTop: 4 }}
-              onClick={() => {
-                commitRawDraftIfChanged();
-                setViewMode('formatted');
-              }}
-            >
-              <Check size={13} /> Apply Raw Edit
-            </button>
-          )}
 
           {/* Contextual Thumbnail Shot Grouping Controls */}
           {viewMode === 'formatted' && selectedThumbIndices.size > 0 && (
@@ -1706,6 +1693,14 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
             className="font-script"
             value={draftText}
             onChange={(e) => setDraftText(e.target.value)}
+            onKeyUp={(e) => {
+              if (e.key === 'Enter') {
+                commitRawDraftIfChanged(true);
+              }
+            }}
+            onBlur={() => {
+              commitRawDraftIfChanged(true);
+            }}
             spellCheck={false}
             style={{
               flex: '1 1 640px',
