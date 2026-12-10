@@ -80,7 +80,7 @@ import {
   parseScreenplay,
 } from './parsers/screenplayParser';
 import { mergeRevisedScript } from './parsers/scriptDiff';
-import { cloneVectorElements } from './drawing/vectorRenderer';
+import { cloneVectorElements, optimizeProjectVectors } from './drawing/vectorRenderer';
 import { exportMiyazakiPdf } from './exporters/miyazakiPdfExporter';
 import {
   DEFAULT_EDIT_EXPORT_OPTIONS,
@@ -1911,9 +1911,10 @@ export const App: React.FC = () => {
 
         if (!linkedDriveFile || createNew) {
           const projName = projectLatestRef.current.name || 'Storyboard';
-          const content = JSON.stringify(projectLatestRef.current, null, 2);
+          const optimizedProj = optimizeProjectVectors(projectLatestRef.current);
+          const content = JSON.stringify(optimizedProj);
           const created = await createProjectInDriveFolder(token, projName, content, authorTag);
-          driveBaseSnapshotRef.current = JSON.parse(JSON.stringify(projectLatestRef.current));
+          driveBaseSnapshotRef.current = JSON.parse(JSON.stringify(optimizedProj));
           setLinkedDriveFile({
             fileId: created.id,
             fileName: created.name,
@@ -1958,7 +1959,8 @@ export const App: React.FC = () => {
           }
         }
 
-        const content = JSON.stringify(projectToSave, null, 2);
+        const optimizedToSave = optimizeProjectVectors(projectToSave);
+        const content = JSON.stringify(optimizedToSave);
         // 1. Save timestamped backup into `_backups/` subfolder
         await saveBackupToDriveSubfolder(
           token,
@@ -1969,7 +1971,7 @@ export const App: React.FC = () => {
         );
         // 2. Update the exact same latest `.sksk` file in place
         const updated = await updateDriveSkskFileInPlace(token, linkedDriveFile.fileId, content);
-        driveBaseSnapshotRef.current = JSON.parse(JSON.stringify(projectToSave));
+        driveBaseSnapshotRef.current = JSON.parse(JSON.stringify(optimizedToSave));
         setLinkedDriveFile((prev) =>
           prev ? { ...prev, modifiedTime: updated.modifiedTime || prev.modifiedTime } : prev
         );
@@ -2012,7 +2014,8 @@ export const App: React.FC = () => {
         const targetProj: ScriptSketchProject = useSample
           ? { ...createInitialProject(), name: projectName || 'The Windmill Keeper' }
           : { ...projectLatestRef.current, name: projectName || projectLatestRef.current.name };
-        const content = JSON.stringify(targetProj, null, 2);
+        const optimizedTarget = optimizeProjectVectors(targetProj);
+        const content = JSON.stringify(optimizedTarget);
         const authorTag =
           cloudConfig.googleAccountName ||
           cloudConfig.googleAccountEmail?.split('@')[0] ||
@@ -2020,12 +2023,12 @@ export const App: React.FC = () => {
           'Artist';
         const created = await createProjectInDriveFolder(
           token,
-          targetProj.name,
+          optimizedTarget.name,
           content,
           authorTag
         );
-        setProject(targetProj);
-        driveBaseSnapshotRef.current = JSON.parse(JSON.stringify(targetProj));
+        setProject(optimizedTarget);
+        driveBaseSnapshotRef.current = JSON.parse(JSON.stringify(optimizedTarget));
         setLinkedDriveFile({
           fileId: created.id,
           fileName: created.name,
@@ -2133,7 +2136,7 @@ export const App: React.FC = () => {
       await handleSaveToDrive(false);
       return;
     }
-    const content = JSON.stringify(project, null, 2);
+    const content = JSON.stringify(optimizeProjectVectors(project));
     if (window.scriptSketchAPI?.isElectron) {
       const res = await window.scriptSketchAPI.saveProject({
         filePath: currentFilePath,
@@ -2155,7 +2158,7 @@ export const App: React.FC = () => {
   }, [project, currentFilePath, linkedDriveFile, cloudConfig.googleAccessToken, handleSaveToDrive, showToast]);
 
   const handleSaveAs = useCallback(async () => {
-    const content = JSON.stringify(project, null, 2);
+    const content = JSON.stringify(optimizeProjectVectors(project));
     const defaultName = `${project.name.replace(/[^a-zA-Z0-9_-]/g, '_')}_v001.sksk`;
     if (window.scriptSketchAPI?.isElectron) {
       const res = await window.scriptSketchAPI.saveProjectAs({ content, defaultName });
@@ -2175,7 +2178,7 @@ export const App: React.FC = () => {
   }, [project, showToast]);
 
   const handleVersionUp = useCallback(async () => {
-    const content = JSON.stringify(project, null, 2);
+    const content = JSON.stringify(optimizeProjectVectors(project));
     if (window.scriptSketchAPI?.isElectron) {
       const res = await window.scriptSketchAPI.versionUp({
         currentFilePath,

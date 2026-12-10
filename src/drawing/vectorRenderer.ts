@@ -1,11 +1,217 @@
 import {
   DEFAULT_CANVAS_BG,
   getFrameBounds,
+  ScriptSketchProject,
   VectorElement,
   VectorFill,
   VectorPoint,
   VectorStroke,
 } from '../types';
+
+function round1(v: number): number {
+  return Math.round(v * 10) / 10;
+}
+
+function round2(v: number): number {
+  return Math.round(v * 100) / 100;
+}
+
+/**
+ * Pressure-aware Ramer-Douglas-Peucker simplification for vector strokes.
+ * Removes redundant collinear/dense 240Hz points within sub-pixel tolerance (default 0.85px on a 1920px frame)
+ * while preserving curves, sharp corners, and pen pressure transitions, and rounds coords cleanly.
+ */
+export function simplifyStrokePoints(
+  points: VectorPoint[],
+  epsilon = 0.85,
+  pressureTolerance = 0.06
+): VectorPoint[] {
+  const valid = points.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+  if (valid.length <= 2) {
+    return valid.map((p) => ({
+      x: round1(p.x),
+      y: round1(p.y),
+      pressure: round2(Number.isFinite(p.pressure) && p.pressure > 0 ? Math.min(1, p.pressure) : 0.5),
+    }));
+  }
+
+  const keep = new Uint8Array(valid.length);
+  keep[0] = 1;
+  keep[valid.length - 1] = 1;
+
+  const stack: [number, number][] = [[0, valid.length - 1]];
+  while (stack.length > 0) {
+    const [start, end] = stack.pop()!;
+    if (end - start <= 1) continue;
+
+    const a = valid[start];
+    const b = valid[end];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    const len = Math.sqrt(lenSq);
+    const pa = Number.isFinite(a.pressure) ? a.pressure : 0.5;
+    const pb = Number.isFinite(b.pressure) ? b.pressure : 0.5;
+
+    let maxErr = -1;
+    let maxIdx = -1;
+
+    for (let i = start + 1; i < end; i++) {
+      const p = valid[i];
+      let perpDist: number;
+      let t: number;
+      if (lenSq < 1e-6) {
+        perpDist = Math.hypot(p.x - a.x, p.y - a.y);
+        t = (i - start) / (end - start);
+      } else {
+        t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
+        const projX = a.x + t * dx;
+        const projY = a.y + t * dy;
+        perpDist = Math.hypot(p.x - projX, p.y - projY);
+      }
+
+      const pp = Number.isFinite(p.pressure) ? p.pressure : 0.5;
+      const interpP = pa + (pb - pa) * t;
+      const pDiff = Math.abs(pp - interpP);
+
+      // Keep point if either spatial error exceeds epsilon OR pressure deviates meaningfully
+      const normErr = Math.max(perpDist / epsilon, pDiff / pressureTolerance);
+      if (normErr > maxErr) {
+        maxErr = normErr;
+        maxIdx = i;
+      }
+    }
+
+    // Also preserve curvature if segment is very long (> 90px) and pressure/curve could shift
+    if (maxErr > 1.0 && maxIdx !== -1) {
+      keep[maxIdx] = 1;
+      stack.push([start, maxIdx], [maxIdx, end]);
+    } else if (len > 140 && end - start > 2) {
+      const mid = (start + end) >> 1;
+      keep[mid] = 1;
+      stack.push([start, mid], [mid, end]);
+    }
+  }
+
+  const out: VectorPoint[] = [];
+  for (let i = 0; i < valid.length; i++) {
+    if (keep[i]) {
+      const p = valid[i];
+      out.push({
+        x: round1(p.x),
+        y: round1(p.y),
+        pressure: round2(Number.isFinite(p.pressure) && p.pressure > 0 ? Math.min(1, p.pressure) : 0.5),
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Ramer-Douglas-Peucker simplification for closed lasso/gradient fill polygons.
+ */
+export function simplifyPolygonPoints(
+  points: { x: number; y: number }[],
+  epsilon = 1.2
+): { x: number; y: number }[] {
+  const valid = points.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+  if (valid.length <= 3) {
+    return valid.map((p) => ({ x: round1(p.x), y: round1(p.y) }));
+  }
+
+  const keep = new Uint8Array(valid.length);
+  keep[0] = 1;
+  keep[valid.length - 1] = 1;
+
+  const stack: [number, number][] = [[0, valid.length - 1]];
+  while (stack.length > 0) {
+    const [start, end] = stack.pop()!;
+    if (end - start <= 1) continue;
+
+    const a = valid[start];
+    const b = valid[end];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+
+    let maxDist = -1;
+    let maxIdx = -1;
+    for (let i = start + 1; i < end; i++) {
+      const p = valid[i];
+      let d: number;
+      if (lenSq < 1e-6) {
+        d = Math.hypot(p.x - a.x, p.y - a.y);
+      } else {
+        const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
+        d = Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+      }
+      if (d > maxDist) {
+        maxDist = d;
+        maxIdx = i;
+      }
+    }
+
+    if (maxDist > epsilon && maxIdx !== -1) {
+      keep[maxIdx] = 1;
+      stack.push([start, maxIdx], [maxIdx, end]);
+    }
+  }
+
+  const out: { x: number; y: number }[] = [];
+  for (let i = 0; i < valid.length; i++) {
+    if (keep[i]) out.push({ x: round1(valid[i].x), y: round1(valid[i].y) });
+  }
+  return out.length >= 3 ? out : valid.slice(0, 3).map((p) => ({ x: round1(p.x), y: round1(p.y) }));
+}
+
+export function optimizeVectorElement(el: VectorElement): VectorElement {
+  if (el.kind === 'stroke') {
+    return {
+      ...el,
+      size: round1(el.size),
+      points: simplifyStrokePoints(el.points),
+    };
+  }
+  return {
+    ...el,
+    points: simplifyPolygonPoints(el.points),
+    polygons: el.polygons ? el.polygons.map((poly) => simplifyPolygonPoints(poly)) : undefined,
+    gradient: el.gradient
+      ? {
+          x1: round1(el.gradient.x1),
+          y1: round1(el.gradient.y1),
+          x2: round1(el.gradient.x2),
+          y2: round1(el.gradient.y2),
+        }
+      : undefined,
+  };
+}
+
+/**
+ * Optimize all vector drawings across a ScriptSketchProject (panels, all 3 layers, alt panels, scratch pad)
+ * so saved `.sksk` files are dramatically smaller without losing visible detail.
+ */
+export function optimizeProjectVectors(project: ScriptSketchProject): ScriptSketchProject {
+  const optList = (list?: VectorElement[]) => (list && list.length > 0 ? list.map(optimizeVectorElement) : list);
+  return {
+    ...project,
+    panels: project.panels.map((p) => ({
+      ...p,
+      elements: p.elements.map(optimizeVectorElement),
+      backgroundElements: optList(p.backgroundElements),
+      sketchElements: optList(p.sketchElements),
+      altPanels: p.altPanels
+        ? p.altPanels.map((alt) => ({
+            ...alt,
+            elements: alt.elements.map(optimizeVectorElement),
+            backgroundElements: optList(alt.backgroundElements),
+            sketchElements: optList(alt.sketchElements),
+          }))
+        : undefined,
+    })),
+    scratchPadElements: project.scratchPadElements.map(optimizeVectorElement),
+  };
+}
 
 /**
  * Smooth a vector stroke's points using iterative weighted averaging while
@@ -17,7 +223,7 @@ export function smoothStrokePoints(
   points: VectorPoint[],
   amount: number
 ): VectorPoint[] {
-  if (amount <= 0 || points.length < 3) return points;
+  if (amount <= 0 || points.length < 3) return simplifyStrokePoints(points);
 
   // Number of smoothing passes scales with slider (1..12)
   const passes = Math.max(1, Math.round(amount * 1.2));
@@ -62,7 +268,7 @@ export function smoothStrokePoints(
   }
   thinned.push(curr[curr.length - 1]);
 
-  return thinned;
+  return simplifyStrokePoints(thinned);
 }
 
 /**
@@ -73,7 +279,7 @@ export function smoothPolygonPoints(
   points: { x: number; y: number }[],
   amount: number
 ): { x: number; y: number }[] {
-  if (amount <= 0 || points.length < 4) return points;
+  if (amount <= 0 || points.length < 4) return simplifyPolygonPoints(points);
 
   // Step 1: pre-thin dense raw pointer samples so smoothing has meaningful span
   const preDist = 2 + amount * 1.1;
@@ -117,7 +323,7 @@ export function smoothPolygonPoints(
     chaikin.push({ x: a.x * 0.25 + b.x * 0.75, y: a.y * 0.25 + b.y * 0.75 });
   }
 
-  return chaikin.length >= 3 ? chaikin : curr;
+  return simplifyPolygonPoints(chaikin.length >= 3 ? chaikin : curr);
 }
 
 function hashString(str: string): number {
