@@ -6,6 +6,9 @@ interface FlipCarouselProps {
   panels: StoryboardPanel[];
   currentIndex: number;
   aspectRatio: number;
+  navMinIndex?: number;
+  navMaxIndex?: number;
+  boundaryBumpTick?: number;
   onSelectPanel: (index: number) => void;
 }
 
@@ -19,12 +22,18 @@ export const FlipCarousel: React.FC<FlipCarouselProps> = ({
   panels,
   currentIndex,
   aspectRatio,
+  navMinIndex = 0,
+  navMaxIndex = Math.max(0, panels.length - 1),
+  boundaryBumpTick = 0,
   onSelectPanel,
 }) => {
   const [visible, setVisible] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const [boundaryFlash, setBoundaryFlash] = useState(false);
   const prevIndexRef = useRef<number>(currentIndex);
+  const prevBumpRef = useRef<number>(boundaryBumpTick);
   const hideTimerRef = useRef<number | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
 
   const scheduleHide = () => {
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
@@ -36,6 +45,7 @@ export const FlipCarousel: React.FC<FlipCarouselProps> = ({
   useEffect(() => {
     if (prevIndexRef.current !== currentIndex) {
       prevIndexRef.current = currentIndex;
+      setBoundaryFlash(false);
       setVisible(true);
       if (!hovered) {
         scheduleHide();
@@ -45,6 +55,25 @@ export const FlipCarousel: React.FC<FlipCarouselProps> = ({
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
     };
   }, [currentIndex, hovered]);
+
+  // Show carousel with soft transparent red feedback whenever user bumps against the start/end of the working group!
+  useEffect(() => {
+    if (prevBumpRef.current !== boundaryBumpTick) {
+      prevBumpRef.current = boundaryBumpTick;
+      setVisible(true);
+      setBoundaryFlash(true);
+      if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = window.setTimeout(() => {
+        setBoundaryFlash(false);
+      }, 1400);
+      if (!hovered) {
+        scheduleHide();
+      }
+    }
+    return () => {
+      if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+    };
+  }, [boundaryBumpTick, hovered]);
 
   // Keep visible while mouse hovers over the carousel, resume fade-out on leave
   useEffect(() => {
@@ -108,12 +137,18 @@ export const FlipCarousel: React.FC<FlipCarouselProps> = ({
           );
         }
 
+        const isOutOfWorkingGroup = idx < navMinIndex || idx > navMaxIndex;
+        const showRedTone = isOutOfWorkingGroup || boundaryFlash;
+
         return (
           <button
             key={panel.id}
             type="button"
-            onClick={() => onSelectPanel(idx)}
+            onClick={() => {
+              if (!isOutOfWorkingGroup) onSelectPanel(idx);
+            }}
             style={{
+              position: 'relative',
               width: thumbWidth,
               flexShrink: 0,
               display: 'flex',
@@ -121,7 +156,11 @@ export const FlipCarousel: React.FC<FlipCarouselProps> = ({
               background: '#1c1c1c',
               borderRadius: 6,
               overflow: 'hidden',
-              border: isCurrent
+              border: showRedTone
+                ? isCurrent
+                  ? '2px solid rgba(248, 113, 113, 0.85)'
+                  : '1px solid rgba(239, 68, 68, 0.55)'
+                : isCurrent
                 ? '2px solid #ebebeb'
                 : '1px solid rgba(255, 255, 255, 0.16)',
               opacity: slotOpacity,
@@ -129,15 +168,34 @@ export const FlipCarousel: React.FC<FlipCarouselProps> = ({
               transition: 'transform 180ms ease, opacity 180ms ease, border-color 180ms ease',
               boxShadow: isCurrent ? '0 6px 18px rgba(0,0,0,0.55)' : '0 3px 10px rgba(0,0,0,0.35)',
               padding: 0,
+              cursor: isOutOfWorkingGroup ? 'not-allowed' : 'pointer',
             }}
-            title={`Panel #${idx + 1}: ${panel.text || '(Blank)'}`}
+            title={
+              isOutOfWorkingGroup
+                ? `Panel #${idx + 1} (outside active Working Group)`
+                : `Panel #${idx + 1}: ${panel.text || '(Blank)'}`
+            }
           >
-            <div style={{ width: '100%', background: '#0e0e0e' }}>
+            <div style={{ width: '100%', background: '#0e0e0e', position: 'relative' }}>
               <PanelThumbnail
                 elements={panel.elements}
+                backgroundElements={panel.backgroundElements}
                 aspectRatio={aspectRatio}
                 width={220}
               />
+              {showRedTone && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    background: isOutOfWorkingGroup
+                      ? 'rgba(239, 68, 68, 0.34)'
+                      : 'rgba(239, 68, 68, 0.22)',
+                    pointerEvents: 'none',
+                    transition: 'background 220ms ease',
+                  }}
+                />
+              )}
             </div>
             <div
               className="font-script"
@@ -146,8 +204,13 @@ export const FlipCarousel: React.FC<FlipCarouselProps> = ({
                 fontSize: 9.5,
                 padding: '2px 4px',
                 textAlign: 'center',
-                color: isCurrent ? '#ffffff' : '#a3a3a3',
-                background: '#161616',
+                color: showRedTone
+                  ? '#fca5a5'
+                  : isCurrent
+                  ? '#ffffff'
+                  : '#a3a3a3',
+                background: showRedTone ? 'rgba(69, 10, 10, 0.72)' : '#161616',
+                transition: 'background 220ms ease, color 220ms ease',
               }}
             >
               #{idx + 1}

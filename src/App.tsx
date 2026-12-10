@@ -356,6 +356,7 @@ export const App: React.FC = () => {
   const [showScriptMode, setShowScriptMode] = useState(false);
   const [showPitchMode, setShowPitchMode] = useState(false);
   const [workingSection, setWorkingSection] = useState<WorkingSectionRange | null>(null);
+  const [carouselBoundaryBumpTick, setCarouselBoundaryBumpTick] = useState(0);
   const [showScrapBin, setShowScrapBin] = useState(false);
   // Offloaded Scrap Bin: keep ONLY count in live memory; load drawings from disk ONLY when user opens Scrap Bin!
   const [scrapCount, setScrapCount] = useState(0);
@@ -819,9 +820,12 @@ export const App: React.FC = () => {
     [project.panels, workingSection]
   );
 
-  // Navigation (respects active Working Section range when set)
+  // Navigation (respects active Working Section range when set, and signals boundary bump in carousel!)
   const goToPanel = useCallback(
     (idx: number) => {
+      if (idx < navMinIndex || idx > navMaxIndex) {
+        setCarouselBoundaryBumpTick((t) => t + 1);
+      }
       const clamped = Math.max(navMinIndex, Math.min(idx, navMaxIndex));
       setCurrentIndex(clamped);
       setSelectedIds(new Set());
@@ -2770,6 +2774,10 @@ export const App: React.FC = () => {
           onRedo={handleRedo}
           isEyedropping={isEyedropping}
           onEyedropColor={handleEyedropColor}
+          panelText={currentPanel.text}
+          panelCharacter={currentPanel.character}
+          panelCharacterColor={currentCharColor}
+          panelScriptType={currentPanel.scriptType}
         />
       )}
 
@@ -4062,6 +4070,9 @@ export const App: React.FC = () => {
           panels={project.panels}
           currentIndex={safeIndex}
           aspectRatio={aspectPreset.ratio}
+          navMinIndex={navMinIndex}
+          navMaxIndex={navMaxIndex}
+          boundaryBumpTick={carouselBoundaryBumpTick}
           onSelectPanel={(idx) => goToPanel(idx)}
         />
       )}

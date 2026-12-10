@@ -67,6 +67,11 @@ interface VectorCanvasProps {
   /** Inline eyedropper mode: clicking/tapping the canvas samples the pixel color under the pointer */
   isEyedropping?: boolean;
   onEyedropColor?: (hex: string) => void;
+  /** Non-interactive script text rendered in the passepartout directly below the drawing frame */
+  panelText?: string;
+  panelCharacter?: string;
+  panelCharacterColor?: string;
+  panelScriptType?: 'slugline' | 'action' | 'dialogue' | 'transition' | 'blank';
 }
 
 export const VectorCanvas: React.FC<VectorCanvasProps> = ({
@@ -106,6 +111,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   onRedo,
   isEyedropping = false,
   onEyedropColor,
+  panelText,
+  panelCharacter,
+  panelCharacterColor,
+  panelScriptType,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -701,6 +710,61 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         ctx.textBaseline = 'middle';
         ctx.fillText(label, bx + boxW - padX, by + boxH / 2 + 0.5);
       }
+
+      // Non-interactive script text below the bottom of the drawing area in the passepartout
+      const trimmedText = (panelText || '').trim();
+      const hasChar = panelScriptType === 'dialogue' && Boolean(panelCharacter);
+      if (trimmedText || hasChar) {
+        const maxTextW = Math.max(180, Math.min(fw, w - 48));
+        const centerX = fx + fw / 2;
+        let textY = fy + fh + 18;
+
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+        ctx.shadowBlur = 4;
+
+        if (hasChar && panelCharacter) {
+          ctx.font = 'bold 12px "Courier New", Courier, monospace';
+          ctx.fillStyle = panelCharacterColor || '#38bdf8';
+          ctx.fillText(panelCharacter.toUpperCase(), centerX, textY, maxTextW);
+          textY += 16;
+        }
+
+        if (trimmedText) {
+          const isSlug = panelScriptType === 'slugline';
+          ctx.font = isSlug
+            ? 'bold 13px "Courier New", Courier, monospace'
+            : '13px "Courier New", Courier, monospace';
+          ctx.fillStyle = isSlug ? 'rgba(253, 224, 71, 0.9)' : 'rgba(240, 240, 240, 0.86)';
+
+          // Word-wrap cleanly up to 3 lines inside the passepartout below the frame
+          const words = trimmedText.split(/\s+/);
+          const lines: string[] = [];
+          let currLine = '';
+          for (const word of words) {
+            const test = currLine ? `${currLine} ${word}` : word;
+            if (ctx.measureText(test).width > maxTextW && currLine) {
+              lines.push(currLine);
+              currLine = word;
+              if (lines.length === 3) break;
+            } else {
+              currLine = test;
+            }
+          }
+          if (lines.length < 3 && currLine) {
+            lines.push(currLine);
+          } else if (lines.length === 3 && words.join(' ').length > lines.join(' ').length) {
+            lines[2] = `${lines[2].replace(/[.,;:\s]+$/, '')}...`;
+          }
+
+          for (let li = 0; li < lines.length; li++) {
+            ctx.fillText(lines[li], centerX, textY + li * 17, maxTextW);
+          }
+        }
+        ctx.restore();
+      }
       ctx.restore();
     }
 
@@ -728,6 +792,10 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     isSketchTarget,
     perspectiveGuide,
     isEditingPerspective,
+    panelText,
+    panelCharacter,
+    panelCharacterColor,
+    panelScriptType,
   ]);
 
   // Coalesce high-frequency (120-240Hz) Apple Pencil / Wacom pointermove renders to 1 per display frame
