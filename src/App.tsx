@@ -247,7 +247,11 @@ export const App: React.FC = () => {
   const [currentIndex, setCurrentIndex] = useState(0);
 
   // Drawing tool state: color, size, and smoothing are remembered per brush/tool AND saved with the project file!
-  const [tool, setTool] = useState<ToolType>('pen');
+  const [tool, setToolState] = useState<ToolType>('pen');
+  const setTool = useCallback((next: React.SetStateAction<ToolType>) => {
+    setToolState(next);
+    setIsEditingPerspective(false);
+  }, []);
   const prevDrawToolRef = useRef<ToolType>('pen');
   const activeDrawingTool: DrawingToolId =
     tool === 'charcoal' ||
@@ -398,6 +402,8 @@ export const App: React.FC = () => {
   const [showPerspectivePopover, setShowPerspectivePopover] = useState(false);
   const [isEditingPerspective, setIsEditingPerspective] = useState(false);
   const [showSketchPopover, setShowSketchPopover] = useState(false);
+  const [showSizePopover, setShowSizePopover] = useState(false);
+  const [showSmoothPopover, setShowSmoothPopover] = useState(false);
   const [isEyedropping, setIsEyedropping] = useState(false);
   const [showColorBox, setShowColorBox] = useState(false);
   const [editingCanvasBg, setEditingCanvasBg] = useState(false);
@@ -412,6 +418,8 @@ export const App: React.FC = () => {
   const onionPopoverWrapRef = useRef<HTMLDivElement>(null);
   const perspectivePopoverWrapRef = useRef<HTMLDivElement>(null);
   const sketchPopoverWrapRef = useRef<HTMLDivElement>(null);
+  const sizePopoverWrapRef = useRef<HTMLDivElement>(null);
+  const smoothPopoverWrapRef = useRef<HTMLDivElement>(null);
   const scratchBtnRef = useRef<HTMLButtonElement>(null);
   const scratchPullRef = useRef<{
     startX: number;
@@ -1174,13 +1182,15 @@ export const App: React.FC = () => {
     [pushUndoSnapshot, showToast]
   );
 
-  // Clicking outside of the File menu / Onion Skin / Perspective / Sketch / Color Sampler popovers hides them
+  // Clicking outside of the File menu / Onion Skin / Perspective / Sketch / Size / Smooth / Color Sampler popovers hides them
   useEffect(() => {
     if (
       !showFileMenu &&
       !showOnionPopover &&
       !showPerspectivePopover &&
       !showSketchPopover &&
+      !showSizePopover &&
+      !showSmoothPopover &&
       !showColorBox
     ) {
       return;
@@ -1208,6 +1218,20 @@ export const App: React.FC = () => {
         setShowSketchPopover(false);
       }
       if (
+        showSizePopover &&
+        sizePopoverWrapRef.current &&
+        !sizePopoverWrapRef.current.contains(e.target)
+      ) {
+        setShowSizePopover(false);
+      }
+      if (
+        showSmoothPopover &&
+        smoothPopoverWrapRef.current &&
+        !smoothPopoverWrapRef.current.contains(e.target)
+      ) {
+        setShowSmoothPopover(false);
+      }
+      if (
         showColorBox &&
         !isEyedropping &&
         paletteDockRef.current &&
@@ -1220,7 +1244,16 @@ export const App: React.FC = () => {
     };
     window.addEventListener('pointerdown', onPointerDownOutside, true);
     return () => window.removeEventListener('pointerdown', onPointerDownOutside, true);
-  }, [showFileMenu, showOnionPopover, showPerspectivePopover, showSketchPopover, showColorBox, isEyedropping]);
+  }, [
+    showFileMenu,
+    showOnionPopover,
+    showPerspectivePopover,
+    showSketchPopover,
+    showSizePopover,
+    showSmoothPopover,
+    showColorBox,
+    isEyedropping,
+  ]);
 
   // Simultaneous Work: End-to-End Encrypted Yjs CRDT + Local IndexedDB Persistence + Offline Merge
   useEffect(() => {
@@ -2966,6 +2999,20 @@ export const App: React.FC = () => {
           panelCharacter={currentPanel.character}
           panelCharacterColor={currentCharColor}
           panelScriptType={currentPanel.scriptType}
+          showFrameActions={
+            !sparseMode &&
+            !showSplash &&
+            !showGridView &&
+            !showOutlineView &&
+            !showScriptMode &&
+            !showPitchMode
+          }
+          canUndo={undoStack.length > 0}
+          canRedo={redoStack.length > 0}
+          canPaste={clipboard.length > 0}
+          onCopy={handleCopy}
+          onPaste={handlePaste}
+          onClear={handleClearCurrentPanel}
         />
       )}
 
@@ -3533,14 +3580,6 @@ export const App: React.FC = () => {
             <Eraser size={16} />
           </button>
           <button
-            className="ss-btn"
-            onClick={handleClearCurrentPanel}
-            style={{ fontSize: 9, fontWeight: 700, padding: '3px 4px', color: '#fca5a5' }}
-            title="Clear All artwork on current panel (undoable)"
-          >
-            Clear
-          </button>
-          <button
             className={`ss-btn ${tool === 'select' ? 'ss-btn-active' : ''}`}
             onClick={() => setTool('select')}
             title="Lasso Select Parts for Move / Copy (S)"
@@ -3572,74 +3611,225 @@ export const App: React.FC = () => {
             Pressure
           </button>
 
-          {/* Brush Size (or Fill Opacity when Lasso Fill / Gradient Lasso / Paint Bucket is active) */}
-          {tool === 'lasso-fill' || tool === 'gradient-lasso' || tool === 'paint-bucket' ? (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '2px 0' }}>
-              <span style={{ fontSize: 9, color: '#9ca3af' }} title="Fill Opacity">
+          {/* Compact Brush Size / Fill Opacity Trigger -> Opens Horizontal Slider + Numeric Input */}
+          <div ref={sizePopoverWrapRef} style={{ position: 'relative' }}>
+            {tool === 'lasso-fill' || tool === 'gradient-lasso' || tool === 'paint-bucket' ? (
+              <button
+                type="button"
+                className={`ss-btn ${showSizePopover ? 'ss-btn-active' : ''}`}
+                onClick={() => {
+                  setShowSmoothPopover(false);
+                  setShowSizePopover((v) => !v);
+                }}
+                style={{
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  padding: '3px 5px',
+                  minWidth: 38,
+                  justifyContent: 'center',
+                }}
+                title="Fill / Gradient Opacity — click for horizontal slider or type exact %"
+              >
                 {Math.round(fillOpacity * 100)}%
-              </span>
-              <input
-                type="range"
-                min={0.1}
-                max={1}
-                step={0.05}
-                value={fillOpacity}
-                onChange={(e) => setFillOpacity(Number(e.target.value))}
-                style={{
-                  writingMode: 'vertical-lr',
-                  direction: 'rtl',
-                  height: 58,
-                  width: 18,
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={`ss-btn ${showSizePopover ? 'ss-btn-active' : ''}`}
+                onClick={() => {
+                  setShowSmoothPopover(false);
+                  setShowSizePopover((v) => !v);
                 }}
-                title="Fill / Gradient Opacity (10%–100%)"
-              />
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '2px 0' }}>
-              <span style={{ fontSize: 9, color: '#9ca3af' }}>{brushSize}px</span>
-              <input
-                type="range"
-                min={2}
-                max={28}
-                value={brushSize}
-                onChange={(e) => setBrushSize(Number(e.target.value))}
                 style={{
-                  writingMode: 'vertical-lr',
-                  direction: 'rtl',
-                  height: 58,
-                  width: 18,
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  padding: '3px 5px',
+                  minWidth: 38,
+                  justifyContent: 'center',
                 }}
-                title="Pen Size"
-              />
-            </div>
-          )}
+                title="Pen Size — click for horizontal slider or type exact px"
+              >
+                {brushSize}px
+              </button>
+            )}
 
-          {/* Vector Line Smoothing */}
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '2px 0' }}>
-            <span style={{ fontSize: 9, color: '#a3a3a3' }} title="Vector Line Smoothing">
-              Smooth
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={10}
-              step={1}
-              value={smoothing}
-              onChange={(e) => setSmoothing(Number(e.target.value))}
-              style={{
-                writingMode: 'vertical-lr',
-                direction: 'rtl',
-                height: 54,
-                width: 18,
-              }}
-              title="Auto-Smooth Vector Lines (0 = off, 10 = max)"
-            />
+            {showSizePopover && (
+              <div
+                className="ss-panel-bar"
+                style={{
+                  position: 'absolute',
+                  right: 'calc(100% + 10px)',
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  width: 226,
+                  borderRadius: 9,
+                  padding: '8px 10px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  boxShadow: '0 14px 36px rgba(0,0,0,0.6)',
+                  zIndex: 60,
+                  fontSize: 11.5,
+                }}
+              >
+                {tool === 'lasso-fill' || tool === 'gradient-lasso' || tool === 'paint-bucket' ? (
+                  <>
+                    <span style={{ fontSize: 10.5, color: '#bdbdbd', whiteSpace: 'nowrap' }}>Opacity</span>
+                    <input
+                      type="range"
+                      min={10}
+                      max={100}
+                      step={5}
+                      value={Math.round(fillOpacity * 100)}
+                      onChange={(e) => setFillOpacity(Math.max(0.1, Math.min(1, Number(e.target.value) / 100)))}
+                      style={{ flex: 1, minWidth: 80 }}
+                    />
+                    <input
+                      type="number"
+                      className="ss-input"
+                      min={10}
+                      max={100}
+                      step={5}
+                      value={Math.round(fillOpacity * 100)}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (!Number.isNaN(v)) {
+                          setFillOpacity(Math.max(0.1, Math.min(1, v / 100)));
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === 'Escape') setShowSizePopover(false);
+                      }}
+                      style={{ width: 48, textAlign: 'right', padding: '2px 4px', fontSize: 11 }}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <span style={{ fontSize: 10.5, color: '#bdbdbd', whiteSpace: 'nowrap' }}>Size</span>
+                    <input
+                      type="range"
+                      min={1}
+                      max={40}
+                      step={1}
+                      value={brushSize}
+                      onChange={(e) => setBrushSize(Math.max(1, Math.min(60, Number(e.target.value))))}
+                      style={{ flex: 1, minWidth: 80 }}
+                    />
+                    <input
+                      type="number"
+                      className="ss-input"
+                      min={1}
+                      max={60}
+                      step={1}
+                      value={brushSize}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (!Number.isNaN(v)) {
+                          setBrushSize(Math.max(1, Math.min(60, v)));
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === 'Escape') setShowSizePopover(false);
+                      }}
+                      style={{ width: 46, textAlign: 'right', padding: '2px 4px', fontSize: 11 }}
+                    />
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
-          {/* DRAW LAYERS RIGHT NEXT TO SMOOTHING (Top to Bottom): Sketch -> Character -> Background */}
+          {/* Compact Vector Line Smoothing Trigger -> Opens Horizontal Slider + Numeric Input */}
+          <div ref={smoothPopoverWrapRef} style={{ position: 'relative' }}>
+            <button
+              type="button"
+              className={`ss-btn ${showSmoothPopover ? 'ss-btn-active' : ''}`}
+              onClick={() => {
+                setShowSizePopover(false);
+                setShowSmoothPopover((v) => !v);
+              }}
+              style={{
+                fontSize: 9,
+                fontWeight: 700,
+                padding: '3px 5px',
+                minWidth: 38,
+                flexDirection: 'column',
+                gap: 0,
+                lineHeight: 1.15,
+              }}
+              title="Vector Line Smoothing (0–10) — click for horizontal slider or type exact number"
+            >
+              <span style={{ fontSize: 8, color: '#a3a3a3', fontWeight: 600 }}>Smooth</span>
+              <span>{smoothing}</span>
+            </button>
+
+            {showSmoothPopover && (
+              <div
+                className="ss-panel-bar"
+                style={{
+                  position: 'absolute',
+                  right: 'calc(100% + 10px)',
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  width: 226,
+                  borderRadius: 9,
+                  padding: '8px 10px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  boxShadow: '0 14px 36px rgba(0,0,0,0.6)',
+                  zIndex: 60,
+                  fontSize: 11.5,
+                }}
+              >
+                <span style={{ fontSize: 10.5, color: '#bdbdbd', whiteSpace: 'nowrap' }}>Smooth</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={10}
+                  step={1}
+                  value={smoothing}
+                  onChange={(e) => setSmoothing(Math.max(0, Math.min(10, Number(e.target.value))))}
+                  style={{ flex: 1, minWidth: 80 }}
+                />
+                <input
+                  type="number"
+                  className="ss-input"
+                  min={0}
+                  max={10}
+                  step={1}
+                  value={smoothing}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (!Number.isNaN(v)) {
+                      setSmoothing(Math.max(0, Math.min(10, Math.round(v))));
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === 'Escape') setShowSmoothPopover(false);
+                  }}
+                  style={{ width: 44, textAlign: 'right', padding: '2px 4px', fontSize: 11 }}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* DRAW LAYERS (Top to Bottom): Sketch -> Character -> Background */}
           {!showGridView && (
             <>
               <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
+              <span
+                style={{
+                  fontSize: 8.5,
+                  fontWeight: 700,
+                  color: '#8f8f8f',
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.04em',
+                  userSelect: 'none',
+                }}
+              >
+                Layers
+              </span>
 
               {/* Sketch Mode Layer (ALWAYS on top — faded overlay over Character across all frames) */}
               <div ref={sketchPopoverWrapRef} style={{ position: 'relative' }}>
@@ -3800,27 +3990,7 @@ export const App: React.FC = () => {
             </>
           )}
 
-          <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
-
-          <button className="ss-btn" onClick={handleUndo} title="Undo (Ctrl+Z)">
-            <Undo2 size={15} />
-          </button>
-          <button className="ss-btn" onClick={handleRedo} title="Redo (Ctrl+Y)">
-            <Redo2 size={15} />
-          </button>
-          <button className="ss-btn" onClick={handleCopy} title="Copy Selected or Entire Panel (Ctrl+C)">
-            <Copy size={15} />
-          </button>
-          <button
-            className="ss-btn"
-            onClick={handlePaste}
-            disabled={clipboard.length === 0}
-            title="Paste Vectors (Ctrl+V)"
-          >
-            <ClipboardPaste size={15} />
-          </button>
-
-          {/* DRAW-MODE-ONLY TOOLS ON THE LEFT VERTICAL TOOL BAR */}
+          {/* DRAW-MODE-ONLY TOOLS ON THE RIGHT VERTICAL TOOL BAR */}
           {!showGridView && (
             <>
               <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
@@ -3928,8 +4098,26 @@ export const App: React.FC = () => {
                   className={`ss-btn ${
                     currentPanel?.perspectiveGuide?.visible || isEditingPerspective ? 'ss-btn-active' : ''
                   }`}
-                  onClick={() => setShowPerspectivePopover((v) => !v)}
-                  title="Per-panel 1/2/3-point Perspective Guide"
+                  onClick={() => {
+                    if (currentPanel) {
+                      const prev = currentPanel.perspectiveGuide || {
+                        visible: false,
+                        opacity: 0.35,
+                        points: [],
+                      };
+                      // Activating Perspective Mode immediately turns the guide visible & enters Place Vanishing Points mode
+                      if (!prev.visible || !isEditingPerspective) {
+                        handleUpdateCurrentPerspectiveGuide({
+                          ...prev,
+                          visible: true,
+                          points: prev.points.length > 0 ? prev.points : [{ x: 0, y: 0 }],
+                        });
+                        setIsEditingPerspective(true);
+                      }
+                    }
+                    setShowPerspectivePopover((v) => !v);
+                  }}
+                  title="Perspective Guide — activates Place Vanishing Points mode immediately (choose any tool to exit)"
                 >
                   <svg
                     width="15"
@@ -3989,7 +4177,7 @@ export const App: React.FC = () => {
                             visible: nextVisible,
                             points: nextPoints,
                           });
-                          if (!nextVisible) setIsEditingPerspective(false);
+                          setIsEditingPerspective(nextVisible);
                         }}
                       />
                     </label>
@@ -4084,6 +4272,22 @@ export const App: React.FC = () => {
               <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
 
               {/* Record Timing & Play Preview */}
+              <span
+                style={{
+                  fontSize: 8,
+                  fontWeight: 700,
+                  color: '#8f8f8f',
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.03em',
+                  textAlign: 'center',
+                  lineHeight: 1.15,
+                  userSelect: 'none',
+                }}
+              >
+                Timing
+                <br />
+                Record
+              </span>
               {!isRecordingTiming ? (
                 <button
                   className="ss-btn"

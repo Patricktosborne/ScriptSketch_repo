@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
+import { Undo2, Redo2, Copy, ClipboardPaste } from 'lucide-react';
 import {
   DEFAULT_CANVAS_BG,
   getFrameBounds,
@@ -75,6 +76,14 @@ interface VectorCanvasProps {
   panelCharacter?: string;
   panelCharacterColor?: string;
   panelScriptType?: 'slugline' | 'action' | 'dialogue' | 'transition' | 'blank';
+  /** Draw Mode frame action bar (Undo / Redo / Copy / Paste / Clear) anchored just below the seconds info */
+  showFrameActions?: boolean;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  canPaste?: boolean;
+  onCopy?: () => void;
+  onPaste?: () => void;
+  onClear?: () => void;
 }
 
 export const VectorCanvas: React.FC<VectorCanvasProps> = ({
@@ -119,6 +128,13 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   panelCharacter,
   panelCharacterColor,
   panelScriptType,
+  showFrameActions = false,
+  canUndo = true,
+  canRedo = true,
+  canPaste = false,
+  onCopy,
+  onPaste,
+  onClear,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -1374,6 +1390,21 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     ? 'default'
     : 'crosshair';
 
+  // Compute the screen-space bottom-right corner of the cinema frame so the Draw Mode action bar
+  // sits cleanly outside the drawing area, directly below the seconds badge.
+  const frameActionPos = (() => {
+    if (!showFrameActions || isScratchPad) return null;
+    const { width: frameW, height: frameH } = getFrameBounds(aspectRatio);
+    const scale = getBaseScale() * zoom;
+    const fw = frameW * scale;
+    const fh = frameH * scale;
+    const fx = viewport.width / 2 + pan.x - fw / 2;
+    const fy = viewport.height / 2 + pan.y - fh / 2;
+    const right = Math.max(76, Math.min(viewport.width - 250, viewport.width - (fx + fw)));
+    const top = Math.max(64, Math.min(viewport.height - 118, fy + fh + 8));
+    return { right, top };
+  })();
+
   return (
     <div
       ref={containerRef}
@@ -1404,6 +1435,92 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         onPointerCancel={handlePointerUp}
         onWheel={handleWheel}
       />
+
+      {/* Draw Mode Frame Action Bar (Undo / Redo / Copy / Paste / Clear) just below the seconds badge */}
+      {frameActionPos && (
+        <div
+          className="ss-panel-bar"
+          onPointerDown={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
+          style={{
+            position: 'absolute',
+            right: frameActionPos.right,
+            top: frameActionPos.top,
+            zIndex: 28,
+            borderRadius: 8,
+            padding: '3px 5px',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 3,
+            boxShadow: '0 6px 18px rgba(0,0,0,0.45)',
+          }}
+        >
+          {onUndo && (
+            <button
+              type="button"
+              className="ss-btn"
+              onClick={onUndo}
+              disabled={!canUndo}
+              style={{ padding: '4px 6px' }}
+              title="Undo (Ctrl+Z)"
+            >
+              <Undo2 size={14} />
+            </button>
+          )}
+          {onRedo && (
+            <button
+              type="button"
+              className="ss-btn"
+              onClick={onRedo}
+              disabled={!canRedo}
+              style={{ padding: '4px 6px' }}
+              title="Redo (Ctrl+Y)"
+            >
+              <Redo2 size={14} />
+            </button>
+          )}
+          {(onCopy || onPaste) && (
+            <div style={{ width: 1, height: 14, background: 'rgba(255,255,255,0.12)', margin: '0 2px' }} />
+          )}
+          {onCopy && (
+            <button
+              type="button"
+              className="ss-btn"
+              onClick={onCopy}
+              style={{ padding: '4px 6px' }}
+              title="Copy Selected or Entire Panel (Ctrl+C)"
+            >
+              <Copy size={14} />
+            </button>
+          )}
+          {onPaste && (
+            <button
+              type="button"
+              className="ss-btn"
+              onClick={onPaste}
+              disabled={!canPaste}
+              style={{ padding: '4px 6px' }}
+              title="Paste Vectors (Ctrl+V)"
+            >
+              <ClipboardPaste size={14} />
+            </button>
+          )}
+          {onClear && (
+            <>
+              <div style={{ width: 1, height: 14, background: 'rgba(255,255,255,0.12)', margin: '0 2px' }} />
+              <button
+                type="button"
+                className="ss-btn"
+                onClick={onClear}
+                style={{ fontSize: 10.5, fontWeight: 700, padding: '3px 7px', color: '#fca5a5' }}
+                title="Clear All artwork on current panel (undoable)"
+              >
+                Clear
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 };
