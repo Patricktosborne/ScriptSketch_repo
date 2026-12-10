@@ -499,46 +499,60 @@ export const GridView: React.FC<GridViewProps> = ({
     }
   }, [smoothScrollTo]);
 
-  // Fluid weighted inertial / momentum scroll loop for mouse wheel / pan-drag
-  const kickMomentumScroll = useCallback(
-    (addVelocityY: number) => {
-      const container = scrollAreaRef.current;
-      if (!container) return;
-      if (glideRafRef.current !== null) {
-        cancelAnimationFrame(glideRafRef.current);
-        glideRafRef.current = null;
-        glideTargetTopRef.current = null;
-      }
-      if (scrollAnimRef.current !== null) {
-        cancelAnimationFrame(scrollAnimRef.current);
-        scrollAnimRef.current = null;
-      }
-      momentumVelYRef.current = Math.max(-55, Math.min(55, momentumVelYRef.current + addVelocityY));
-      if (momentumRafRef.current !== null) return;
+  // Fluid, frame-rate-independent inertial momentum scroll (smooth on both 60Hz & 120Hz displays, zero stop hitch!)
+  const kickMomentumScroll = useCallback((addVelocityY: number) => {
+    const container = scrollAreaRef.current;
+    if (!container) return;
+    if (glideRafRef.current !== null) {
+      cancelAnimationFrame(glideRafRef.current);
+      glideRafRef.current = null;
+      glideTargetTopRef.current = null;
+    }
+    if (scrollAnimRef.current !== null) {
+      cancelAnimationFrame(scrollAnimRef.current);
+      scrollAnimRef.current = null;
+    }
+    momentumVelYRef.current = Math.max(-65, Math.min(65, momentumVelYRef.current + addVelocityY));
+    if (momentumRafRef.current !== null) return;
 
-      const tick = () => {
-        const c = scrollAreaRef.current;
-        if (!c) {
-          momentumRafRef.current = null;
-          return;
-        }
-        const v = momentumVelYRef.current;
-        if (Math.abs(v) < 0.35) {
-          momentumVelYRef.current = 0;
-          momentumRafRef.current = null;
-          snapToNearestRow();
-          return;
-        }
-        const maxTop = Math.max(0, c.scrollHeight - c.clientHeight);
-        c.scrollTop = Math.max(0, Math.min(maxTop, c.scrollTop + v));
-        momentumVelYRef.current = v * 0.91;
-        momentumRafRef.current = requestAnimationFrame(tick);
-      };
+    let lastTs = performance.now();
+    let floatTop = container.scrollTop;
 
+    const tick = (now: number) => {
+      const c = scrollAreaRef.current;
+      if (!c) {
+        momentumRafRef.current = null;
+        return;
+      }
+      const dt = Math.max(1, Math.min(40, now - lastTs));
+      lastTs = now;
+
+      const v = momentumVelYRef.current;
+      if (Math.abs(v) < 0.08) {
+        momentumVelYRef.current = 0;
+        momentumRafRef.current = null;
+        return;
+      }
+
+      const maxTop = Math.max(0, c.scrollHeight - c.clientHeight);
+      const step = v * (dt / 16.667);
+      floatTop = Math.max(0, Math.min(maxTop, floatTop + step));
+      c.scrollTop = floatTop;
+
+      // Stop cleanly if we hit the top or bottom boundary
+      if ((floatTop <= 0 && v < 0) || (floatTop >= maxTop && v > 0)) {
+        momentumVelYRef.current = 0;
+        momentumRafRef.current = null;
+        return;
+      }
+
+      // Smooth frame-rate-independent exponential friction (identical feel on 60Hz & 120Hz iPad Pro)
+      momentumVelYRef.current = v * Math.exp(-dt / 260);
       momentumRafRef.current = requestAnimationFrame(tick);
-    },
-    [snapToNearestRow]
-  );
+    };
+
+    momentumRafRef.current = requestAnimationFrame(tick);
+  }, []);
 
   // Center the initial panel cleanly on mount ONLY (no forced jumping while drawing or scrolling!)
   useLayoutEffect(() => {
@@ -1224,11 +1238,15 @@ export const GridView: React.FC<GridViewProps> = ({
     }
 
     if (isPanScrollingRef.current && scrollAreaRef.current) {
+      const now = performance.now();
+      const dt = Math.max(4, now - isPanScrollingRef.current.lastTime);
       const dy = isPanScrollingRef.current.lastY - e.clientY;
       scrollAreaRef.current.scrollTop += dy;
-      momentumVelYRef.current = dy * 1.15;
+      // Exponential moving average velocity normalized to 60fps px/frame for silky release momentum
+      const instVel = (dy / dt) * 16.667;
+      momentumVelYRef.current = momentumVelYRef.current * 0.55 + instVel * 0.45;
       isPanScrollingRef.current.lastY = e.clientY;
-      isPanScrollingRef.current.lastTime = performance.now();
+      isPanScrollingRef.current.lastTime = now;
       return;
     }
 
@@ -1332,16 +1350,18 @@ export const GridView: React.FC<GridViewProps> = ({
       const panInfo = isPanScrollingRef.current;
       isPanScrollingRef.current = null;
       const movedY = e ? Math.abs(e.clientY - panInfo.startY) : 999;
+      const idleMs = performance.now() - panInfo.lastTime;
       if (e && movedY < 6) {
         // Quick tap with Hand tool -> select/highlight the tapped panel!
         const hit = findPanelAtClient(e.clientX, e.clientY);
         if (hit) {
           handleCardSelectClick(hit.index, e as unknown as React.MouseEvent);
         }
-      } else if (Math.abs(momentumVelYRef.current) > 0.5) {
+      } else if (idleMs < 90 && Math.abs(momentumVelYRef.current) > 0.4) {
+        // Only coast if the user flicked/released while moving (zero lurch if they paused before lifting!)
         kickMomentumScroll(0);
       } else {
-        snapToNearestRow();
+        momentumVelYRef.current = 0;
       }
       return;
     }
