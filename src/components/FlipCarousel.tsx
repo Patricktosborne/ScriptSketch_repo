@@ -123,17 +123,33 @@ export const FlipCarousel: React.FC<FlipCarouselProps> = ({
         const slotOpacity = isCurrent ? 1 : absOff === 1 ? 0.72 : 0.38;
         const slotScale = isCurrent ? 1.06 : absOff === 1 ? 0.94 : 0.84;
 
+        const isSceneBeginSlot = idx === navMinIndex - 1;
+        const isSceneEndSlot = idx === navMaxIndex + 1;
+
         if (!panel) {
-          // Empty placeholder keeps the current panel perfectly centered
+          // Empty placeholder keeps the current panel centered; show Courier "Scene Begin" / "Scene End" right beside the edge!
           return (
             <div
               key={`empty-${offset}`}
+              className="font-script"
               style={{
                 width: thumbWidth,
                 height: thumbHeight + 18,
                 flexShrink: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: 11,
+                fontWeight: 700,
+                letterSpacing: '0.03em',
+                color: boundaryFlash ? '#fca5a5' : 'rgba(220, 220, 220, 0.78)',
+                textAlign: 'center',
+                userSelect: 'none',
+                transition: 'color 220ms ease',
               }}
-            />
+            >
+              {isSceneBeginSlot ? 'Scene Begin' : isSceneEndSlot ? 'Scene End' : ''}
+            </div>
           );
         }
 
@@ -185,16 +201,26 @@ export const FlipCarousel: React.FC<FlipCarouselProps> = ({
               />
               {showRedTone && (
                 <div
+                  className="font-script"
                   style={{
                     position: 'absolute',
                     inset: 0,
                     background: isOutOfWorkingGroup
-                      ? 'rgba(239, 68, 68, 0.34)'
+                      ? 'rgba(239, 68, 68, 0.38)'
                       : 'rgba(239, 68, 68, 0.22)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    color: '#fee2e2',
+                    textShadow: '0 1px 4px rgba(0,0,0,0.85)',
                     pointerEvents: 'none',
                     transition: 'background 220ms ease',
                   }}
-                />
+                >
+                  {isSceneBeginSlot ? 'Scene Begin' : isSceneEndSlot ? 'Scene End' : ''}
+                </div>
               )}
             </div>
             <div

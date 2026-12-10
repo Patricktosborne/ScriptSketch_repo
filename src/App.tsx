@@ -1766,12 +1766,12 @@ export const App: React.FC = () => {
     }
   }, [isRecordingTiming, safeIndex, project.panels.length, showToast]);
 
-  // Playback preview using recorded panel timings
+  // Playback preview using recorded panel timings (respects active Working Group)
   useEffect(() => {
     if (!isPlaying || !currentPanel) return;
     const ms = Math.max(150, currentPanel.durationSeconds * 1000);
     playTimerRef.current = window.setTimeout(() => {
-      if (safeIndex < project.panels.length - 1) {
+      if (safeIndex < navMaxIndex) {
         setCurrentIndex(safeIndex + 1);
       } else {
         setIsPlaying(false);
@@ -1780,7 +1780,7 @@ export const App: React.FC = () => {
     return () => {
       if (playTimerRef.current) window.clearTimeout(playTimerRef.current);
     };
-  }, [isPlaying, safeIndex, currentPanel, project.panels.length]);
+  }, [isPlaying, safeIndex, currentPanel, navMaxIndex]);
 
   // Fullscreen toggle
   const handleToggleFullscreen = useCallback(async () => {
@@ -2475,7 +2475,39 @@ export const App: React.FC = () => {
     }
   };
 
-  // Keyboard shortcuts (Left/Right arrows, Tab sparse mode, Ctrl+C/V/Z/Y/S, tools)
+  // Bare Ctrl tap toggles between Pen and Lasso Fill (or assigns Pen if any other tool was active)
+  // without interfering with Ctrl+S / Ctrl+Z / Ctrl+C / Ctrl+V shortcuts!
+  const ctrlTapCleanRef = useRef(false);
+  useEffect(() => {
+    const onKeyDownCtrl = (e: KeyboardEvent) => {
+      if (e.key === 'Control') {
+        if (!e.repeat) ctrlTapCleanRef.current = true;
+      } else if (e.ctrlKey) {
+        ctrlTapCleanRef.current = false;
+      }
+    };
+    const onKeyUpCtrl = (e: KeyboardEvent) => {
+      if (e.key === 'Control' && ctrlTapCleanRef.current) {
+        ctrlTapCleanRef.current = false;
+        if (isTypingElement(e.target)) return;
+        if (showSplash || showOutlineView || showScriptMode || showPitchMode) return;
+        setTool((prev) => (prev === 'pen' ? 'lasso-fill' : 'pen'));
+      }
+    };
+    const onPointerDownCtrl = () => {
+      ctrlTapCleanRef.current = false;
+    };
+    window.addEventListener('keydown', onKeyDownCtrl);
+    window.addEventListener('keyup', onKeyUpCtrl);
+    window.addEventListener('pointerdown', onPointerDownCtrl, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDownCtrl);
+      window.removeEventListener('keyup', onKeyUpCtrl);
+      window.removeEventListener('pointerdown', onPointerDownCtrl, true);
+    };
+  }, [showSplash, showOutlineView, showScriptMode, showPitchMode]);
+
+  // Keyboard shortcuts (Left/Right arrows, Spacebar play, Tab sparse mode, Ctrl+C/V/Z/Y/S, tools)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTypingElement(e.target)) return;
@@ -2520,6 +2552,22 @@ export const App: React.FC = () => {
       ) {
         e.preventDefault();
         setOnionSkin((o) => (o.enabled ? { ...o, enabled: false } : o));
+      } else if (
+        e.code === 'Space' &&
+        !e.repeat &&
+        !showGridView &&
+        !showOutlineView &&
+        !showScriptMode &&
+        !showPitchMode &&
+        !showSplash
+      ) {
+        e.preventDefault();
+        setIsPlaying((v) => {
+          if (!v && safeIndex >= navMaxIndex) {
+            setCurrentIndex(navMinIndex);
+          }
+          return !v;
+        });
       } else if (e.key === 'Tab') {
         e.preventDefault();
         setSparseMode((v) => !v);
@@ -2592,6 +2640,8 @@ export const App: React.FC = () => {
     handleSaveAs,
     handleDeleteSelected,
     selectedIds.size,
+    navMinIndex,
+    navMaxIndex,
     showGridView,
     showOutlineView,
     showScriptMode,

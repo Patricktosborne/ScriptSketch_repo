@@ -559,7 +559,7 @@ export const PitchModeView: React.FC<PitchModeViewProps> = ({
         e.stopPropagation();
         stopListening();
         onClose();
-      } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.code === 'Space') {
+      } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
         e.preventDefault();
         e.stopPropagation();
         if (showStartBlackFrame) {
@@ -578,12 +578,23 @@ export const PitchModeView: React.FC<PitchModeViewProps> = ({
         } else if (!showStartBlackFrame) {
           setShowStartBlackFrame(true);
         }
-      } else if (e.key.toLowerCase() === 'p') {
+      } else if (e.code === 'Space' || e.key.toLowerCase() === 'p') {
         e.preventDefault();
         e.stopPropagation();
         if (isListeningRef.current) stopListening();
         setIsRecordingPace(false);
-        setIsPlaying((v) => !v);
+        if (showStartBlackFrame) {
+          setShowStartBlackFrame(false);
+          panelEnteredAtRef.current = performance.now();
+          setIsPlaying(true);
+          return;
+        }
+        setIsPlaying((v) => {
+          if (!v && currentIndex >= maxIndex) {
+            goToPanelInPitch(minIndex);
+          }
+          return !v;
+        });
       } else if (e.key.toLowerCase() === 'm') {
         e.preventDefault();
         e.stopPropagation();
