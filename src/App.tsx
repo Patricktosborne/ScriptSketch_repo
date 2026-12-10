@@ -123,7 +123,7 @@ import {
   ScriptSketchCollabSession,
 } from './collab/collabSession';
 import {
-  createDriveSkskFile,
+  createProjectInDriveFolder,
   downloadDriveFile,
   DriveSkskFile,
   getDriveFileMeta,
@@ -1910,16 +1910,9 @@ export const App: React.FC = () => {
           'Artist';
 
         if (!linkedDriveFile || createNew) {
-          const fileName = `${projectLatestRef.current.name.replace(/[^a-zA-Z0-9_-]/g, '_') || 'Storyboard'}.sksk`;
+          const projName = projectLatestRef.current.name || 'Storyboard';
           const content = JSON.stringify(projectLatestRef.current, null, 2);
-          const created = await createDriveSkskFile(token, fileName, content);
-          await saveBackupToDriveSubfolder(
-            token,
-            created.name,
-            created.parents?.[0],
-            content,
-            authorTag
-          );
+          const created = await createProjectInDriveFolder(token, projName, content, authorTag);
           driveBaseSnapshotRef.current = JSON.parse(JSON.stringify(projectLatestRef.current));
           setLinkedDriveFile({
             fileId: created.id,
@@ -1930,7 +1923,7 @@ export const App: React.FC = () => {
           lastSaveTimeRef.current = Date.now();
           setShowSaveReminder(false);
           setShowSplash(false);
-          showToast(`Saved "${created.name}" to Google Drive (+ backup in _backups/)`);
+          showToast(`Saved to Google Drive: ScriptSketch/${projName}/${created.name}`);
           return true;
         }
 
@@ -2003,6 +1996,62 @@ export const App: React.FC = () => {
       cloudConfig.googleAccountEmail,
       collabConfig.displayName,
       linkedDriveFile,
+      showToast,
+    ]
+  );
+
+  const handleCreateDriveProject = useCallback(
+    async (projectName: string, useSample: boolean) => {
+      const token = cloudConfig.googleAccessToken;
+      if (!token) {
+        showToast('Sign in to Google Drive first');
+        return;
+      }
+      setIsSyncingDrive(true);
+      try {
+        const targetProj: ScriptSketchProject = useSample
+          ? { ...createInitialProject(), name: projectName || 'The Windmill Keeper' }
+          : { ...projectLatestRef.current, name: projectName || projectLatestRef.current.name };
+        const content = JSON.stringify(targetProj, null, 2);
+        const authorTag =
+          cloudConfig.googleAccountName ||
+          cloudConfig.googleAccountEmail?.split('@')[0] ||
+          collabConfig.displayName ||
+          'Artist';
+        const created = await createProjectInDriveFolder(
+          token,
+          targetProj.name,
+          content,
+          authorTag
+        );
+        setProject(targetProj);
+        driveBaseSnapshotRef.current = JSON.parse(JSON.stringify(targetProj));
+        setLinkedDriveFile({
+          fileId: created.id,
+          fileName: created.name,
+          parentFolderId: created.parents?.[0],
+          modifiedTime: created.modifiedTime,
+        });
+        setCurrentFilePath(null);
+        setCurrentIndex(0);
+        setSelectedIds(new Set());
+        setUndoStack([]);
+        setRedoStack([]);
+        lastSaveTimeRef.current = Date.now();
+        setShowSaveReminder(false);
+        setShowSplash(false);
+        showToast(`Created ScriptSketch/${targetProj.name}/${created.name} in Google Drive!`);
+      } catch (err: any) {
+        showToast(err?.message || 'Could not create file in Google Drive');
+      } finally {
+        setIsSyncingDrive(false);
+      }
+    },
+    [
+      cloudConfig.googleAccessToken,
+      cloudConfig.googleAccountName,
+      cloudConfig.googleAccountEmail,
+      collabConfig.displayName,
       showToast,
     ]
   );
@@ -2600,6 +2649,8 @@ export const App: React.FC = () => {
           linkedDriveFile={linkedDriveFile}
           onOpenDriveFile={handleOpenDriveFile}
           onSaveCurrentToDrive={() => handleSaveToDrive(!linkedDriveFile)}
+          onCreateDriveProject={handleCreateDriveProject}
+          isSyncingDrive={isSyncingDrive}
           collabConfig={collabConfig}
           collabPeerCount={collabPeers.length}
           collabStatus={collabStatus}

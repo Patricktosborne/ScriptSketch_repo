@@ -103,17 +103,19 @@ export async function downloadDriveFile(
 }
 
 /**
- * Find or create a `_backups` subfolder inside the same Google Drive folder as the shared `.sksk` file.
+ * Find or create a named folder in Google Drive (optionally inside a parent folder).
  */
-export async function ensureDriveBackupSubfolder(
+export async function ensureDriveFolder(
   token: string,
+  folderName: string,
   parentFolderId?: string
 ): Promise<string | undefined> {
+  const safeName = folderName.replace(/'/g, "\\'");
   const parentClause = parentFolderId
     ? `'${parentFolderId.replace(/'/g, "\\'")}' in parents and `
-    : '';
+    : "'root' in parents and ";
   const q = encodeURIComponent(
-    `${parentClause}name = '_backups' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
+    `${parentClause}name = '${safeName}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
   );
   const searchUrl = `${DRIVE_API}/files?q=${q}&pageSize=5&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=files(id,name)`;
   const searchRes = await fetch(searchUrl, { headers: authHeaders(token) });
@@ -124,9 +126,8 @@ export async function ensureDriveBackupSubfolder(
     }
   }
 
-  // Create `_backups` subfolder
   const createMeta: Record<string, any> = {
-    name: '_backups',
+    name: folderName,
     mimeType: 'application/vnd.google-apps.folder',
   };
   if (parentFolderId) createMeta.parents = [parentFolderId];
@@ -139,6 +140,44 @@ export async function ensureDriveBackupSubfolder(
   if (!createRes.ok) return parentFolderId;
   const created = await createRes.json();
   return created?.id || parentFolderId;
+}
+
+/**
+ * Find or create a `_backups` subfolder inside the same Google Drive folder as the shared `.sksk` file.
+ */
+export async function ensureDriveBackupSubfolder(
+  token: string,
+  parentFolderId?: string
+): Promise<string | undefined> {
+  return ensureDriveFolder(token, '_backups', parentFolderId);
+}
+
+/**
+ * Ensure `ScriptSketch/<ProjectName>/` exists in Google Drive, save `<ProjectName>.sksk` there,
+ * and write the initial backup inside `ScriptSketch/<ProjectName>/_backups/`.
+ */
+export async function createProjectInDriveFolder(
+  token: string,
+  projectName: string,
+  content: string,
+  authorTag?: string
+): Promise<DriveSkskFile> {
+  const cleanTitle = (projectName || 'Untitled_Storyboard').trim() || 'Untitled_Storyboard';
+  const rootFolderId = await ensureDriveFolder(token, 'ScriptSketch');
+  const projectFolderId = await ensureDriveFolder(token, cleanTitle, rootFolderId);
+  const safeFile = `${cleanTitle.replace(/[^a-zA-Z0-9_-]+/g, '_')}.sksk`;
+  const created = await createDriveSkskFile(token, safeFile, content, projectFolderId);
+  await saveBackupToDriveSubfolder(
+    token,
+    created.name,
+    projectFolderId || created.parents?.[0],
+    content,
+    authorTag
+  );
+  return {
+    ...created,
+    parents: projectFolderId ? [projectFolderId] : created.parents,
+  };
 }
 
 /**

@@ -61,6 +61,8 @@ interface SplashScreenProps {
   linkedDriveFile?: LinkedDriveFile | null;
   onOpenDriveFile: (file: DriveSkskFile) => void;
   onSaveCurrentToDrive: () => void;
+  onCreateDriveProject: (projectName: string, useSample: boolean) => Promise<void> | void;
+  isSyncingDrive?: boolean;
   collabConfig: CollabSessionConfig;
   collabPeerCount?: number;
   collabStatus?: 'connecting' | 'connected' | 'offline' | 'auth-error';
@@ -89,6 +91,8 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   linkedDriveFile,
   onOpenDriveFile,
   onSaveCurrentToDrive,
+  onCreateDriveProject,
+  isSyncingDrive = false,
   collabConfig,
   collabPeerCount = 0,
   collabStatus = 'offline',
@@ -104,6 +108,10 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   const [driveFiles, setDriveFiles] = useState<DriveSkskFile[]>([]);
   const [loadingDriveFiles, setLoadingDriveFiles] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
+  const [newDriveProjectName, setNewDriveProjectName] = useState(
+    activeProjectName || 'The Windmill Keeper'
+  );
+  const [showLiveSyncPanel, setShowLiveSyncPanel] = useState(Boolean(collabConfig.active));
 
   const [collabNameDraft, setCollabNameDraft] = useState(
     collabConfig.displayName || cloudConfig.googleAccountName || 'Artist'
@@ -484,11 +492,79 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                 </div>
               </div>
 
+              {/* Create a new project in Google Drive (ScriptSketch/<ProjectName>/<file>.sksk) */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  flexWrap: 'wrap',
+                  padding: '7px 8px',
+                  borderRadius: 7,
+                  background: '#1e1e1e',
+                  border: '1px solid rgba(255,255,255,0.08)',
+                }}
+              >
+                <input
+                  className="ss-input"
+                  value={newDriveProjectName}
+                  onChange={(e) => setNewDriveProjectName(e.target.value)}
+                  placeholder="Project name (e.g. The Windmill Keeper)"
+                  style={{ flex: 1, minWidth: 160, fontSize: 11, padding: '4px 8px' }}
+                />
+                <button
+                  type="button"
+                  className="ss-btn ss-btn-active"
+                  style={{ fontSize: 11, padding: '5px 10px', fontWeight: 600 }}
+                  disabled={isSyncingDrive}
+                  onClick={async () => {
+                    await onCreateDriveProject(
+                      newDriveProjectName.trim() || 'The Windmill Keeper',
+                      !hasActiveProject
+                    );
+                    refreshDriveFiles();
+                  }}
+                  title="Creates ScriptSketch/<ProjectName>/ in Google Drive and saves the .sksk file + _backups/ there"
+                >
+                  <FilePlus size={12} />{' '}
+                  {isSyncingDrive ? 'Creating...' : 'Create File in GDrive'}
+                </button>
+              </div>
+
               {driveFiles.length === 0 ? (
-                <div style={{ fontSize: 11, color: '#888888', padding: '8px 2px' }}>
-                  {loadingDriveFiles
-                    ? 'Scanning Google Drive for .sksk files...'
-                    : 'No .sksk files found in your Drive or Shared With Me yet. Save a project to Drive to start sharing.'}
+                <div
+                  style={{
+                    padding: '10px 10px',
+                    borderRadius: 7,
+                    background: 'rgba(74, 222, 128, 0.08)',
+                    border: '1px solid rgba(74, 222, 128, 0.28)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ fontSize: 11.5, color: '#e5e5e5', lineHeight: 1.4 }}>
+                    {loadingDriveFiles
+                      ? 'Scanning Google Drive for .sksk files...'
+                      : 'Ready to set up Google Drive! Create a ScriptSketch folder with a subfolder for the sample project ("The Windmill Keeper") and save it there?'}
+                  </div>
+                  {!loadingDriveFiles && (
+                    <button
+                      type="button"
+                      className="ss-btn ss-btn-active"
+                      style={{ alignSelf: 'flex-start', fontSize: 11.5, padding: '6px 12px', fontWeight: 600 }}
+                      disabled={isSyncingDrive}
+                      onClick={async () => {
+                        await onCreateDriveProject('The Windmill Keeper', true);
+                        refreshDriveFiles();
+                      }}
+                    >
+                      <Sparkles size={12} />{' '}
+                      {isSyncingDrive
+                        ? 'Creating Folder & Saving...'
+                        : 'Create ScriptSketch Folder & Save Sample to GDrive'}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div
@@ -747,177 +823,204 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
             </div>
           </div>
 
-          {/* Right Column: Live Simultaneous Work Room (Code + Password) */}
-          <div
-            style={{
-              background: '#1a1a1a',
-              border: collabConfig.active
-                ? '1px solid rgba(74, 222, 128, 0.45)'
-                : '1px solid rgba(255,255,255,0.08)',
-              borderRadius: 10,
-              padding: 14,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 9,
-            }}
-          >
+          {/* Right Column: Recent Local Projects + Hidden-by-default Live Synchronous Mode */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div
               style={{
+                background: '#1a1a1a',
+                border: collabConfig.active
+                  ? '1px solid rgba(74, 222, 128, 0.45)'
+                  : '1px solid rgba(255,255,255,0.08)',
+                borderRadius: 10,
+                padding: 13,
                 display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                fontSize: 12,
-                fontWeight: 700,
-                color: '#d4d4d4',
+                flexDirection: 'column',
+                gap: 9,
               }}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Users size={13} /> Live Simultaneous Room (Code + Pass)
-              </span>
-              {collabConfig.active && (
-                <span className="font-script" style={{ fontSize: 10, color: '#4ade80' }}>
-                  LIVE &middot; {collabConfig.roomId} ({collabPeerCount + 1})
-                </span>
-              )}
-            </div>
-
-            <input
-              className="ss-input"
-              placeholder="Your Name (e.g. Patrick)"
-              value={collabNameDraft}
-              onChange={(e) => setCollabNameDraft(e.target.value)}
-              style={{ fontSize: 11, padding: '5px 8px' }}
-            />
-
-            {collabConfig.active ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    fontSize: 11,
-                    color: '#a3a3a3',
-                  }}
-                >
-                  <span>
-                    Code:{' '}
-                    <strong className="font-script" style={{ color: '#f0f0f0' }}>
-                      {collabConfig.roomId}
-                    </strong>
-                  </span>
-                  <span>
-                    Pass:{' '}
-                    <strong className="font-script" style={{ color: '#fde047' }}>
-                      {collabConfig.password}
-                    </strong>
-                  </span>
-                </div>
-                <div
-                  style={{
-                    fontSize: 10.5,
-                    color:
-                      collabStatus === 'auth-error'
-                        ? '#f87171'
-                        : collabStatus === 'offline'
-                        ? '#fbbf24'
-                        : '#9a9a9a',
-                  }}
-                >
-                  {collabStatusDetail ||
-                    'Full copy saved locally — offline edits merge automatically on reconnect.'}
-                </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button
-                    type="button"
-                    className="ss-btn ss-btn-active"
-                    style={{ flex: 1, justifyContent: 'center', fontSize: 11 }}
-                    onClick={() => {
-                      const base =
-                        typeof window !== 'undefined'
-                          ? `${window.location.origin}${window.location.pathname}`
-                          : 'https://patricktosborne.github.io/ScriptSketch_repo/';
-                      const link = `${base}?room=${encodeURIComponent(collabConfig.roomId)}`;
-                      const msg = `ScriptSketch Live Session\nCode: ${collabConfig.roomId}\nPassword: ${collabConfig.password}\nLink: ${link}`;
-                      navigator.clipboard?.writeText(msg).catch(() => {});
-                      setCopiedInvite(true);
-                      setTimeout(() => setCopiedInvite(false), 1800);
-                    }}
-                  >
-                    {copiedInvite ? <Check size={12} /> : <Copy size={12} />}
-                    {copiedInvite ? 'Copied Code & Password' : 'Copy Code & Password'}
-                  </button>
-                  <button
-                    type="button"
-                    className="ss-btn"
-                    style={{ fontSize: 11, color: '#f87171' }}
-                    onClick={onLeaveCollabSession}
-                  >
-                    Leave
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <>
-                <input
-                  className="ss-input font-script"
-                  placeholder="Room Password (leave blank to auto-generate)"
-                  value={collabPassDraft}
-                  onChange={(e) => setCollabPassDraft(e.target.value)}
-                  style={{ fontSize: 11, padding: '5px 8px' }}
-                />
+              {!showLiveSyncPanel && !collabConfig.active ? (
                 <button
                   type="button"
-                  className="ss-btn ss-btn-active"
-                  style={{ width: '100%', justifyContent: 'center', fontSize: 11 }}
-                  onClick={() =>
-                    onStartCollabSession(
-                      collabNameDraft.trim() || 'Artist',
-                      collabPassDraft.trim(),
-                      collabRelayDraft.trim() || undefined
-                    )
-                  }
+                  className="ss-btn"
+                  style={{
+                    width: '100%',
+                    justifyContent: 'center',
+                    padding: '9px 12px',
+                    fontSize: 12,
+                    fontWeight: 600,
+                  }}
+                  onClick={() => setShowLiveSyncPanel(true)}
                 >
-                  <Users size={12} /> Start Live Session
+                  <Users size={13} /> Start Live Synchronous Mode
                 </button>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <input
-                    className="ss-input font-script"
-                    placeholder="Room Code or Invite Link..."
-                    value={collabJoinDraft}
-                    onChange={(e) => setCollabJoinDraft(e.target.value)}
-                    style={{ flex: 1, fontSize: 11, padding: '4px 7px' }}
-                  />
-                  <button
-                    type="button"
-                    className="ss-btn"
-                    style={{ fontSize: 11 }}
-                    disabled={!collabJoinDraft.trim() || !collabPassDraft.trim()}
-                    onClick={() =>
-                      onJoinCollabSession(
-                        collabJoinDraft.trim(),
-                        collabPassDraft.trim(),
-                        collabNameDraft.trim() || 'Artist',
-                        collabRelayDraft.trim() || undefined
-                      )
-                    }
+              ) : (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      color: '#d4d4d4',
+                    }}
                   >
-                    Join
-                  </button>
-                </div>
-                <input
-                  className="ss-input"
-                  placeholder="Optional Relay WebSocket URL (wss://...)"
-                  value={collabRelayDraft}
-                  onChange={(e) => setCollabRelayDraft(e.target.value)}
-                  style={{ fontSize: 10.5, padding: '4px 7px', color: '#a3a3a3' }}
-                />
-                <div style={{ fontSize: 10, color: '#7a7a7a', lineHeight: 1.4 }}>
-                  Use Google Drive above for shared-file sync + automatic <code>_backups/</code>, or start a Code + Password room for real-time stroke-by-stroke merging.
-                </div>
-              </>
-            )}
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <Users size={13} /> Live Synchronous Mode
+                    </span>
+                    {collabConfig.active ? (
+                      <span className="font-script" style={{ fontSize: 10, color: '#4ade80' }}>
+                        LIVE &middot; {collabConfig.roomId} ({collabPeerCount + 1})
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="ss-btn"
+                        style={{ padding: '1px 6px', fontSize: 10 }}
+                        onClick={() => setShowLiveSyncPanel(false)}
+                      >
+                        Hide
+                      </button>
+                    )}
+                  </div>
+
+                  <input
+                    className="ss-input"
+                    placeholder="Your Name (e.g. Patrick)"
+                    value={collabNameDraft}
+                    onChange={(e) => setCollabNameDraft(e.target.value)}
+                    style={{ fontSize: 11, padding: '5px 8px' }}
+                  />
+
+                  {collabConfig.active ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          fontSize: 11,
+                          color: '#a3a3a3',
+                        }}
+                      >
+                        <span>
+                          Code:{' '}
+                          <strong className="font-script" style={{ color: '#f0f0f0' }}>
+                            {collabConfig.roomId}
+                          </strong>
+                        </span>
+                        <span>
+                          Pass:{' '}
+                          <strong className="font-script" style={{ color: '#fde047' }}>
+                            {collabConfig.password}
+                          </strong>
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 10.5,
+                          color:
+                            collabStatus === 'auth-error'
+                              ? '#f87171'
+                              : collabStatus === 'offline'
+                              ? '#fbbf24'
+                              : '#9a9a9a',
+                        }}
+                      >
+                        {collabStatusDetail ||
+                          'Full copy saved locally — offline edits merge automatically on reconnect.'}
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="ss-btn ss-btn-active"
+                          style={{ flex: 1, justifyContent: 'center', fontSize: 11 }}
+                          onClick={() => {
+                            const base =
+                              typeof window !== 'undefined'
+                                ? `${window.location.origin}${window.location.pathname}`
+                                : 'https://patricktosborne.github.io/ScriptSketch_repo/';
+                            const link = `${base}?room=${encodeURIComponent(collabConfig.roomId)}`;
+                            const msg = `ScriptSketch Live Session\nCode: ${collabConfig.roomId}\nPassword: ${collabConfig.password}\nLink: ${link}`;
+                            navigator.clipboard?.writeText(msg).catch(() => {});
+                            setCopiedInvite(true);
+                            setTimeout(() => setCopiedInvite(false), 1800);
+                          }}
+                        >
+                          {copiedInvite ? <Check size={12} /> : <Copy size={12} />}
+                          {copiedInvite ? 'Copied Code & Password' : 'Copy Code & Password'}
+                        </button>
+                        <button
+                          type="button"
+                          className="ss-btn"
+                          style={{ fontSize: 11, color: '#f87171' }}
+                          onClick={onLeaveCollabSession}
+                        >
+                          Leave
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <input
+                        className="ss-input font-script"
+                        placeholder="Room Password (leave blank to auto-generate)"
+                        value={collabPassDraft}
+                        onChange={(e) => setCollabPassDraft(e.target.value)}
+                        style={{ fontSize: 11, padding: '5px 8px' }}
+                      />
+                      <button
+                        type="button"
+                        className="ss-btn ss-btn-active"
+                        style={{ width: '100%', justifyContent: 'center', fontSize: 11 }}
+                        onClick={() =>
+                          onStartCollabSession(
+                            collabNameDraft.trim() || 'Artist',
+                            collabPassDraft.trim(),
+                            collabRelayDraft.trim() || undefined
+                          )
+                        }
+                      >
+                        <Users size={12} /> Start Live Session
+                      </button>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <input
+                          className="ss-input font-script"
+                          placeholder="Room Code or Invite Link..."
+                          value={collabJoinDraft}
+                          onChange={(e) => setCollabJoinDraft(e.target.value)}
+                          style={{ flex: 1, fontSize: 11, padding: '4px 7px' }}
+                        />
+                        <button
+                          type="button"
+                          className="ss-btn"
+                          style={{ fontSize: 11 }}
+                          disabled={!collabJoinDraft.trim() || !collabPassDraft.trim()}
+                          onClick={() =>
+                            onJoinCollabSession(
+                              collabJoinDraft.trim(),
+                              collabPassDraft.trim(),
+                              collabNameDraft.trim() || 'Artist',
+                              collabRelayDraft.trim() || undefined
+                            )
+                          }
+                        >
+                          Join
+                        </button>
+                      </div>
+                      <input
+                        className="ss-input"
+                        placeholder="Optional Relay WebSocket URL (wss://...)"
+                        value={collabRelayDraft}
+                        onChange={(e) => setCollabRelayDraft(e.target.value)}
+                        style={{ fontSize: 10.5, padding: '4px 7px', color: '#a3a3a3' }}
+                      />
+                    </>
+                  )}
+                </>
+              )}
+            </div>
           </div>
         </div>
       </div>
