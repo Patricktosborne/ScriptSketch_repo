@@ -1834,7 +1834,47 @@ export const GridView: React.FC<GridViewProps> = ({
                                     </div>
                                   )}
 
-                                  {/* Vertical insertion indicator line between panels (neutral white) */}
+                                    {/* Stacked-paper visual edge underneath card when Alt versions exist */}
+                                    {panel.altPanels && panel.altPanels.length > 0 && (
+                                      <>
+                                        <div
+                                          style={{
+                                            position: 'absolute',
+                                            left: 6,
+                                            right: 6,
+                                            bottom: -5,
+                                            height: 5,
+                                            background: '#2b2b2b',
+                                            borderBottomLeftRadius: 6,
+                                            borderBottomRightRadius: 6,
+                                            border: '1px solid rgba(250, 204, 21, 0.35)',
+                                            borderTop: 'none',
+                                            pointerEvents: 'none',
+                                            zIndex: 0,
+                                          }}
+                                        />
+                                        {panel.altPanels.length > 1 && (
+                                          <div
+                                            style={{
+                                              position: 'absolute',
+                                              left: 12,
+                                              right: 12,
+                                              bottom: -9,
+                                              height: 4,
+                                              background: '#222222',
+                                              borderBottomLeftRadius: 5,
+                                              borderBottomRightRadius: 5,
+                                              border: '1px solid rgba(250, 204, 21, 0.22)',
+                                              borderTop: 'none',
+                                              pointerEvents: 'none',
+                                              zIndex: 0,
+                                            }}
+                                          />
+                                        )}
+                                      </>
+                                    )}
+
+                                    {/* Vertical insertion indicator line between panels (neutral white) */}
                                   {showLineBefore && (
                                     <div
                                       style={{

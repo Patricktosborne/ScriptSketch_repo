@@ -2063,6 +2063,67 @@ export const App: React.FC = () => {
     ]
   );
 
+  // Add a fresh Alt drawing on top, tucking the current official drawing underneath in the Alt stack
+  const handleAddAltPanel = useCallback(
+    (panelId: string) => {
+      setProject((proj) => {
+        const target = proj.panels.find((p) => p.id === panelId);
+        if (!target) return proj;
+        pushUndoSnapshot(proj.panels);
+        const existingAlts = target.altPanels || [];
+        const demoted = {
+          id: `alt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          label: `Alt ${existingAlts.length + 1}`,
+          createdAt: new Date().toISOString(),
+          elements: target.elements || [],
+          backgroundElements: target.backgroundElements || [],
+          sketchElements: target.sketchElements || [],
+          perspectiveGuide: target.perspectiveGuide,
+          durationSeconds: target.durationSeconds,
+        };
+        return {
+          ...proj,
+          panels: proj.panels.map((p) =>
+            p.id === panelId
+              ? {
+                  ...p,
+                  elements: [],
+                  backgroundElements: [],
+                  sketchElements: [],
+                  altPanels: [demoted, ...existingAlts],
+                }
+              : p
+          ),
+        };
+      });
+      setSelectedIds(new Set());
+      showToast('Created Alt drawing — previous version stacked underneath');
+    },
+    [pushUndoSnapshot, showToast]
+  );
+
+  // Discard one specific alt from the stack behind the official panel
+  const handleDiscardSingleAlt = useCallback(
+    (panelId: string, altIndex: number) => {
+      setProject((proj) => {
+        const target = proj.panels.find((p) => p.id === panelId);
+        if (!target || !target.altPanels || !target.altPanels[altIndex]) return proj;
+        pushUndoSnapshot(proj.panels);
+        const nextAlts = target.altPanels.filter((_, i) => i !== altIndex);
+        return {
+          ...proj,
+          panels: proj.panels.map((p) =>
+            p.id === panelId
+              ? { ...p, altPanels: nextAlts.length > 0 ? nextAlts : undefined }
+              : p
+          ),
+        };
+      });
+      showToast('Discarded alt version');
+    },
+    [pushUndoSnapshot, showToast]
+  );
+
   // Swap an Alt Panel (B, C...) behind the active panel (A) to the top so you can A/B compare!
   const handleSwapAltPanel = useCallback(
     (panelId: string, altIndex: number) => {
@@ -3888,6 +3949,20 @@ export const App: React.FC = () => {
 
               <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
 
+              {/* Add Alt Idea stacked underneath current panel */}
+              <button
+                className={`ss-btn ${
+                  currentPanel?.altPanels && currentPanel.altPanels.length > 0 ? 'ss-btn-active' : ''
+                }`}
+                onClick={() => currentPanel && handleAddAltPanel(currentPanel.id)}
+                style={{ padding: '4px 5px', fontSize: 10, fontWeight: 700 }}
+                title="Add Alt drawing — tucks current drawing underneath in the Alt stack and opens a fresh slate on top"
+              >
+                Alt
+              </button>
+
+              <div style={{ width: 20, height: 1, background: 'rgba(255,255,255,0.1)', margin: '3px 0' }} />
+
               {/* Record Timing & Play Preview */}
               {!isRecordingTiming ? (
                 <button
@@ -4085,31 +4160,53 @@ export const App: React.FC = () => {
               type="button"
               className="ss-btn ss-btn-active"
               style={{ padding: '3px 8px', fontSize: 11, fontWeight: 700 }}
-              title="Currently visible active drawing (A)"
+              title="Currently visible official panel (A)"
             >
-              A &middot; Active
+              A &middot; Official
             </button>
             {currentPanel.altPanels.map((alt, aIdx) => (
-              <button
+              <span
                 key={alt.id}
-                type="button"
-                className="ss-btn"
-                style={{ padding: '3px 8px', fontSize: 11 }}
-                onClick={() => handleSwapAltPanel(currentPanel.id, aIdx)}
-                title={`Click to swap ${alt.label} onto the top so you can compare A / B`}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
               >
-                {String.fromCharCode(66 + aIdx)} &middot; {alt.label}
-              </button>
+                <button
+                  type="button"
+                  className="ss-btn"
+                  style={{ padding: '3px 8px', fontSize: 11 }}
+                  onClick={() => handleSwapAltPanel(currentPanel.id, aIdx)}
+                  title={`Click to make "${alt.label}" the official panel (demotes current panel underneath into the Alt stack)`}
+                >
+                  {String.fromCharCode(66 + aIdx)} &middot; {alt.label}
+                </button>
+                <button
+                  type="button"
+                  className="ss-btn"
+                  style={{ padding: '2px 5px', fontSize: 10, color: '#f87171' }}
+                  onClick={() => handleDiscardSingleAlt(currentPanel.id, aIdx)}
+                  title={`Discard "${alt.label}"`}
+                >
+                  &times;
+                </button>
+              </span>
             ))}
+            <button
+              type="button"
+              className="ss-btn"
+              style={{ padding: '3px 7px', fontSize: 11 }}
+              onClick={() => handleAddAltPanel(currentPanel.id)}
+              title="Add another blank Alt idea (tucks current official panel underneath)"
+            >
+              + Alt
+            </button>
             <div style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.14)' }} />
             <button
               type="button"
               className="ss-btn"
               style={{ padding: '3px 8px', fontSize: 11, color: '#4ade80', fontWeight: 600 }}
               onClick={() => handleKeepActiveDiscardAlts(currentPanel.id)}
-              title="Keep the currently visible drawing and discard the alt version(s) behind it"
+              title="Keep the currently visible official panel and discard all alt versions stacked underneath"
             >
-              Keep Active &amp; Discard Alt
+              Keep Official &amp; Discard Alts
             </button>
           </div>
         )}
