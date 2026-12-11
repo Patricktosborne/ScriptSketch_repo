@@ -477,6 +477,8 @@ export interface SceneStageData {
   lights?: StageLight[];
   referenceImages?: StageReferenceImage[];
   characters: StageCharacter[];
+  /** Optional crop box in stage world coordinates defining the exported map image edges */
+  cropBox?: { x: number; y: number; width: number; height: number };
   /** Per-panel keyframes indexed by panel.id */
   keyframes: Record<string, StageKeyframe>;
 }

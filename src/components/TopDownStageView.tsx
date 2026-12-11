@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import {
+  Crop,
+  Download,
   ImagePlus,
   Lightbulb,
   Plus,
@@ -391,6 +393,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 500, h: 500 });
 
   const [castShadows, setCastShadows] = useState(true);
+  const [editingCrop, setEditingCrop] = useState(false);
   const [newCharName, setNewCharName] = useState('');
   const [showAddCharMenu, setShowAddCharMenu] = useState(false);
   const [draftElement, setDraftElement] = useState<VectorElement | null>(null);
@@ -449,6 +452,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space') spaceHeldRef.current = true;
       if (e.key === 'Escape') {
+        setEditingCrop(false);
         setSelectedCharId(null);
         setSelectedLightId(null);
         setSelectedRefId(null);
@@ -479,6 +483,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   );
 
   useEffect(() => {
+    setEditingCrop(false);
     setSelectedCharId(null);
     setSelectedLightId(null);
     setSelectedRefId(null);
@@ -746,12 +751,16 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       | 'ref-scale'
       | 'ref-rotate'
       | 'prop-move'
+      | 'crop-move'
+      | 'crop-resize'
       | 'stage-pan'
       | 'stage-rotate';
     charId?: string;
     lightId?: string;
     refId?: string;
     propId?: string;
+    cropCorner?: 'nw' | 'ne' | 'se' | 'sw';
+    origCrop?: { x: number; y: number; width: number; height: number };
     startClientX: number;
     startClientY: number;
     startPanX: number;
@@ -1095,6 +1104,297 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     });
   };
 
+  const handleToggleCrop = () => {
+    if (editingCrop) {
+      setEditingCrop(false);
+      return;
+    }
+    const curr = stageLatestRef.current;
+    if (!curr.cropBox) {
+      const svg = svgRef.current;
+      const rect = svg ? svg.getBoundingClientRect() : null;
+      const centerWorld = rect
+        ? clientToWorld(rect.left + rect.width / 2, rect.top + rect.height / 2)
+        : { x: 0, y: 0 };
+      const w = Math.round(480 / Math.max(0.35, stageZoom));
+      const h = Math.round(340 / Math.max(0.35, stageZoom));
+      pushStageUndo();
+      onChangeStageData(sceneId, {
+        ...curr,
+        cropBox: {
+          x: Math.round(centerWorld.x - w / 2),
+          y: Math.round(centerWorld.y - h / 2),
+          width: w,
+          height: h,
+        },
+      });
+    }
+    setEditingCrop(true);
+    setSelectedCharId(null);
+    setSelectedLightId(null);
+    setSelectedRefId(null);
+  };
+
+  const handleClearCrop = () => {
+    pushStageUndo();
+    const curr = stageLatestRef.current;
+    onChangeStageData(sceneId, {
+      ...curr,
+      cropBox: undefined,
+    });
+    setEditingCrop(false);
+  };
+
+  /** Export the exact scene Crop Box (or auto-fitted bounds if unset) as a crisp 2x PNG image */
+  const handleExportCroppedMapPng = async () => {
+    const curr = stageLatestRef.current;
+    let crop = curr.cropBox;
+    if (!crop) {
+      // Auto-fit around camera, characters, and lights with generous padding
+      let minX = keyframe.camera.x - 160;
+      let maxX = keyframe.camera.x + 160;
+      let minY = keyframe.camera.y - 160;
+      let maxY = keyframe.camera.y + 160;
+      for (const c of curr.characters) {
+        const pos = keyframe.characters[c.id];
+        if (!pos) continue;
+        minX = Math.min(minX, pos.x - 80);
+        maxX = Math.max(maxX, pos.x + 80);
+        minY = Math.min(minY, pos.y - 80);
+        maxY = Math.max(maxY, pos.y + 80);
+      }
+      crop = {
+        x: Math.round(minX),
+        y: Math.round(minY),
+        width: Math.max(200, Math.round(maxX - minX)),
+        height: Math.max(150, Math.round(maxY - minY)),
+      };
+    }
+
+    const scale = 2; // crisp 2x export
+    const outW = Math.max(64, Math.min(3840, Math.round(crop.width * scale)));
+    const outH = Math.max(64, Math.min(3840, Math.round(crop.height * scale)));
+    const sx = outW / crop.width;
+    const sy = outH / crop.height;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // 1. 50% neutral grey stage surface
+    ctx.fillStyle = PAPER_BG;
+    ctx.fillRect(0, 0, outW, outH);
+
+    // 2. Reference Images (with keyed propOffsets)
+    for (const r of curr.referenceImages || []) {
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = reject;
+          el.src = r.dataUrl;
+        });
+        const rOff = keyframe.propOffsets[r.id] || { dx: 0, dy: 0 };
+        ctx.save();
+        ctx.scale(sx, sy);
+        ctx.translate(r.x + rOff.dx - crop.x, r.y + rOff.dy - crop.y);
+        ctx.rotate((r.rotation * Math.PI) / 180);
+        ctx.globalAlpha = r.opacity;
+        ctx.drawImage(img, -r.width / 2, -r.height / 2, r.width, r.height);
+        ctx.restore();
+      } catch {
+        // skip broken reference image
+      }
+    }
+
+    // 3. Vector drawings (with keyed propOffsets)
+    const offsetEls: VectorElement[] = (curr.mapElements || []).map((el) => {
+      const off = keyframe.propOffsets[el.id];
+      return off ? offsetVectorElement(el, off.dx, off.dy) : el;
+    });
+    ctx.save();
+    ctx.scale(sx, sy);
+    ctx.translate(-crop.x, -crop.y);
+    if (offsetEls.length > 0) drawVectorElements(ctx, offsetEls);
+
+    // Legacy walls
+    for (const w of curr.walls || []) {
+      if (w.points.length < 2) continue;
+      ctx.beginPath();
+      ctx.moveTo(w.points[0].x, w.points[0].y);
+      for (let i = 1; i < w.points.length; i++) ctx.lineTo(w.points[i].x, w.points[i].y);
+      ctx.strokeStyle = '#181818';
+      ctx.lineWidth = w.thickness ?? 8;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 4. Real-time ray-cast lighting & shadows composited cleanly over the crop
+    const activeLights = (curr.lights || []).map((light) => ({
+      light,
+      pose: keyframe.lights[light.id] || { x: 0, y: -110, angle: Math.PI / 2 },
+    }));
+    if (activeLights.length > 0) {
+      const lightLayer = document.createElement('canvas');
+      lightLayer.width = outW;
+      lightLayer.height = outH;
+      const lctx = lightLayer.getContext('2d');
+      const off = document.createElement('canvas');
+      if (lctx) {
+        const shadowActors = curr.characters.map((c) => {
+          const pos = keyframe.characters[c.id] || { x: 0, y: 0, angle: Math.PI / 2 };
+          return { x: pos.x, y: pos.y, radius: 13 };
+        });
+        renderStageLighting({
+          ctx: lctx,
+          offscreen: off,
+          width: crop.width,
+          height: crop.height,
+          dpr: sx,
+          pan: { x: -(crop.x + crop.width / 2), y: -(crop.y + crop.height / 2) },
+          zoom: 1,
+          rotationDeg: 0,
+          lights: activeLights,
+          walls: curr.walls || [],
+          actors: shadowActors,
+          props: offsetEls,
+        });
+        ctx.drawImage(lightLayer, 0, 0);
+      }
+    }
+
+    // 5. Camera FOV cone, Camera body, Lights & Characters
+    ctx.save();
+    ctx.scale(sx, sy);
+    ctx.translate(-crop.x, -crop.y);
+
+    const cam = keyframe.camera;
+    const fadeR = Math.max(520, Math.hypot(crop.width, crop.height));
+    const halfFov = cam.fov * 0.5;
+    const lx = cam.x + Math.cos(cam.angle - halfFov) * fadeR * 1.4;
+    const ly = cam.y + Math.sin(cam.angle - halfFov) * fadeR * 1.4;
+    const rx = cam.x + Math.cos(cam.angle + halfFov) * fadeR * 1.4;
+    const ry = cam.y + Math.sin(cam.angle + halfFov) * fadeR * 1.4;
+    const fovGrad = ctx.createRadialGradient(cam.x, cam.y, 2, cam.x, cam.y, fadeR);
+    fovGrad.addColorStop(0, 'rgba(56, 189, 248, 0.22)');
+    fovGrad.addColorStop(0.35, 'rgba(56, 189, 248, 0.10)');
+    fovGrad.addColorStop(0.75, 'rgba(56, 189, 248, 0.02)');
+    fovGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+    ctx.fillStyle = fovGrad;
+    ctx.beginPath();
+    ctx.moveTo(cam.x, cam.y);
+    ctx.lineTo(lx, ly);
+    ctx.lineTo(rx, ry);
+    ctx.closePath();
+    ctx.fill();
+
+    // Camera icon
+    ctx.save();
+    ctx.translate(cam.x, cam.y);
+    ctx.rotate(cam.angle);
+    ctx.fillStyle = '#262626';
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(-14, -10, 22, 20);
+    ctx.strokeRect(-14, -10, 22, 20);
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.moveTo(8, -6);
+    ctx.lineTo(17, -10);
+    ctx.lineTo(17, 10);
+    ctx.lineTo(8, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Lights
+    for (const { light, pose } of activeLights) {
+      ctx.save();
+      ctx.translate(pose.x, pose.y);
+      if (light.kind === 'point') {
+        ctx.fillStyle = 'rgba(20,20,20,0.75)';
+        ctx.strokeStyle = light.color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(0, 0, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = light.color;
+        ctx.beginPath();
+        ctx.arc(0, 0, 5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.rotate(pose.angle);
+        ctx.fillStyle = '#1f1f1f';
+        ctx.strokeStyle = light.color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-9, -8);
+        ctx.lineTo(10, -4);
+        ctx.lineTo(10, 4);
+        ctx.lineTo(-9, 8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Characters + upright labels
+    for (const c of curr.characters) {
+      const pos = keyframe.characters[c.id] || { x: 0, y: 0, angle: Math.PI / 2 };
+      const col = getCharacterColor(c.name, characterColors) || c.color;
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+      ctx.rotate(pos.angle);
+      ctx.fillStyle = '#1f1f1f';
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 10, 17, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(10, -4);
+      ctx.lineTo(17, 0);
+      ctx.lineTo(10, 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(1, 0, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#141414';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.restore();
+
+      const labelW = Math.max(48, c.name.length * 7.2 + 16);
+      ctx.fillStyle = 'rgba(22, 22, 22, 0.88)';
+      ctx.fillRect(pos.x - labelW / 2, pos.y + 20, labelW, 16);
+      ctx.fillStyle = col;
+      ctx.font = "700 10px 'Courier New', Courier, monospace";
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(c.name, pos.x, pos.y + 28.5);
+    }
+    ctx.restore();
+
+    const safeLabel = (sceneLabel || 'Scene_Map').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 42);
+    const url = canvas.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeLabel}_Map_P${currentPanelIndexInProject + 1}.png`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
     dragUndoPushedRef.current = false;
@@ -1155,6 +1455,52 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
     const pt = clientToWorld(e.clientX, e.clientY);
     const hitScale = 1 / Math.max(0.25, stageZoom);
+
+    // 0. If in Crop Edit Mode, hit-test Crop Box corner handles and body FIRST!
+    if (editingCrop && stage.cropBox) {
+      const cb = stage.cropBox;
+      const corners: { key: 'nw' | 'ne' | 'se' | 'sw'; x: number; y: number }[] = [
+        { key: 'nw', x: cb.x, y: cb.y },
+        { key: 'ne', x: cb.x + cb.width, y: cb.y },
+        { key: 'se', x: cb.x + cb.width, y: cb.y + cb.height },
+        { key: 'sw', x: cb.x, y: cb.y + cb.height },
+      ];
+      for (const c of corners) {
+        if (Math.hypot(pt.x - c.x, pt.y - c.y) <= 16 * hitScale) {
+          dragRef.current = {
+            kind: 'crop-resize',
+            cropCorner: c.key,
+            origCrop: { ...cb },
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            startPanX: stagePan.x,
+            startPanY: stagePan.y,
+            startRot: stageRotation,
+            startWorldX: pt.x,
+            startWorldY: pt.y,
+            offsetX: 0,
+            offsetY: 0,
+          };
+          return;
+        }
+      }
+      if (pt.x >= cb.x && pt.x <= cb.x + cb.width && pt.y >= cb.y && pt.y <= cb.y + cb.height) {
+        dragRef.current = {
+          kind: 'crop-move',
+          origCrop: { ...cb },
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startPanX: stagePan.x,
+          startPanY: stagePan.y,
+          startRot: stageRotation,
+          startWorldX: pt.x,
+          startWorldY: pt.y,
+          offsetX: 0,
+          offsetY: 0,
+        };
+        return;
+      }
+    }
 
     // 1. ALWAYS allow grabbing Lights, Camera & Actors FIRST — even when in Pen, Lasso, or Wall tool!
     // 1a. Selected Cone light aim handle
@@ -1561,6 +1907,59 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     }
 
     const pt = clientToWorld(e.clientX, e.clientY);
+
+    if (drag.kind === 'crop-move' && drag.origCrop && drag.startWorldX !== undefined && drag.startWorldY !== undefined) {
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
+      const dx = Math.round(pt.x - drag.startWorldX);
+      const dy = Math.round(pt.y - drag.startWorldY);
+      const curr = stageLatestRef.current;
+      onChangeStageData(sceneId, {
+        ...curr,
+        cropBox: {
+          ...drag.origCrop,
+          x: drag.origCrop.x + dx,
+          y: drag.origCrop.y + dy,
+        },
+      });
+      return;
+    }
+
+    if (drag.kind === 'crop-resize' && drag.origCrop && drag.cropCorner) {
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
+      const minSize = 80;
+      const o = drag.origCrop;
+      let left = o.x;
+      let right = o.x + o.width;
+      let top = o.y;
+      let bottom = o.y + o.height;
+      if (drag.cropCorner === 'nw' || drag.cropCorner === 'sw') {
+        left = Math.min(right - minSize, Math.round(pt.x));
+      } else {
+        right = Math.max(left + minSize, Math.round(pt.x));
+      }
+      if (drag.cropCorner === 'nw' || drag.cropCorner === 'ne') {
+        top = Math.min(bottom - minSize, Math.round(pt.y));
+      } else {
+        bottom = Math.max(top + minSize, Math.round(pt.y));
+      }
+      const curr = stageLatestRef.current;
+      onChangeStageData(sceneId, {
+        ...curr,
+        cropBox: {
+          x: left,
+          y: top,
+          width: right - left,
+          height: bottom - top,
+        },
+      });
+      return;
+    }
 
     if (drag.kind === 'eraser') {
       eraseAtWorld(pt.x, pt.y);
@@ -2054,7 +2453,27 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             onClick={() => setCastShadows((v) => !v)}
             title="Toggle whether newly drawn lines & shapes cast shadows (hold Shift while drawing for straight lines)"
           >
-            {castShadows ? 'Cast Shadows: ON' : 'Cast Shadows: OFF'}
+            {castShadows ? 'Line Shadows: ON' : 'Line Shadows: OFF'}
+          </button>
+
+          {/* Define Scene Map Crop Box + Export Cropped PNG */}
+          <button
+            type="button"
+            className={`ss-btn ${editingCrop ? 'ss-btn-active' : ''}`}
+            style={{ fontSize: 10, padding: '2px 7px' }}
+            onClick={handleToggleCrop}
+            title="Define the edges (crop box) of this scene's map for export"
+          >
+            <Crop size={11} /> Crop
+          </button>
+          <button
+            type="button"
+            className="ss-btn"
+            style={{ fontSize: 10, padding: '2px 7px' }}
+            onClick={() => void handleExportCroppedMapPng()}
+            title="Export the cropped map area as a PNG image"
+          >
+            <Download size={11} /> Export
           </button>
 
           {/* Add Point Light & Cone Light */}
@@ -2195,6 +2614,46 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Crop Box Edit Bar */}
+      {editingCrop && stage.cropBox && (
+        <div
+          style={{
+            padding: '5px 10px',
+            background: '#242424',
+            borderBottom: '1px solid rgba(250,204,21,0.35)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            fontSize: 10.5,
+            color: '#d4d4d4',
+          }}
+        >
+          <span style={{ color: '#fde047', fontWeight: 700 }}>Map Crop Box</span>
+          <span className="font-script" style={{ fontSize: 10, color: '#a3a3a3' }}>
+            {Math.round(stage.cropBox.width)} × {Math.round(stage.cropBox.height)}
+          </span>
+          <span style={{ fontSize: 10, color: '#8a8a8a' }}>Drag corners or box to frame export</span>
+          <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              className="ss-btn"
+              style={{ fontSize: 10, padding: '2px 7px', color: '#f87171' }}
+              onClick={handleClearCrop}
+            >
+              Clear Crop
+            </button>
+            <button
+              type="button"
+              className="ss-btn ss-btn-active"
+              style={{ fontSize: 10, padding: '2px 8px' }}
+              onClick={() => setEditingCrop(false)}
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Selected Light Inspector Bar (Height -> Shadow Cast Length, Reach, Spread, Intensity, Color) */}
       {selectedLightObj && (
@@ -2792,6 +3251,55 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                 </g>
               );
             })}
+
+            {/* 8. Per-Scene Map Crop Box (defines edges for exported PNG image) */}
+            {stage.cropBox && (
+              <g style={{ pointerEvents: 'none' }}>
+                {editingCrop && (
+                  <path
+                    fillRule="evenodd"
+                    fill="rgba(0, 0, 0, 0.42)"
+                    d={`M -20000 -20000 H 20000 V 20000 H -20000 Z M ${stage.cropBox.x} ${
+                      stage.cropBox.y
+                    } H ${stage.cropBox.x + stage.cropBox.width} V ${
+                      stage.cropBox.y + stage.cropBox.height
+                    } H ${stage.cropBox.x} Z`}
+                  />
+                )}
+                <rect
+                  x={stage.cropBox.x}
+                  y={stage.cropBox.y}
+                  width={stage.cropBox.width}
+                  height={stage.cropBox.height}
+                  fill="none"
+                  stroke={editingCrop ? '#fde047' : 'rgba(255, 255, 255, 0.45)'}
+                  strokeWidth={(editingCrop ? 2 : 1.1) / Math.max(0.25, stageZoom)}
+                  strokeDasharray={editingCrop ? '6 4' : '4 4'}
+                />
+                {editingCrop &&
+                  [
+                    [stage.cropBox.x, stage.cropBox.y],
+                    [stage.cropBox.x + stage.cropBox.width, stage.cropBox.y],
+                    [stage.cropBox.x + stage.cropBox.width, stage.cropBox.y + stage.cropBox.height],
+                    [stage.cropBox.x, stage.cropBox.y + stage.cropBox.height],
+                  ].map(([cx, cy], idx) => {
+                    const hs = 6 / Math.max(0.35, stageZoom);
+                    return (
+                      <rect
+                        key={idx}
+                        x={cx - hs}
+                        y={cy - hs}
+                        width={hs * 2}
+                        height={hs * 2}
+                        rx={2}
+                        fill="#fde047"
+                        stroke="#141414"
+                        strokeWidth={1.6 / Math.max(0.35, stageZoom)}
+                      />
+                    );
+                  })}
+              </g>
+            )}
           </g>
         </svg>
       </div>
