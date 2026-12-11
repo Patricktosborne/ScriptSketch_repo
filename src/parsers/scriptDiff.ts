@@ -27,34 +27,37 @@ export function mergeRevisedScript(
   const m = existingPanels.length;
   const n = revisedLines.length;
 
-  // Compute LCS table on normalizedKey
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      if (existingPanels[i].normalizedKey === revisedLines[j].normalizedKey) {
-        dp[i][j] = 1 + dp[i + 1][j + 1];
-      } else {
-        dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
-      }
-    }
-  }
-
-  // Backtrack to find matched (existingIdx -> revisedIdx) pairs
   const matchedExisting = new Set<number>();
   const matchedRevised = new Map<number, number>(); // revisedIdx -> existingIdx
 
-  let i = 0;
-  let j = 0;
-  while (i < m && j < n) {
-    if (existingPanels[i].normalizedKey === revisedLines[j].normalizedKey) {
-      matchedExisting.add(i);
-      matchedRevised.set(j, i);
-      i++;
-      j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      i++;
-    } else {
-      j++;
+  // Compute LCS table on normalizedKey when table size is reasonable (<= 200k cells);
+  // for huge 60+ page scripts, skip the quadratic DP matrix and use O(m + n) exact map matching below!
+  if (m * n <= 200_000) {
+    const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        if (existingPanels[i].normalizedKey === revisedLines[j].normalizedKey) {
+          dp[i][j] = 1 + dp[i + 1][j + 1];
+        } else {
+          dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+        }
+      }
+    }
+
+    // Backtrack to find matched (existingIdx -> revisedIdx) pairs
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (existingPanels[i].normalizedKey === revisedLines[j].normalizedKey) {
+        matchedExisting.add(i);
+        matchedRevised.set(j, i);
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        i++;
+      } else {
+        j++;
+      }
     }
   }
 
@@ -91,32 +94,44 @@ export function mergeRevisedScript(
   }
 
   // Pass 3: Fuzzy match remaining unmatched lines with high word similarity
-  // (helps when a writer fixes a typo in a line so the drawing stays attached!)
-  const unmatchedExisting = existingPanels
-    .map((_, idx) => idx)
-    .filter((idx) => !matchedExisting.has(idx));
+  // ONLY check existing panels that actually have drawings/notes/alts worth preserving
+  // (avoids O(M*N) hangs when comparing two 1,500+ line feature/TV scripts!)
+  const unmatchedExistingWithWork = existingPanels
+    .map((p, idx) => ({ p, idx }))
+    .filter(
+      ({ p, idx }) =>
+        !matchedExisting.has(idx) &&
+        (p.elements.length > 0 ||
+          (p.backgroundElements?.length || 0) > 0 ||
+          (p.sketchElements?.length || 0) > 0 ||
+          (p.altPanels?.length || 0) > 0 ||
+          Boolean(p.notes))
+    )
+    .map(({ idx }) => idx);
   const unmatchedRevised = revisedLines
     .map((_, idx) => idx)
     .filter((idx) => !matchedRevised.has(idx));
 
-  for (const rIdx of unmatchedRevised) {
-    const rLine = revisedLines[rIdx];
-    let bestEIdx = -1;
-    let bestScore = 0.65; // minimum Jaccard word similarity threshold
-    for (const eIdx of unmatchedExisting) {
-      if (matchedExisting.has(eIdx)) continue;
-      const ePanel = existingPanels[eIdx];
-      if (ePanel.scriptType !== rLine.scriptType) continue;
-      if ((ePanel.character || '') !== (rLine.character || '')) continue;
-      const score = wordSimilarity(ePanel.text, rLine.text);
-      if (score > bestScore) {
-        bestScore = score;
-        bestEIdx = eIdx;
+  if (unmatchedExistingWithWork.length > 0 && unmatchedRevised.length > 0) {
+    for (const rIdx of unmatchedRevised) {
+      const rLine = revisedLines[rIdx];
+      let bestEIdx = -1;
+      let bestScore = 0.65; // minimum Jaccard word similarity threshold
+      for (const eIdx of unmatchedExistingWithWork) {
+        if (matchedExisting.has(eIdx)) continue;
+        const ePanel = existingPanels[eIdx];
+        if (ePanel.scriptType !== rLine.scriptType) continue;
+        if ((ePanel.character || '') !== (rLine.character || '')) continue;
+        const score = wordSimilarity(ePanel.text, rLine.text);
+        if (score > bestScore) {
+          bestScore = score;
+          bestEIdx = eIdx;
+        }
       }
-    }
-    if (bestEIdx !== -1) {
-      matchedExisting.add(bestEIdx);
-      matchedRevised.set(rIdx, bestEIdx);
+      if (bestEIdx !== -1) {
+        matchedExisting.add(bestEIdx);
+        matchedRevised.set(rIdx, bestEIdx);
+      }
     }
   }
 

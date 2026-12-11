@@ -3010,7 +3010,9 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
       try {
         showToast(`Parsing screenplay PDF "${file.name}"...`);
         const buf = await file.arrayBuffer();
-        const extracted = await extractScreenplayFromPdfBytes(buf);
+        const extracted = await extractScreenplayFromPdfBytes(buf, (p, total) => {
+          showToast(`Parsing "${file.name}" (page ${p} / ${total})...`);
+        });
         const titlePrefix = extracted.title ? `Title: ${extracted.title}\n\n` : '';
         applyImportedScript(`${titlePrefix}${extracted.text}`, file.name, isRevision);
       } catch (err: any) {
@@ -3033,7 +3035,9 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           const bin = atob(res.pdfBase64);
           const bytes = new Uint8Array(bin.length);
           for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          const extracted = await extractScreenplayFromPdfBytes(bytes);
+          const extracted = await extractScreenplayFromPdfBytes(bytes, (p, total) => {
+            showToast(`Parsing "${res.fileName}" (page ${p} / ${total})...`);
+          });
           const titlePrefix = extracted.title ? `Title: ${extracted.title}\n\n` : '';
           applyImportedScript(`${titlePrefix}${extracted.text}`, res.fileName, isRevision);
           return;

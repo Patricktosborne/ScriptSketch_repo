@@ -1,8 +1,8 @@
-import * as pdfjsLib from 'pdfjs-dist';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { formatSequenceCode } from './screenplayParser';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.mjs',
+  'pdfjs-dist/legacy/build/pdf.worker.min.mjs',
   import.meta.url
 ).toString();
 
@@ -95,18 +95,35 @@ function stripAnnotationMarkup(raw: string): string {
  * - Preserves Final Draft paragraph wrapping, dialogue blocks, parentheticals, and transitions
  */
 export async function extractScreenplayFromPdfBytes(
-  data: Uint8Array | ArrayBuffer
+  data: Uint8Array | ArrayBuffer,
+  onProgress?: (pageNum: number, pageCount: number) => void
 ): Promise<{ text: string; title?: string; pageCount: number; sequenceCount: number }> {
-  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-  const loadingTask = pdfjsLib.getDocument({ data: bytes });
-  const pdf = await loadingTask.promise;
+  const bytes = data instanceof Uint8Array ? new Uint8Array(data) : new Uint8Array(data);
+  const loadingTask = pdfjsLib.getDocument({
+    data: bytes,
+    useSystemFonts: true,
+  });
+
+  // Guard against silent worker initialization hangs in restricted browser environments
+  const pdf = await Promise.race([
+    loadingTask.promise,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('PDF parser timed out loading document')), 20000)
+    ),
+  ]);
   const pageCount = pdf.numPages;
 
   let detectedTitle: string | undefined;
   const outputBlocks: string[] = [];
   const seenSequences = new Set<string>();
 
+  try {
   for (let pageNum = 1; pageNum <= pageCount; pageNum++) {
+    if (pageNum === 1 || pageNum % 8 === 0 || pageNum === pageCount) {
+      onProgress?.(pageNum, pageCount);
+      // Yield briefly to keep UI responsive on large 60+ page scripts
+      await new Promise((r) => setTimeout(r, 0));
+    }
     const page = await pdf.getPage(pageNum);
     const viewport = page.getViewport({ scale: 1 });
     const pageW = viewport.width || 612;
@@ -170,7 +187,10 @@ export async function extractScreenplayFromPdfBytes(
       // Ignore annotation extraction errors on restricted PDFs
     }
 
-    if (rawItems.length === 0) continue;
+    if (rawItems.length === 0) {
+      page.cleanup();
+      continue;
+    }
 
     // 3. Group text items into visual rows by Y coordinate (top-to-bottom)
     rawItems.sort((a, b) => b.y - a.y || a.x - b.x);
@@ -294,6 +314,7 @@ export async function extractScreenplayFromPdfBytes(
         if (quoted) {
           detectedTitle = quoted.text.replace(/^["“]|["”]$/g, '').trim();
         }
+        page.cleanup();
         continue;
       }
     }
@@ -413,6 +434,14 @@ export async function extractScreenplayFromPdfBytes(
     }
 
     flushPara();
+    page.cleanup();
+  }
+  } finally {
+    try {
+      await loadingTask.destroy();
+    } catch {
+      // ignore cleanup errors
+    }
   }
 
   return {
