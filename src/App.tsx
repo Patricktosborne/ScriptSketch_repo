@@ -3392,6 +3392,10 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                   currentPanel={currentPanel}
                   currentPanelIndexInProject={safeIndex}
                   characterColors={project.characterColors}
+                  tool={tool}
+                  color={color}
+                  brushSize={brushSize}
+                  fillOpacity={fillOpacity}
                   stageData={project.sceneStages?.[currentSceneContext.sceneId]}
                   onChangeStageData={handleUpdateSceneStage}
                   onClose={() => setShowTopDownStage(false)}
