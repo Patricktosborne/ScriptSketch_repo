@@ -149,6 +149,8 @@ function castActorShadow(
 function collectPropSegments(props: VectorElement[]): { ax: number; ay: number; bx: number; by: number }[] {
   const segs: { ax: number; ay: number; bx: number; by: number }[] = [];
   for (const el of props) {
+    // Only cast shadows from elements explicitly drawn with Cast Shadows enabled
+    if (!el.castShadow) continue;
     if (el.kind === 'fill') {
       const pts = el.points;
       if (pts.length < 3) continue;
@@ -165,7 +167,7 @@ function collectPropSegments(props: VectorElement[]): { ax: number; ay: number; 
     } else if (el.kind === 'stroke') {
       const pts = el.points;
       if (pts.length < 2) continue;
-      const step = Math.max(1, Math.floor(pts.length / 20));
+      const step = Math.max(1, Math.floor(pts.length / 24));
       for (let i = 0; i < pts.length - step; i += step) {
         segs.push({
           ax: pts[i].x,
@@ -290,9 +292,9 @@ export function renderStageLighting({
       castActorShadow(octx, pose.x, pose.y, actor.x, actor.y, actor.radius, lightHeight, 0.55, radius);
     }
 
-    // c) Drawn Props (table/furniture height -> height 0.38)
+    // c) Drawn Shadow-Casting Lines & Props (height 0.72 so drawn walls/props cast bold shadows)
     for (const seg of propSegs) {
-      castSegmentShadow(octx, pose.x, pose.y, seg.ax, seg.ay, seg.bx, seg.by, lightHeight, 0.38, radius);
+      castSegmentShadow(octx, pose.x, pose.y, seg.ax, seg.ay, seg.bx, seg.by, lightHeight, 0.72, radius);
     }
 
     octx.restore();

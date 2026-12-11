@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Circle,
+  Clapperboard,
   ClipboardPaste,
   Cloud,
   Copy,
@@ -116,6 +117,7 @@ import { RecycleBinModal } from './components/RecycleBinModal';
 import { PdfExportModal } from './components/PdfExportModal';
 import { ImageSequenceExportModal } from './components/ImageSequenceExportModal';
 import { EditExportModal } from './components/EditExportModal';
+import { MovieExportModal } from './components/MovieExportModal';
 import {
   MergeProjectModal,
   ProjectMergeStrategy,
@@ -509,6 +511,7 @@ export const App: React.FC = () => {
   const [showRecycleBin, setShowRecycleBin] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
   const [showImageSeqModal, setShowImageSeqModal] = useState(false);
+  const [showMovieExportModal, setShowMovieExportModal] = useState(false);
   const [showEditExportModal, setShowEditExportModal] = useState(false);
   const [editExportOptions, setEditExportOptions] = useState<EditTimelineExportOptions>(
     DEFAULT_EDIT_EXPORT_OPTIONS
@@ -3908,6 +3911,16 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                   style={{ justifyContent: 'flex-start' }}
                   onClick={() => {
                     setShowFileMenu(false);
+                    setShowMovieExportModal(true);
+                  }}
+                >
+                  <Clapperboard size={14} /> Export Movie (MP4 / WebM)...
+                </button>
+                <button
+                  className="ss-btn"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setShowFileMenu(false);
                     setShowEditExportModal(true);
                   }}
                 >
@@ -5030,7 +5043,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           className="ss-panel-bar"
           style={{
             position: 'fixed',
-            left: showTopDownStage && !showGridView ? topDownWidth + 20 : 12,
+            left: 12,
             top: '50%',
             transform: 'translateY(-50%)',
             zIndex: 47,
@@ -6355,6 +6368,15 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           initialOptions={editExportOptions}
           onExport={handleExportEditTimeline}
           onClose={() => setShowEditExportModal(false)}
+        />
+      )}
+
+      {/* TIMED MOVIE EXPORT MODAL (Full / Half Res, Scene & Sequence Selection) */}
+      {showMovieExportModal && (
+        <MovieExportModal
+          project={project}
+          onComplete={(msg) => showToast(msg)}
+          onClose={() => setShowMovieExportModal(false)}
         />
       )}
 

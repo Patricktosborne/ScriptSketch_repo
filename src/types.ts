@@ -70,6 +70,8 @@ export interface VectorStroke {
   /** Optional largest stroke width at maximum pen pressure */
   maxSize?: number;
   pressureEnabled: boolean;
+  /** Optional Top-Down Map flag: when true, this drawn stroke casts ray-cast shadows */
+  castShadow?: boolean;
 }
 
 export interface VectorFill {
@@ -88,6 +90,8 @@ export interface VectorFill {
     /** Optional second stop color; when omitted, fades to transparent */
     endColor?: string;
   };
+  /** Optional Top-Down Map flag: when true, this drawn fill casts ray-cast shadows */
+  castShadow?: boolean;
 }
 
 export type VectorElement = VectorStroke | VectorFill;

@@ -3,7 +3,6 @@ import { v4 as uuidv4 } from 'uuid';
 import {
   ImagePlus,
   Lightbulb,
-  Minus,
   Plus,
   Redo2,
   RotateCcw,
@@ -312,11 +311,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const [stageRotation, setStageRotation] = useState<number>(0);
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 500, h: 500 });
 
-  const [wallMode, setWallMode] = useState(false);
+  const [castShadows, setCastShadows] = useState(true);
   const [newCharName, setNewCharName] = useState('');
   const [showAddCharMenu, setShowAddCharMenu] = useState(false);
   const [draftElement, setDraftElement] = useState<VectorElement | null>(null);
-  const [draftWall, setDraftWall] = useState<StageWall | null>(null);
   const [selectedRefId, setSelectedRefId] = useState<string | null>(null);
   const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
   const [selectedLightId, setSelectedLightId] = useState<string | null>(null);
@@ -333,15 +331,6 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const addCharWrapRef = useRef<HTMLDivElement>(null);
   const spaceHeldRef = useRef(false);
-
-  // Auto-exit Wall mode when user picks a different main tool
-  const prevToolRef = useRef<ToolType>(tool);
-  useEffect(() => {
-    if (prevToolRef.current !== tool) {
-      prevToolRef.current = tool;
-      setWallMode(false);
-    }
-  }, [tool]);
 
   // Multi-touch state for iPad 2-finger pan, pinch-zoom & twist-rotate
   const touchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -372,7 +361,6 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space') spaceHeldRef.current = true;
       if (e.key === 'Escape') {
-        setWallMode(false);
         setSelectedCharId(null);
         setSelectedLightId(null);
         setSelectedRefId(null);
@@ -612,7 +600,6 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     }));
 
     const activeWalls: StageWall[] = [...(stage.walls || [])];
-    if (draftWall && draftWall.points.length >= 2) activeWalls.push(draftWall);
 
     const shadowActors = stage.characters.map((c) => {
       const pos = keyframe.characters[c.id] || { x: 0, y: 0, angle: Math.PI / 2 };
@@ -641,7 +628,6 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     stage.walls,
     stage.characters,
     stage.mapElements,
-    draftWall,
     draftElement,
     keyframe,
     viewportSize,
@@ -807,7 +793,6 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     setSelectedLightId(newLight.id);
     setSelectedCharId(null);
     setSelectedRefId(null);
-    setWallMode(false);
   };
 
   const handleUpdateLight = (lightId: string, patch: Partial<StageLight>, recordUndo = false) => {
@@ -911,7 +896,6 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       if (touchesRef.current.size === 2) {
         dragRef.current = null;
         setDraftElement(null);
-        setDraftWall(null);
         const pts = Array.from(touchesRef.current.values());
         pinchRef.current = {
           prevDist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
@@ -1149,33 +1133,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       }
     }
 
-    // 3. Dedicated WALL drawing tool (freehand or hold Shift for straight wall!)
-    if (wallMode) {
-      setSelectedRefId(null);
-      setSelectedCharId(null);
-      setSelectedLightId(null);
-      dragRef.current = {
-        kind: 'wall',
-        startClientX: e.clientX,
-        startClientY: e.clientY,
-        startPanX: stagePan.x,
-        startPanY: stagePan.y,
-        startRot: stageRotation,
-        startWorldX: pt.x,
-        startWorldY: pt.y,
-        offsetX: 0,
-        offsetY: 0,
-      };
-      setDraftWall({
-        id: `wall-${uuidv4().slice(0, 8)}`,
-        points: [pt, pt],
-        thickness: 8,
-        height: 0.85,
-      });
-      return;
-    }
-
-    // 4. Shared main tool actions on the endless stage (exact drawing plane parity!)
+    // 3. Shared main tool actions on the endless stage (exact drawing plane parity!)
     if (tool === 'pan') {
       dragRef.current = {
         kind: 'stage-pan',
@@ -1262,6 +1220,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         color,
         opacity: fillOpacity,
         points: [{ x: pt.x, y: pt.y }],
+        castShadow: castShadows,
         gradient:
           tool === 'gradient-lasso'
             ? {
@@ -1277,7 +1236,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       return;
     }
 
-    // Default: Pen / Charcoal drawing obeying pressure, pressure curve, min/max size, and smoothing!
+    // Default: Pen / Charcoal drawing obeying pressure, pressure curve, min/max size, smoothing & Shift straight lines!
     setSelectedRefId(null);
     setSelectedCharId(null);
     setSelectedLightId(null);
@@ -1288,6 +1247,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       startPanX: stagePan.x,
       startPanY: stagePan.y,
       startRot: stageRotation,
+      startWorldX: pt.x,
+      startWorldY: pt.y,
       offsetX: 0,
       offsetY: 0,
     };
@@ -1303,6 +1264,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       minSize: brushMinSize,
       maxSize: brushMaxSize,
       pressureEnabled,
+      castShadow: castShadows,
       points: [firstPt],
     };
     setDraftElement(newStroke);
@@ -1362,29 +1324,23 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       return;
     }
 
-    if (drag.kind === 'wall' && draftWall) {
-      if (e.shiftKey && drag.startWorldX !== undefined && drag.startWorldY !== undefined) {
-        // Hold Shift -> crisp straight wall segment!
-        setDraftWall({
-          ...draftWall,
-          points: [{ x: drag.startWorldX, y: drag.startWorldY }, pt],
-        });
-      } else {
-        const last = draftWall.points[draftWall.points.length - 1];
-        const minStep = 4 / Math.max(0.25, stageZoom);
-        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minStep) {
-          setDraftWall({ ...draftWall, points: [...draftWall.points, pt] });
-        }
-      }
-      return;
-    }
-
     if (drag.kind === 'pen' && draftElement && draftElement.kind === 'stroke') {
+      const rawP = e.pointerType === 'pen' ? Math.max(0.05, Math.min(1, e.pressure || 0.5)) : 0.5;
+      const mappedP = pressureEnabled ? evaluatePressureCurve(rawP, pressureCurve) : 0.5;
+      if (e.shiftKey && drag.startWorldX !== undefined && drag.startWorldY !== undefined) {
+        const firstP = draftElement.points[0]?.pressure ?? mappedP;
+        setDraftElement({
+          ...draftElement,
+          points: [
+            { x: drag.startWorldX, y: drag.startWorldY, pressure: firstP },
+            { x: pt.x, y: pt.y, pressure: mappedP },
+          ],
+        });
+        return;
+      }
       const last = draftElement.points[draftElement.points.length - 1];
       const minStep = 2.2 / Math.max(0.25, stageZoom);
       if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minStep) {
-        const rawP = e.pointerType === 'pen' ? Math.max(0.05, Math.min(1, e.pressure || 0.5)) : 0.5;
-        const mappedP = pressureEnabled ? evaluatePressureCurve(rawP, pressureCurve) : 0.5;
         setDraftElement({
           ...draftElement,
           points: [...draftElement.points, { x: pt.x, y: pt.y, pressure: mappedP }],
@@ -1560,24 +1516,6 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     const drag = dragRef.current;
     dragRef.current = null;
 
-    if (drag?.kind === 'wall' && draftWall) {
-      const pts = draftWall.points;
-      const totalLen = pts.reduce(
-        (acc, p, i) => (i === 0 ? 0 : acc + Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y)),
-        0
-      );
-      if (pts.length >= 2 && totalLen >= 6) {
-        pushStageUndo();
-        const curr = stageLatestRef.current;
-        onChangeStageData(sceneId, {
-          ...curr,
-          walls: [...(curr.walls || []), draftWall],
-        });
-      }
-      setDraftWall(null);
-      return;
-    }
-
     if ((drag?.kind === 'pen' || drag?.kind === 'lasso') && draftElement) {
       const curr = stageLatestRef.current;
       if (draftElement.kind === 'stroke' && draftElement.points.length >= 2) {
@@ -1743,15 +1681,14 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     (stage.walls?.length || 0) > 0 ||
     stage.mapStrokes.length > 0;
 
-  const stageCursor = wallMode
-    ? 'crosshair'
-    : tool === 'pan'
-    ? 'grab'
-    : tool === 'eraser'
-    ? 'cell'
-    : tool === 'select'
-    ? 'default'
-    : 'crosshair';
+  const stageCursor =
+    tool === 'pan'
+      ? 'grab'
+      : tool === 'eraser'
+      ? 'cell'
+      : tool === 'select'
+      ? 'default'
+      : 'crosshair';
 
   const worldTransform = `translate(${viewportSize.w / 2 + stagePan.x}, ${
     viewportSize.h / 2 + stagePan.y
@@ -1846,15 +1783,15 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             #{currentPanelIndexInProject + 1} · {isExplicit ? 'Keyframed' : 'Inherited'}
           </span>
 
-          {/* New WALL drawing tool (freehand or Shift for straight wall) */}
+          {/* Toggle whether newly drawn Pen/Charcoal/Lasso lines & shapes cast ray-cast shadows */}
           <button
             type="button"
-            className={`ss-btn ${wallMode ? 'ss-btn-active' : ''}`}
+            className={`ss-btn ${castShadows ? 'ss-btn-active' : ''}`}
             style={{ fontSize: 10, padding: '2px 7px' }}
-            onClick={() => setWallMode((v) => !v)}
-            title="Draw Shadow-Casting Walls (Freehand, or hold Shift for straight walls)"
+            onClick={() => setCastShadows((v) => !v)}
+            title="Toggle whether newly drawn lines & shapes cast shadows (hold Shift while drawing for straight lines)"
           >
-            <Minus size={11} strokeWidth={3} /> Wall
+            {castShadows ? 'Cast Shadows: ON' : 'Cast Shadows: OFF'}
           </button>
 
           {/* Add Point Light & Cone Light */}
@@ -2380,7 +2317,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             {/* 2. Legacy stage mapStrokes (backwards compatibility) */}
             {stage.mapStrokes.map((s) => renderLegacyStroke(s))}
 
-            {/* 3. Architectural Shadow-Casting Walls (solid dark wall, no centerline) */}
+            {/* 3. Legacy shadow-casting walls (backwards compatibility) */}
             {(stage.walls || []).map((w) => (
               <path
                 key={w.id}
@@ -2393,18 +2330,6 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                 style={{ pointerEvents: 'none' }}
               />
             ))}
-            {draftWall && draftWall.points.length >= 2 && (
-              <path
-                d={smoothPathD(draftWall.points, false)}
-                fill="none"
-                stroke="#181818"
-                strokeWidth={draftWall.thickness ?? 8}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                opacity={0.78}
-                style={{ pointerEvents: 'none' }}
-              />
-            )}
 
             {/* 4. Previous Panel Ghost Camera & Characters */}
             {prevKeyframe && (
