@@ -4573,14 +4573,29 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            gap: 8,
             fontSize: 9.5,
             color: '#9a9a9a',
           }}
         >
-          <span className="font-script" style={{ fontWeight: 700, letterSpacing: '0.04em' }}>
-            SCENE TIMELINE ({scenePanels.length} panel{scenePanels.length === 1 ? '' : 's'})
+          <span
+            className="font-script"
+            title={sceneLabel}
+            style={{
+              fontWeight: 700,
+              letterSpacing: '0.04em',
+              minWidth: 0,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            SCENE TIMELINE — <span style={{ color: '#e5e5e5' }}>{sceneLabel}</span>{' '}
+            <span style={{ color: '#8a8a8a', fontWeight: 500 }}>
+              ({scenePanels.length} panel{scenePanels.length === 1 ? '' : 's'})
+            </span>
           </span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
             {timelineSelectedIds.size >= 2 && onGroupShotPanels && (
               <button
                 type="button"
