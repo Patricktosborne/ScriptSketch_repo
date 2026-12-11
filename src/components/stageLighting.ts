@@ -6,6 +6,136 @@ export interface StageShadowActor {
   radius: number;
 }
 
+export interface ActorLightingResult {
+  /** Whether the scene has any active lights (when false, actor renders flat/unshaded) */
+  hasLights: boolean;
+  /** Total illumination reaching this actor (0 = deep shadow, 1+ = brightly lit) */
+  totalLight: number;
+  /** Primary (strongest) light hitting this actor */
+  keyLight?: { angleRad: number; color: string; strength: number };
+  /** Secondary / Rim light coming from a different angle (> 50° away from key) */
+  rimLight?: { angleRad: number; color: string; strength: number };
+}
+
+function segmentsIntersect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number
+): boolean {
+  const ccw = (p1x: number, p1y: number, p2x: number, p2y: number, p3x: number, p3y: number) =>
+    (p3y - p1y) * (p2x - p1x) > (p2y - p1y) * (p3x - p1x);
+  return (
+    ccw(ax, ay, cx, cy, dx, dy) !== ccw(bx, by, cx, cy, dx, dy) &&
+    ccw(ax, ay, bx, by, cx, cy) !== ccw(ax, ay, bx, by, dx, dy)
+  );
+}
+
+function angleDiffRad(a: number, b: number): number {
+  let d = ((a - b + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return Math.abs(d);
+}
+
+/**
+ * Approximates directional key, fill, and rim lighting hitting a character icon,
+ * including shadow occlusion by walls and shadow-casting drawn lines.
+ */
+export function computeActorLighting(
+  actorPos: { x: number; y: number },
+  lights: { light: StageLight; pose: StageLightPose }[],
+  walls: StageWall[],
+  props: VectorElement[]
+): ActorLightingResult {
+  if (lights.length === 0) {
+    return { hasLights: false, totalLight: 1 };
+  }
+
+  // Gather occluding segments (walls + shadow-casting props)
+  const occluders: { ax: number; ay: number; bx: number; by: number }[] = collectPropSegments(props);
+  for (const w of walls) {
+    for (let i = 0; i < w.points.length - 1; i++) {
+      occluders.push({
+        ax: w.points[i].x,
+        ay: w.points[i].y,
+        bx: w.points[i + 1].x,
+        by: w.points[i + 1].y,
+      });
+    }
+  }
+
+  const hits: { angleRad: number; color: string; strength: number }[] = [];
+  let totalLight = 0;
+
+  for (const { light, pose } of lights) {
+    const dx = pose.x - actorPos.x;
+    const dy = pose.y - actorPos.y;
+    const dist = Math.hypot(dx, dy);
+    const radius = Math.max(80, light.radius);
+    if (dist > radius) continue;
+
+    // Direction FROM actor TOWARD light (world radians)
+    const dirToLight = Math.atan2(dy, dx);
+    // Direction FROM light TOWARD actor
+    const dirFromLight = Math.atan2(-dy, -dx);
+
+    let angularFactor = 1;
+    if (light.kind === 'cone') {
+      const halfCone = (light.coneAngle ?? Math.PI / 3) * 0.5;
+      const diff = angleDiffRad(dirFromLight, pose.angle);
+      if (diff > halfCone) continue;
+      // Soft feather in outer 20% of cone
+      if (diff > halfCone * 0.8) {
+        angularFactor = Math.max(0, 1 - (diff - halfCone * 0.8) / (halfCone * 0.2));
+      }
+    } else if (light.kind === 'area') {
+      const fx = Math.cos(pose.angle);
+      const fy = Math.sin(pose.angle);
+      const fwdDist = -dx * fx + -dy * fy;
+      if (fwdDist < -12) continue; // behind softbox
+      const sideDist = Math.abs(-dx * -fy + -dy * fx);
+      const halfW = Math.max(20, (light.width ?? 140) * 0.5);
+      const maxSide = halfW + Math.max(0, fwdDist) * 0.48;
+      if (sideDist > maxSide) continue;
+    }
+
+    // Check wall/line occlusion between actor and light
+    let occluded = false;
+    if (dist > 14) {
+      for (const seg of occluders) {
+        if (segmentsIntersect(actorPos.x, actorPos.y, pose.x, pose.y, seg.ax, seg.ay, seg.bx, seg.by)) {
+          occluded = true;
+          break;
+        }
+      }
+    }
+
+    const falloff = Math.pow(Math.max(0, 1 - dist / radius), 1.25);
+    const strength = falloff * light.intensity * angularFactor * (occluded ? 0.08 : 1);
+    if (strength > 0.04) {
+      totalLight += strength;
+      hits.push({ angleRad: dirToLight, color: light.color, strength });
+    }
+  }
+
+  hits.sort((a, b) => b.strength - a.strength);
+  const keyLight = hits[0];
+  const rimLight = keyLight
+    ? hits.find((h) => h !== keyLight && angleDiffRad(h.angleRad, keyLight.angleRad) > 0.85)
+    : undefined;
+
+  return {
+    hasLights: true,
+    totalLight: Math.min(1.5, totalLight),
+    keyLight,
+    rimLight,
+  };
+}
+
 export interface StageLightingRenderParams {
   ctx: CanvasRenderingContext2D;
   offscreen: HTMLCanvasElement;

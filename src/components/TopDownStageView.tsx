@@ -43,7 +43,7 @@ import {
   smoothPolygonPoints,
   smoothStrokePoints,
 } from '../drawing/vectorRenderer';
-import { renderStageLighting } from './stageLighting';
+import { computeActorLighting, renderStageLighting } from './stageLighting';
 
 interface TopDownStageViewProps {
   sceneId: string;
@@ -1581,10 +1581,12 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       ctx.restore();
     }
 
-    // Characters + upright labels
+    // Characters + directional lighting approximation + upright labels
     for (const c of curr.characters) {
       const pos = keyframe.characters[c.id] || { x: 0, y: 0, angle: Math.PI / 2 };
       const col = getCharacterColor(c.name, characterColors) || c.color;
+      const lighting = computeActorLighting(pos, activeLights, curr.walls || [], offsetEls);
+
       ctx.save();
       ctx.translate(pos.x, pos.y);
       ctx.rotate(pos.angle);
@@ -1595,6 +1597,31 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       ctx.ellipse(0, 0, 10, 17, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+
+      // Approximate directional lighting on shoulders
+      if (lighting.hasLights) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 9.5, 16.5, 0, 0, Math.PI * 2);
+        ctx.clip();
+        if (lighting.keyLight) {
+          const la = lighting.keyLight.angleRad - pos.angle;
+          const gx = Math.cos(la) * 17;
+          const gy = Math.sin(la) * 17;
+          const sg = ctx.createLinearGradient(gx, gy, -gx, -gy);
+          sg.addColorStop(0, lighting.keyLight.color);
+          sg.addColorStop(0.45, 'rgba(0,0,0,0)');
+          sg.addColorStop(1, 'rgba(0,0,0,0.68)');
+          ctx.globalAlpha = Math.min(0.85, 0.35 + lighting.keyLight.strength * 0.55);
+          ctx.fillStyle = sg;
+          ctx.fillRect(-18, -18, 36, 36);
+        } else {
+          ctx.fillStyle = 'rgba(0,0,0,0.52)';
+          ctx.fillRect(-18, -18, 36, 36);
+        }
+        ctx.restore();
+      }
+
       ctx.fillStyle = col;
       ctx.beginPath();
       ctx.moveTo(10, -4);
@@ -1605,8 +1632,46 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       ctx.beginPath();
       ctx.arc(1, 0, 7.5, 0, Math.PI * 2);
       ctx.fill();
+
+      // Approximate directional key & rim lighting on head
+      if (lighting.hasLights) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(1, 0, 7.3, 0, Math.PI * 2);
+        ctx.clip();
+        if (lighting.keyLight) {
+          const la = lighting.keyLight.angleRad - pos.angle;
+          const gx = Math.cos(la) * 8;
+          const gy = Math.sin(la) * 8;
+          const hg = ctx.createLinearGradient(1 + gx, gy, 1 - gx, -gy);
+          hg.addColorStop(0, lighting.keyLight.color);
+          hg.addColorStop(0.42, 'rgba(255,255,255,0)');
+          hg.addColorStop(1, 'rgba(0,0,0,0.62)');
+          ctx.globalAlpha = Math.min(0.85, 0.35 + lighting.keyLight.strength * 0.55);
+          ctx.fillStyle = hg;
+          ctx.fillRect(-8, -8, 18, 16);
+        } else {
+          ctx.fillStyle = 'rgba(0,0,0,0.52)';
+          ctx.fillRect(-8, -8, 18, 16);
+        }
+        if (lighting.rimLight) {
+          const ra = lighting.rimLight.angleRad - pos.angle;
+          const rx = Math.cos(ra) * 8;
+          const ry = Math.sin(ra) * 8;
+          const rg = ctx.createLinearGradient(1 + rx, ry, 1 - rx * 0.2, -ry * 0.2);
+          rg.addColorStop(0, lighting.rimLight.color);
+          rg.addColorStop(0.45, 'rgba(255,255,255,0)');
+          ctx.globalAlpha = Math.min(0.75, lighting.rimLight.strength * 0.8);
+          ctx.fillStyle = rg;
+          ctx.fillRect(-8, -8, 18, 16);
+        }
+        ctx.restore();
+      }
+
       ctx.strokeStyle = '#141414';
       ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(1, 0, 7.5, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
 
@@ -3884,89 +3949,206 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               );
             })}
 
-            {/* 7. Scene Characters (rotate handle hidden unless selected; labels stay upright!) */}
-            {stage.characters.map((c) => {
-              const pos = keyframe.characters[c.id] || { x: 0, y: 0, angle: Math.PI / 2 };
-              const deg = (pos.angle * 180) / Math.PI;
-              const aimX = pos.x + Math.cos(pos.angle) * 26;
-              const aimY = pos.y + Math.sin(pos.angle) * 26;
-              const isSelected = selectedCharId === c.id;
-              const actorColor = getCharacterColor(c.name, characterColors) || c.color;
-              return (
-                <g key={c.id}>
-                  {isSelected && (
-                    <>
-                      <circle
-                        cx={pos.x}
-                        cy={pos.y}
-                        r={21}
-                        fill="none"
+            {/* 7. Scene Characters (with directional key & rim lighting approximation; rotate handle hidden unless selected) */}
+            {(() => {
+              const activeLightEntries = (stage.lights || []).map((light) => ({
+                light,
+                pose: keyframe.lights[light.id] || { x: 0, y: -110, angle: Math.PI / 2 },
+              }));
+              const offsetShadowProps =
+                activeLightEntries.length > 0
+                  ? (stage.mapElements || []).map((el) => {
+                      const off = keyframe.propOffsets[el.id];
+                      return off ? offsetVectorElement(el, off.dx, off.dy) : el;
+                    })
+                  : [];
+
+              return stage.characters.map((c) => {
+                const pos = keyframe.characters[c.id] || { x: 0, y: 0, angle: Math.PI / 2 };
+                const deg = (pos.angle * 180) / Math.PI;
+                const aimX = pos.x + Math.cos(pos.angle) * 26;
+                const aimY = pos.y + Math.sin(pos.angle) * 26;
+                const isSelected = selectedCharId === c.id;
+                const actorColor = getCharacterColor(c.name, characterColors) || c.color;
+                const lighting = computeActorLighting(
+                  pos,
+                  activeLightEntries,
+                  stage.walls || [],
+                  offsetShadowProps
+                );
+                const keyGradId = `actor-key-${c.id}`;
+                const rimGradId = `actor-rim-${c.id}`;
+                const keyAngleLocal = lighting.keyLight ? lighting.keyLight.angleRad - pos.angle : 0;
+                const rimAngleLocal = lighting.rimLight ? lighting.rimLight.angleRad - pos.angle : 0;
+                const kx1 = 50 + Math.cos(keyAngleLocal) * 52;
+                const ky1 = 50 + Math.sin(keyAngleLocal) * 52;
+                const kx2 = 50 - Math.cos(keyAngleLocal) * 52;
+                const ky2 = 50 - Math.sin(keyAngleLocal) * 52;
+                const rx1 = 50 + Math.cos(rimAngleLocal) * 52;
+                const ry1 = 50 + Math.sin(rimAngleLocal) * 52;
+                const rx2 = 50 - Math.cos(rimAngleLocal) * 20;
+                const ry2 = 50 - Math.sin(rimAngleLocal) * 20;
+
+                return (
+                  <g key={c.id}>
+                    {lighting.hasLights && (
+                      <defs>
+                        {lighting.keyLight && (
+                          <linearGradient
+                            id={keyGradId}
+                            x1={`${kx1.toFixed(1)}%`}
+                            y1={`${ky1.toFixed(1)}%`}
+                            x2={`${kx2.toFixed(1)}%`}
+                            y2={`${ky2.toFixed(1)}%`}
+                          >
+                            <stop
+                              offset="0%"
+                              stopColor={lighting.keyLight.color}
+                              stopOpacity={Math.min(0.68, lighting.keyLight.strength * 0.72)}
+                            />
+                            <stop offset="46%" stopColor="#000000" stopOpacity={0} />
+                            <stop
+                              offset="100%"
+                              stopColor="#000000"
+                              stopOpacity={Math.min(0.72, 0.44 + (1 - Math.min(1, lighting.totalLight)) * 0.28)}
+                            />
+                          </linearGradient>
+                        )}
+                        {lighting.rimLight && (
+                          <linearGradient
+                            id={rimGradId}
+                            x1={`${rx1.toFixed(1)}%`}
+                            y1={`${ry1.toFixed(1)}%`}
+                            x2={`${rx2.toFixed(1)}%`}
+                            y2={`${ry2.toFixed(1)}%`}
+                          >
+                            <stop
+                              offset="0%"
+                              stopColor={lighting.rimLight.color}
+                              stopOpacity={Math.min(0.72, lighting.rimLight.strength * 0.75)}
+                            />
+                            <stop offset="45%" stopColor={lighting.rimLight.color} stopOpacity={0} />
+                          </linearGradient>
+                        )}
+                      </defs>
+                    )}
+
+                    {isSelected && (
+                      <>
+                        <circle
+                          cx={pos.x}
+                          cy={pos.y}
+                          r={21}
+                          fill="none"
+                          stroke={actorColor}
+                          strokeWidth={1.4}
+                          strokeDasharray="3 3"
+                          opacity={0.85}
+                          style={{ pointerEvents: 'none' }}
+                        />
+                        <line
+                          x1={pos.x}
+                          y1={pos.y}
+                          x2={aimX}
+                          y2={aimY}
+                          stroke="#ffffff"
+                          strokeWidth={1.5}
+                          opacity={0.8}
+                        />
+                        <circle
+                          cx={aimX}
+                          cy={aimY}
+                          r={4.8}
+                          fill="#ffffff"
+                          stroke="#1a1a1a"
+                          strokeWidth={1.6}
+                          style={{ cursor: 'grab' }}
+                        />
+                      </>
+                    )}
+                    <g transform={`translate(${pos.x}, ${pos.y}) rotate(${deg})`} style={{ cursor: 'grab' }}>
+                      <ellipse
+                        cx={0}
+                        cy={0}
+                        rx={10}
+                        ry={17}
+                        fill="#1f1f1f"
                         stroke={actorColor}
-                        strokeWidth={1.4}
-                        strokeDasharray="3 3"
-                        opacity={0.85}
-                        style={{ pointerEvents: 'none' }}
+                        strokeWidth={2.4}
                       />
-                      <line
-                        x1={pos.x}
-                        y1={pos.y}
-                        x2={aimX}
-                        y2={aimY}
-                        stroke="#ffffff"
-                        strokeWidth={1.5}
-                        opacity={0.8}
-                      />
-                      <circle
-                        cx={aimX}
-                        cy={aimY}
-                        r={4.8}
-                        fill="#ffffff"
-                        stroke="#1a1a1a"
-                        strokeWidth={1.6}
-                        style={{ cursor: 'grab' }}
-                      />
-                    </>
-                  )}
-                  <g transform={`translate(${pos.x}, ${pos.y}) rotate(${deg})`} style={{ cursor: 'grab' }}>
-                    <ellipse
-                      cx={0}
-                      cy={0}
-                      rx={10}
-                      ry={17}
-                      fill="#1f1f1f"
-                      stroke={actorColor}
-                      strokeWidth={2.4}
-                    />
-                    <polygon points="10,-4 17,0 10,4" fill={actorColor} />
-                    <circle cx={1} cy={0} r={7.5} fill={actorColor} stroke="#141414" strokeWidth={1.5} />
-                  </g>
-                  <g
-                    transform={`translate(${pos.x}, ${pos.y}) rotate(${-stageRotation})`}
-                    style={{ pointerEvents: 'none' }}
-                  >
-                    <rect
-                      x={-Math.max(24, c.name.length * 3.6 + 8)}
-                      y={20}
-                      width={Math.max(48, c.name.length * 7.2 + 16)}
-                      height={16}
-                      rx={4}
-                      fill="rgba(22, 22, 22, 0.88)"
-                    />
-                    <text
-                      x={0}
-                      y={31}
-                      textAnchor="middle"
-                      fill={actorColor}
-                      fontSize={10}
-                      fontWeight={700}
-                      fontFamily="'Courier New', Courier, monospace"
+                      {lighting.hasLights && (
+                        <>
+                          <ellipse
+                            cx={0}
+                            cy={0}
+                            rx={9.2}
+                            ry={16.2}
+                            fill={lighting.keyLight ? `url(#${keyGradId})` : 'rgba(0,0,0,0.52)'}
+                            style={{ pointerEvents: 'none' }}
+                          />
+                          {lighting.rimLight && (
+                            <ellipse
+                              cx={0}
+                              cy={0}
+                              rx={9.2}
+                              ry={16.2}
+                              fill={`url(#${rimGradId})`}
+                              style={{ pointerEvents: 'none' }}
+                            />
+                          )}
+                        </>
+                      )}
+                      <polygon points="10,-4 17,0 10,4" fill={actorColor} />
+                      <circle cx={1} cy={0} r={7.5} fill={actorColor} stroke="#141414" strokeWidth={1.5} />
+                      {lighting.hasLights && (
+                        <>
+                          <circle
+                            cx={1}
+                            cy={0}
+                            r={6.9}
+                            fill={lighting.keyLight ? `url(#${keyGradId})` : 'rgba(0,0,0,0.52)'}
+                            style={{ pointerEvents: 'none' }}
+                          />
+                          {lighting.rimLight && (
+                            <circle
+                              cx={1}
+                              cy={0}
+                              r={6.9}
+                              fill={`url(#${rimGradId})`}
+                              style={{ pointerEvents: 'none' }}
+                            />
+                          )}
+                        </>
+                      )}
+                    </g>
+                    <g
+                      transform={`translate(${pos.x}, ${pos.y}) rotate(${-stageRotation})`}
+                      style={{ pointerEvents: 'none' }}
                     >
-                      {c.name}
-                    </text>
+                      <rect
+                        x={-Math.max(24, c.name.length * 3.6 + 8)}
+                        y={20}
+                        width={Math.max(48, c.name.length * 7.2 + 16)}
+                        height={16}
+                        rx={4}
+                        fill="rgba(22, 22, 22, 0.88)"
+                      />
+                      <text
+                        x={0}
+                        y={31}
+                        textAnchor="middle"
+                        fill={actorColor}
+                        fontSize={10}
+                        fontWeight={700}
+                        fontFamily="'Courier New', Courier, monospace"
+                      >
+                        {c.name}
+                      </text>
+                    </g>
                   </g>
-                </g>
-              );
-            })}
+                );
+              });
+            })()}
 
             {/* 8. Per-Scene Map Crop Box (defaults to square around all objects; dims outside by 20%) */}
             {effectiveCropBox && (
