@@ -13,8 +13,8 @@ export interface ActorLightingResult {
   totalLight: number;
   /** Primary (strongest) light hitting this actor */
   keyLight?: { angleRad: number; color: string; strength: number };
-  /** Secondary / Rim light coming from a different angle (> 50° away from key) */
-  rimLight?: { angleRad: number; color: string; strength: number };
+  /** Secondary / Rim light coming from a different angle or dedicated Rim fixture */
+  rimLight?: { angleRad: number; color: string; strength: number; brightEdge?: boolean };
 }
 
 function segmentsIntersect(
@@ -68,7 +68,8 @@ export function computeActorLighting(
     }
   }
 
-  const hits: { angleRad: number; color: string; strength: number }[] = [];
+  const keyHits: { angleRad: number; color: string; strength: number }[] = [];
+  const rimOnlyHits: { angleRad: number; color: string; strength: number }[] = [];
   let totalLight = 0;
 
   for (const { light, pose } of lights) {
@@ -98,7 +99,7 @@ export function computeActorLighting(
       const fwdDist = -dx * fx + -dy * fy;
       if (fwdDist < -12) continue; // behind softbox
       const sideDist = Math.abs(-dx * -fy + -dy * fx);
-      const halfW = Math.max(20, (light.width ?? 140) * 0.5);
+      const halfW = Math.max(10, (light.width ?? 140) * 0.5);
       const maxSide = halfW + Math.max(0, fwdDist) * 0.48;
       if (sideDist > maxSide) continue;
     }
@@ -114,19 +115,29 @@ export function computeActorLighting(
       }
     }
 
-    const falloff = Math.pow(Math.max(0, 1 - dist / radius), 1.25);
+    const falloff = Math.pow(Math.max(0, 1 - dist / radius), 1.15);
     const strength = falloff * light.intensity * angularFactor * (occluded ? 0.08 : 1);
     if (strength > 0.04) {
-      totalLight += strength;
-      hits.push({ angleRad: dirToLight, color: light.color, strength });
+      if (light.isRimOnly) {
+        rimOnlyHits.push({ angleRad: dirToLight, color: light.color, strength });
+      } else {
+        totalLight += strength;
+        keyHits.push({ angleRad: dirToLight, color: light.color, strength });
+      }
     }
   }
 
-  hits.sort((a, b) => b.strength - a.strength);
-  const keyLight = hits[0];
-  const rimLight = keyLight
-    ? hits.find((h) => h !== keyLight && angleDiffRad(h.angleRad, keyLight.angleRad) > 0.85)
-    : undefined;
+  keyHits.sort((a, b) => b.strength - a.strength);
+  rimOnlyHits.sort((a, b) => b.strength - a.strength);
+
+  const keyLight = keyHits[0];
+  let rimLight: { angleRad: number; color: string; strength: number; brightEdge?: boolean } | undefined;
+  if (rimOnlyHits.length > 0) {
+    rimLight = { ...rimOnlyHits[0], brightEdge: true };
+  } else if (keyLight) {
+    const secondary = keyHits.find((h) => h !== keyLight && angleDiffRad(h.angleRad, keyLight.angleRad) > 0.85);
+    if (secondary) rimLight = { ...secondary, brightEdge: false };
+  }
 
   return {
     hasLights: true,
@@ -412,7 +423,9 @@ export function renderStageLighting({
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, width * dpr, height * dpr);
 
-  if (lights.length === 0) {
+  // Dedicated Rim / Backlight fixtures only kiss character edges and do NOT cast floor light or floor shadows
+  const groundLights = lights.filter(({ light }) => !light.isRimOnly);
+  if (groundLights.length === 0) {
     ctx.restore();
     return;
   }
@@ -437,8 +450,8 @@ export function renderStageLighting({
   ctx.fillStyle = 'rgba(0, 0, 0, 0.50)';
   ctx.fillRect(0, 0, pw, ph);
 
-  // 2. For each light: build its shadowed beam on offscreen canvas, punch through darkness, then add color glow
-  for (const { light, pose } of lights) {
+  // 2. For each ground light: build its shadowed beam on offscreen canvas, punch through darkness, then add color glow
+  for (const { light, pose } of groundLights) {
     const { r, g, b } = hexToRgb(light.color);
     const radius = Math.max(80, light.radius);
     const intensity = Math.max(0.15, Math.min(1, light.intensity));

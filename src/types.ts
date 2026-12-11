@@ -432,6 +432,8 @@ export interface StageLight {
   width?: number;
   /** Physical emitter diameter in world units for 'point' & 'cone' lights (controls shadow softness / penumbra) */
   sourceSize?: number;
+  /** When true (Rim / Backlight), illuminates a bright crisp rim edge on characters without casting floor light or floor shadows */
+  isRimOnly?: boolean;
 }
 
 export interface StageWall {

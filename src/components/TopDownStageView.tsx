@@ -125,6 +125,7 @@ interface DpLightPreset {
   coneAngle?: number;
   width?: number;
   sourceSize?: number;
+  isRimOnly?: boolean;
 }
 
 const DP_LIGHT_PRESETS: DpLightPreset[] = [
@@ -188,14 +189,15 @@ const DP_LIGHT_PRESETS: DpLightPreset[] = [
   {
     id: 'rim',
     label: 'Rim / Backlight',
-    subtitle: 'Tight cool edge kicker',
+    subtitle: 'Bright character edge rim only',
     kind: 'cone',
-    color: '#93c5fd',
-    intensity: 0.85,
-    radius: 500,
+    color: '#bae6fd',
+    intensity: 0.95,
+    radius: 540,
     height: 1.05,
-    coneAngle: (34 * Math.PI) / 180,
-    sourceSize: 8,
+    coneAngle: (42 * Math.PI) / 180,
+    sourceSize: 6,
+    isRimOnly: true,
   },
   {
     id: 'tube',
@@ -229,6 +231,24 @@ function defaultInteriorSplinePoints(
       y: Math.round(start.y + dy * t + ny * curveOffset),
     };
   });
+}
+
+/** Build an SVG elliptical arc path centered at `centerAngleRad` for a crisp bright rim-light edge */
+function rimArcPath(
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  centerAngleRad: number,
+  halfSpanRad: number
+): string {
+  const a1 = centerAngleRad - halfSpanRad;
+  const a2 = centerAngleRad + halfSpanRad;
+  const x1 = cx + Math.cos(a1) * rx;
+  const y1 = cy + Math.sin(a1) * ry;
+  const x2 = cx + Math.cos(a2) * rx;
+  const y2 = cy + Math.sin(a2) * ry;
+  return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${rx} ${ry} 0 0 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
 }
 
 /** Compute a default square crop box centered around all objects in the scene */
@@ -1292,6 +1312,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       coneAngle: preset.coneAngle,
       width: preset.width,
       sourceSize: preset.sourceSize,
+      isRimOnly: preset.isRimOnly,
     };
 
     const nextKf: StageKeyframe = {
@@ -1721,15 +1742,49 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         }
         if (lighting.rimLight) {
           const ra = lighting.rimLight.angleRad - pos.angle;
-          const rx = Math.cos(ra) * 8;
-          const ry = Math.sin(ra) * 8;
-          const rg = ctx.createLinearGradient(1 + rx, ry, 1 - rx * 0.2, -ry * 0.2);
-          rg.addColorStop(0, lighting.rimLight.color);
-          rg.addColorStop(0.45, 'rgba(255,255,255,0)');
-          ctx.globalAlpha = Math.min(0.75, lighting.rimLight.strength * 0.8);
-          ctx.fillStyle = rg;
-          ctx.fillRect(-8, -8, 18, 16);
+          if (lighting.rimLight.brightEdge) {
+            ctx.globalAlpha = Math.min(1, 0.55 + lighting.rimLight.strength * 0.65);
+            ctx.strokeStyle = lighting.rimLight.color;
+            ctx.lineWidth = 2.4;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.arc(1, 0, 7.1, ra - 1.05, ra + 1.05);
+            ctx.stroke();
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.0;
+            ctx.beginPath();
+            ctx.arc(1, 0, 7.3, ra - 0.8, ra + 0.8);
+            ctx.stroke();
+          } else {
+            const rx = Math.cos(ra) * 8;
+            const ry = Math.sin(ra) * 8;
+            const rg = ctx.createLinearGradient(1 + rx, ry, 1 - rx * 0.2, -ry * 0.2);
+            rg.addColorStop(0, lighting.rimLight.color);
+            rg.addColorStop(0.45, 'rgba(255,255,255,0)');
+            ctx.globalAlpha = Math.min(0.75, lighting.rimLight.strength * 0.8);
+            ctx.fillStyle = rg;
+            ctx.fillRect(-8, -8, 18, 16);
+          }
         }
+        ctx.restore();
+      }
+
+      // Bright crisp shoulder rim edge for dedicated Rim / Backlight
+      if (lighting.hasLights && lighting.rimLight?.brightEdge) {
+        const ra = lighting.rimLight.angleRad - pos.angle;
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, 0.5 + lighting.rimLight.strength * 0.65);
+        ctx.strokeStyle = lighting.rimLight.color;
+        ctx.lineWidth = 2.6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 10.2, 17.2, 0, ra - 0.95, ra + 0.95);
+        ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 10.3, 17.3, 0, ra - 0.7, ra + 0.7);
+        ctx.stroke();
         ctx.restore();
       }
 
@@ -3974,6 +4029,27 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                 <g key={l.id}>
                   {isSel && (l.kind === 'cone' || l.kind === 'area') && (
                     <>
+                      {l.isRimOnly && l.kind === 'cone' && (
+                        (() => {
+                          const halfC = (l.coneAngle ?? (42 * Math.PI) / 180) * 0.5;
+                          const guideLen = Math.min(l.radius, 340);
+                          const lx1 = pose.x + Math.cos(pose.angle - halfC) * guideLen;
+                          const ly1 = pose.y + Math.sin(pose.angle - halfC) * guideLen;
+                          const rx1 = pose.x + Math.cos(pose.angle + halfC) * guideLen;
+                          const ry1 = pose.y + Math.sin(pose.angle + halfC) * guideLen;
+                          return (
+                            <path
+                              d={`M ${lx1} ${ly1} L ${pose.x} ${pose.y} L ${rx1} ${ry1}`}
+                              fill="none"
+                              stroke={l.color}
+                              strokeWidth={1}
+                              strokeDasharray="4 4"
+                              opacity={0.45}
+                              style={{ pointerEvents: 'none' }}
+                            />
+                          );
+                        })()
+                      )}
                       <line
                         x1={pose.x}
                         y1={pose.y}
@@ -4196,7 +4272,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                             fill={lighting.keyLight ? `url(#${keyGradId})` : 'rgba(0,0,0,0.52)'}
                             style={{ pointerEvents: 'none' }}
                           />
-                          {lighting.rimLight && (
+                          {lighting.rimLight && !lighting.rimLight.brightEdge && (
                             <ellipse
                               cx={0}
                               cy={0}
@@ -4205,6 +4281,28 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                               fill={`url(#${rimGradId})`}
                               style={{ pointerEvents: 'none' }}
                             />
+                          )}
+                          {lighting.rimLight?.brightEdge && (
+                            <>
+                              <path
+                                d={rimArcPath(0, 0, 10.2, 17.2, rimAngleLocal, 0.95)}
+                                fill="none"
+                                stroke={lighting.rimLight.color}
+                                strokeWidth={2.8}
+                                strokeLinecap="round"
+                                opacity={Math.min(1, 0.55 + lighting.rimLight.strength * 0.6)}
+                                style={{ pointerEvents: 'none' }}
+                              />
+                              <path
+                                d={rimArcPath(0, 0, 10.3, 17.3, rimAngleLocal, 0.7)}
+                                fill="none"
+                                stroke="#ffffff"
+                                strokeWidth={1.15}
+                                strokeLinecap="round"
+                                opacity={Math.min(0.95, 0.45 + lighting.rimLight.strength * 0.55)}
+                                style={{ pointerEvents: 'none' }}
+                              />
+                            </>
                           )}
                         </>
                       )}
@@ -4219,7 +4317,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                             fill={lighting.keyLight ? `url(#${keyGradId})` : 'rgba(0,0,0,0.52)'}
                             style={{ pointerEvents: 'none' }}
                           />
-                          {lighting.rimLight && (
+                          {lighting.rimLight && !lighting.rimLight.brightEdge && (
                             <circle
                               cx={1}
                               cy={0}
@@ -4227,6 +4325,28 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                               fill={`url(#${rimGradId})`}
                               style={{ pointerEvents: 'none' }}
                             />
+                          )}
+                          {lighting.rimLight?.brightEdge && (
+                            <>
+                              <path
+                                d={rimArcPath(1, 0, 7.3, 7.3, rimAngleLocal, 1.05)}
+                                fill="none"
+                                stroke={lighting.rimLight.color}
+                                strokeWidth={2.5}
+                                strokeLinecap="round"
+                                opacity={Math.min(1, 0.6 + lighting.rimLight.strength * 0.55)}
+                                style={{ pointerEvents: 'none' }}
+                              />
+                              <path
+                                d={rimArcPath(1, 0, 7.5, 7.5, rimAngleLocal, 0.78)}
+                                fill="none"
+                                stroke="#ffffff"
+                                strokeWidth={1.1}
+                                strokeLinecap="round"
+                                opacity={Math.min(0.98, 0.5 + lighting.rimLight.strength * 0.55)}
+                                style={{ pointerEvents: 'none' }}
+                              />
+                            </>
                           )}
                         </>
                       )}
