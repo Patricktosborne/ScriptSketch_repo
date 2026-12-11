@@ -3476,6 +3476,10 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                     stageData={project.sceneStages?.[currentSceneContext.sceneId]}
                     onChangeStageData={handleUpdateSceneStage}
                     onChangeCharacterColor={handleUpdateCharacterColor}
+                    onSelectPanelById={(pid) => {
+                      const idx = project.panels.findIndex((p) => p.id === pid);
+                      if (idx >= 0) goToPanel(idx);
+                    }}
                     onClose={() => setShowTopDownStage(false)}
                   />
                 </div>

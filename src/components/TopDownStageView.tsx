@@ -66,7 +66,42 @@ interface TopDownStageViewProps {
   onChangeStageData: (sceneId: string, next: SceneStageData) => void;
   /** Updates canonical character color project-wide (translates to Script, Draw, Grid, Pitch & all stages) */
   onChangeCharacterColor?: (characterName: string, nextColor: string) => void;
+  /** Jump to a panel in the scene when clicking a tick on the Map Mini Timeline */
+  onSelectPanelById?: (panelId: string) => void;
   onClose: () => void;
+}
+
+type TimelineTrack = 'camera' | 'characters' | 'props';
+
+interface ResolvedStagePose {
+  camera: StageCameraPose;
+  characters: Record<string, { x: number; y: number; angle: number }>;
+  lights: Record<string, StageLightPose>;
+  propOffsets: Record<string, { dx: number; dy: number }>;
+}
+
+function offsetVectorElement(el: VectorElement, dx: number, dy: number): VectorElement {
+  if (!dx && !dy) return el;
+  if (el.kind === 'stroke') {
+    return {
+      ...el,
+      points: el.points.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })),
+    };
+  }
+  return {
+    ...el,
+    points: el.points.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+    polygons: el.polygons?.map((poly) => poly.map((p) => ({ x: p.x + dx, y: p.y + dy }))),
+    gradient: el.gradient
+      ? {
+          ...el.gradient,
+          x1: el.gradient.x1 + dx,
+          y1: el.gradient.y1 + dy,
+          x2: el.gradient.x2 + dx,
+          y2: el.gradient.y2 + dy,
+        }
+      : undefined,
+  };
 }
 
 const PAPER_BG = '#808080'; // 50% neutral grey endless stage surface
@@ -127,48 +162,61 @@ function buildDefaultStage(
   };
 }
 
-function resolveKeyframeForPanel(
+function resolvePoseAtIndex(
   stage: SceneStageData,
   scenePanels: StoryboardPanel[],
-  panelId: string
-): { keyframe: StageKeyframe; isExplicit: boolean; prevKeyframe: StageKeyframe | null } {
-  const idx = scenePanels.findIndex((p) => p.id === panelId);
-  const direct = stage.keyframes[panelId];
+  idx: number
+): ResolvedStagePose {
+  const defaultCamera: StageCameraPose = {
+    x: 0,
+    y: 120,
+    angle: -Math.PI / 2,
+    fov: (52 * Math.PI) / 180,
+  };
 
-  let prevKeyframe: StageKeyframe | null = null;
-  for (let i = idx - 1; i >= 0; i--) {
+  let camera: StageCameraPose | undefined;
+  const characters: Record<string, { x: number; y: number; angle: number }> = {};
+  const lights: Record<string, StageLightPose> = {};
+  const propOffsets: Record<string, { dx: number; dy: number }> = {};
+
+  const maxI = idx >= 0 ? idx : scenePanels.length - 1;
+  for (let i = maxI; i >= 0; i--) {
     const kf = stage.keyframes[scenePanels[i].id];
-    if (kf) {
-      prevKeyframe = kf;
-      break;
+    if (!kf) continue;
+    if (!camera && kf.camera) camera = { ...kf.camera };
+    if (kf.characters) {
+      for (const [cid, pos] of Object.entries(kf.characters)) {
+        if (!characters[cid]) characters[cid] = { ...pos };
+      }
+    }
+    if (kf.lights) {
+      for (const [lid, pos] of Object.entries(kf.lights)) {
+        if (!lights[lid]) lights[lid] = { ...pos };
+      }
+    }
+    if (kf.propOffsets) {
+      for (const [pid, off] of Object.entries(kf.propOffsets)) {
+        if (!propOffsets[pid]) propOffsets[pid] = { ...off };
+      }
     }
   }
 
-  let effective: StageKeyframe | null = direct || prevKeyframe;
-  if (!effective) {
-    const anyKey = Object.keys(stage.keyframes)[0];
-    effective = anyKey ? stage.keyframes[anyKey] : null;
-  }
-  if (!effective) {
-    effective = {
-      camera: { x: 0, y: 120, angle: -Math.PI / 2, fov: (52 * Math.PI) / 180 },
-      characters: {},
-      lights: {},
-    };
+  // Fallback to any existing keyframe if current panel precedes first key
+  if (!camera) {
+    for (const kf of Object.values(stage.keyframes)) {
+      if (kf.camera) {
+        camera = { ...kf.camera };
+        break;
+      }
+    }
   }
 
-  const characters: Record<string, { x: number; y: number; angle: number }> = {
-    ...effective.characters,
-  };
   stage.characters.forEach((c, i) => {
     if (!characters[c.id]) {
       characters[c.id] = { x: -80 + i * 64, y: -40, angle: Math.PI / 2 };
     }
   });
 
-  const lights: Record<string, StageLightPose> = {
-    ...(effective.lights || {}),
-  };
   (stage.lights || []).forEach((l, i) => {
     if (!lights[l.id]) {
       lights[l.id] = { x: -90 + i * 70, y: -110, angle: Math.PI / 2 };
@@ -176,12 +224,42 @@ function resolveKeyframeForPanel(
   });
 
   return {
-    keyframe: {
-      camera: { ...effective.camera },
-      characters,
-      lights,
-    },
-    isExplicit: Boolean(direct),
+    camera: camera || defaultCamera,
+    characters,
+    lights,
+    propOffsets,
+  };
+}
+
+function resolveKeyframeForPanel(
+  stage: SceneStageData,
+  scenePanels: StoryboardPanel[],
+  panelId: string
+): { keyframe: ResolvedStagePose; isExplicit: boolean; prevKeyframe: ResolvedStagePose | null } {
+  const idx = scenePanels.findIndex((p) => p.id === panelId);
+  const direct = stage.keyframes[panelId];
+  const hasAnyDirectKey = Boolean(
+    direct &&
+      (direct.camera ||
+        (direct.characters && Object.keys(direct.characters).length > 0) ||
+        (direct.lights && Object.keys(direct.lights).length > 0) ||
+        (direct.propOffsets && Object.keys(direct.propOffsets).length > 0))
+  );
+
+  let prevKeyframe: ResolvedStagePose | null = null;
+  if (idx > 0) {
+    // Only show ghost if there is at least one keyframe strictly before this panel
+    const hasPrevKey = scenePanels
+      .slice(0, idx)
+      .some((p) => Boolean(stage.keyframes[p.id]));
+    if (hasPrevKey) {
+      prevKeyframe = resolvePoseAtIndex(stage, scenePanels, idx - 1);
+    }
+  }
+
+  return {
+    keyframe: resolvePoseAtIndex(stage, scenePanels, idx),
+    isExplicit: hasAnyDirectKey,
     prevKeyframe,
   };
 }
@@ -303,6 +381,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   stageData,
   onChangeStageData,
   onChangeCharacterColor,
+  onSelectPanelById,
   onClose,
 }) => {
   // Endless stage viewport: pan (screen px), zoom, and rotation (degrees)
@@ -318,6 +397,15 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const [selectedRefId, setSelectedRefId] = useState<string | null>(null);
   const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
   const [selectedLightId, setSelectedLightId] = useState<string | null>(null);
+  const [selectedTimelineKey, setSelectedTimelineKey] = useState<{
+    track: TimelineTrack;
+    panelId: string;
+  } | null>(null);
+  const [draggingTimelineKey, setDraggingTimelineKey] = useState<{
+    track: TimelineTrack;
+    fromPanelId: string;
+    hoverPanelId: string;
+  } | null>(null);
   const [isPointerInside, setIsPointerInside] = useState(false);
   const [undoStack, setUndoStack] = useState<SceneStageData[]>([]);
   const [redoStack, setRedoStack] = useState<SceneStageData[]>([]);
@@ -569,13 +657,16 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     ctx.rotate((stageRotation * Math.PI) / 180);
     ctx.scale(stageZoom, stageZoom);
 
-    const elements: VectorElement[] = [...(stage.mapElements || [])];
+    const elements: VectorElement[] = (stage.mapElements || []).map((el) => {
+      const off = keyframe.propOffsets[el.id];
+      return off ? offsetVectorElement(el, off.dx, off.dy) : el;
+    });
     if (draftElement) elements.push(draftElement);
     if (elements.length > 0) {
       drawVectorElements(ctx, elements);
     }
     ctx.restore();
-  }, [stage.mapElements, draftElement, viewportSize, stagePan, stageZoom, stageRotation]);
+  }, [stage.mapElements, draftElement, keyframe.propOffsets, viewportSize, stagePan, stageZoom, stageRotation]);
 
   // Render HiDPI Real-Time 2D Ray-Cast Lighting & Shadows Canvas
   useEffect(() => {
@@ -606,7 +697,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       return { x: pos.x, y: pos.y, radius: 13 };
     });
 
-    const shadowProps: VectorElement[] = [...(stage.mapElements || [])];
+    const shadowProps: VectorElement[] = (stage.mapElements || []).map((el) => {
+      const off = keyframe.propOffsets[el.id];
+      return off ? offsetVectorElement(el, off.dx, off.dy) : el;
+    });
     if (draftElement) shadowProps.push(draftElement);
 
     renderStageLighting({
@@ -651,11 +745,13 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       | 'ref-move'
       | 'ref-scale'
       | 'ref-rotate'
+      | 'prop-move'
       | 'stage-pan'
       | 'stage-rotate';
     charId?: string;
     lightId?: string;
     refId?: string;
+    propId?: string;
     startClientX: number;
     startClientY: number;
     startPanX: number;
@@ -671,16 +767,129 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     origDist?: number;
   } | null>(null);
 
-  const commitKeyframe = (nextKf: StageKeyframe) => {
+  const commitTrackPatch = (patch: Partial<StageKeyframe>, targetPanelId = currentPanel.id) => {
     const curr = stageLatestRef.current;
+    const prevKf = curr.keyframes[targetPanelId] || {};
     onChangeStageData(sceneId, {
       ...curr,
       keyframes: {
         ...curr.keyframes,
-        [currentPanel.id]: nextKf,
+        [targetPanelId]: {
+          ...prevKf,
+          ...patch,
+        },
       },
     });
   };
+
+  const handleSetMapForWholeScene = () => {
+    const firstPanelId = scenePanels[0]?.id;
+    if (!firstPanelId) return;
+    pushStageUndo();
+    const curr = stageLatestRef.current;
+    const sceneKeyframe: StageKeyframe = {
+      camera: { ...keyframe.camera },
+      characters: { ...keyframe.characters },
+      lights: { ...keyframe.lights },
+      propOffsets:
+        Object.keys(keyframe.propOffsets).length > 0 ? { ...keyframe.propOffsets } : undefined,
+    };
+    onChangeStageData(sceneId, {
+      ...curr,
+      keyframes: {
+        [firstPanelId]: sceneKeyframe,
+      },
+    });
+    setSelectedTimelineKey(null);
+  };
+
+  const handleDeleteTimelineKey = (track: TimelineTrack, panelId: string) => {
+    const curr = stageLatestRef.current;
+    const kf = curr.keyframes[panelId];
+    if (!kf) return;
+    pushStageUndo();
+    const nextKf: StageKeyframe = { ...kf };
+    if (track === 'camera') delete nextKf.camera;
+    else if (track === 'characters') delete nextKf.characters;
+    else if (track === 'props') delete nextKf.propOffsets;
+
+    const hasRemaining =
+      Boolean(nextKf.camera) ||
+      Boolean(nextKf.characters && Object.keys(nextKf.characters).length > 0) ||
+      Boolean(nextKf.lights && Object.keys(nextKf.lights).length > 0) ||
+      Boolean(nextKf.propOffsets && Object.keys(nextKf.propOffsets).length > 0);
+
+    const nextKfs = { ...curr.keyframes };
+    if (hasRemaining) nextKfs[panelId] = nextKf;
+    else delete nextKfs[panelId];
+
+    onChangeStageData(sceneId, { ...curr, keyframes: nextKfs });
+    setSelectedTimelineKey((sel) =>
+      sel && sel.track === track && sel.panelId === panelId ? null : sel
+    );
+  };
+
+  const handleMoveTimelineKey = (
+    track: TimelineTrack,
+    fromPanelId: string,
+    toPanelId: string
+  ) => {
+    if (fromPanelId === toPanelId) return;
+    const curr = stageLatestRef.current;
+    const src = curr.keyframes[fromPanelId];
+    if (!src) return;
+    pushStageUndo();
+
+    const nextSrc: StageKeyframe = { ...src };
+    const nextDst: StageKeyframe = { ...(curr.keyframes[toPanelId] || {}) };
+
+    if (track === 'camera' && src.camera) {
+      nextDst.camera = { ...src.camera };
+      delete nextSrc.camera;
+    } else if (track === 'characters' && src.characters) {
+      nextDst.characters = { ...(nextDst.characters || {}), ...src.characters };
+      delete nextSrc.characters;
+    } else if (track === 'props' && src.propOffsets) {
+      nextDst.propOffsets = { ...(nextDst.propOffsets || {}), ...src.propOffsets };
+      delete nextSrc.propOffsets;
+    } else {
+      return;
+    }
+
+    const srcHasRemaining =
+      Boolean(nextSrc.camera) ||
+      Boolean(nextSrc.characters && Object.keys(nextSrc.characters).length > 0) ||
+      Boolean(nextSrc.lights && Object.keys(nextSrc.lights).length > 0) ||
+      Boolean(nextSrc.propOffsets && Object.keys(nextSrc.propOffsets).length > 0);
+
+    const nextKfs = { ...curr.keyframes, [toPanelId]: nextDst };
+    if (srcHasRemaining) nextKfs[fromPanelId] = nextSrc;
+    else delete nextKfs[fromPanelId];
+
+    onChangeStageData(sceneId, { ...curr, keyframes: nextKfs });
+    setSelectedTimelineKey({ track, panelId: toPanelId });
+  };
+
+  // Delete selected timeline key with Delete / Backspace while hovering over Map
+  useEffect(() => {
+    if (!selectedTimelineKey) return;
+    const onDelKey = (e: KeyboardEvent) => {
+      if (!isPointerInside) return;
+      if (
+        document.activeElement?.tagName === 'INPUT' ||
+        document.activeElement?.tagName === 'TEXTAREA'
+      ) {
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        e.stopPropagation();
+        handleDeleteTimelineKey(selectedTimelineKey.track, selectedTimelineKey.panelId);
+      }
+    };
+    window.addEventListener('keydown', onDelKey, true);
+    return () => window.removeEventListener('keydown', onDelKey, true);
+  }, [selectedTimelineKey, isPointerInside, sceneId]);
 
   const handleClearCurrentKeyframe = () => {
     pushStageUndo();
@@ -1149,13 +1358,17 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     }
 
     if (tool === 'select') {
+      // Hit-test reference images first (accounting for keyed propOffsets)
       for (let i = refs.length - 1; i >= 0; i--) {
         const r = refs[i];
+        const rOff = keyframe.propOffsets[r.id] || { dx: 0, dy: 0 };
+        const rx = r.x + rOff.dx;
+        const ry = r.y + rOff.dy;
         const rad = (r.rotation * Math.PI) / 180;
         const cos = Math.cos(rad);
         const sin = Math.sin(rad);
-        const dx = pt.x - r.x;
-        const dy = pt.y - r.y;
+        const dx = pt.x - rx;
+        const dy = pt.y - ry;
         const lx = dx * cos + dy * sin;
         const ly = -dx * sin + dy * cos;
         if (Math.abs(lx) <= r.width / 2 && Math.abs(ly) <= r.height / 2) {
@@ -1170,12 +1383,42 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             startPanX: stagePan.x,
             startPanY: stagePan.y,
             startRot: stageRotation,
-            offsetX: r.x - pt.x,
-            offsetY: r.y - pt.y,
+            startWorldX: pt.x,
+            startWorldY: pt.y,
+            offsetX: rOff.dx,
+            offsetY: rOff.dy,
           };
           return;
         }
       }
+
+      // Hit-test drawn props (mapElements) so props can be moved & keyframed on the PROP track!
+      const offsetEls = (stage.mapElements || []).map((el) => {
+        const off = keyframe.propOffsets[el.id];
+        return off ? offsetVectorElement(el, off.dx, off.dy) : el;
+      });
+      const hitPropId = hitTestVectorElement(offsetEls, pt.x, pt.y, 14 * hitScale);
+      if (hitPropId) {
+        const curOff = keyframe.propOffsets[hitPropId] || { dx: 0, dy: 0 };
+        setSelectedRefId(null);
+        setSelectedCharId(null);
+        setSelectedLightId(null);
+        dragRef.current = {
+          kind: 'prop-move',
+          propId: hitPropId,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startPanX: stagePan.x,
+          startPanY: stagePan.y,
+          startRot: stageRotation,
+          startWorldX: pt.x,
+          startWorldY: pt.y,
+          offsetX: curOff.dx,
+          offsetY: curOff.dy,
+        };
+        return;
+      }
+
       setSelectedRefId(null);
       setSelectedCharId(null);
       setSelectedLightId(null);
@@ -1374,14 +1617,35 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       return;
     }
 
-    if (drag.kind === 'ref-move' && drag.refId) {
+    if (drag.kind === 'ref-move' && drag.refId && drag.startWorldX !== undefined && drag.startWorldY !== undefined) {
       if (!dragUndoPushedRef.current) {
         pushStageUndo();
         dragUndoPushedRef.current = true;
       }
-      updateRefImage(drag.refId, {
-        x: Math.round(pt.x + drag.offsetX),
-        y: Math.round(pt.y + drag.offsetY),
+      const nextDx = Math.round(drag.offsetX + (pt.x - drag.startWorldX));
+      const nextDy = Math.round(drag.offsetY + (pt.y - drag.startWorldY));
+      const prevProps = stageLatestRef.current.keyframes[currentPanel.id]?.propOffsets || {};
+      commitTrackPatch({
+        propOffsets: {
+          ...prevProps,
+          [drag.refId]: { dx: nextDx, dy: nextDy },
+        },
+      });
+      return;
+    }
+    if (drag.kind === 'prop-move' && drag.propId && drag.startWorldX !== undefined && drag.startWorldY !== undefined) {
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
+      const nextDx = Math.round(drag.offsetX + (pt.x - drag.startWorldX));
+      const nextDy = Math.round(drag.offsetY + (pt.y - drag.startWorldY));
+      const prevProps = stageLatestRef.current.keyframes[currentPanel.id]?.propOffsets || {};
+      commitTrackPatch({
+        propOffsets: {
+          ...prevProps,
+          [drag.propId]: { dx: nextDx, dy: nextDy },
+        },
       });
       return;
     }
@@ -1417,11 +1681,11 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         pushStageUndo();
         dragUndoPushedRef.current = true;
       }
-      const prev = keyframe.lights?.[drag.lightId] || { x: 0, y: -110, angle: Math.PI / 2 };
-      commitKeyframe({
-        ...keyframe,
+      const prev = keyframe.lights[drag.lightId] || { x: 0, y: -110, angle: Math.PI / 2 };
+      const existingLights = stageLatestRef.current.keyframes[currentPanel.id]?.lights || {};
+      commitTrackPatch({
         lights: {
-          ...(keyframe.lights || {}),
+          ...existingLights,
           [drag.lightId]: {
             ...prev,
             x: Math.round(pt.x + drag.offsetX),
@@ -1436,12 +1700,12 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         pushStageUndo();
         dragUndoPushedRef.current = true;
       }
-      const prev = keyframe.lights?.[drag.lightId] || { x: 0, y: -110, angle: Math.PI / 2 };
+      const prev = keyframe.lights[drag.lightId] || { x: 0, y: -110, angle: Math.PI / 2 };
       const angle = Math.atan2(pt.y - prev.y, pt.x - prev.x);
-      commitKeyframe({
-        ...keyframe,
+      const existingLights = stageLatestRef.current.keyframes[currentPanel.id]?.lights || {};
+      commitTrackPatch({
         lights: {
-          ...(keyframe.lights || {}),
+          ...existingLights,
           [drag.lightId]: { ...prev, angle },
         },
       });
@@ -1453,8 +1717,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         pushStageUndo();
         dragUndoPushedRef.current = true;
       }
-      commitKeyframe({
-        ...keyframe,
+      commitTrackPatch({
         camera: {
           ...keyframe.camera,
           x: Math.round(pt.x + drag.offsetX),
@@ -1469,7 +1732,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         dragUndoPushedRef.current = true;
       }
       const angle = Math.atan2(pt.y - keyframe.camera.y, pt.x - keyframe.camera.x);
-      commitKeyframe({ ...keyframe, camera: { ...keyframe.camera, angle } });
+      commitTrackPatch({ camera: { ...keyframe.camera, angle } });
       return;
     }
     if (drag.kind === 'char' && drag.charId) {
@@ -1478,10 +1741,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         dragUndoPushedRef.current = true;
       }
       const prev = keyframe.characters[drag.charId] || { x: 0, y: 0, angle: Math.PI / 2 };
-      commitKeyframe({
-        ...keyframe,
+      const existingChars = stageLatestRef.current.keyframes[currentPanel.id]?.characters || {};
+      commitTrackPatch({
         characters: {
-          ...keyframe.characters,
+          ...existingChars,
           [drag.charId]: {
             ...prev,
             x: Math.round(pt.x + drag.offsetX),
@@ -1498,10 +1761,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       }
       const prev = keyframe.characters[drag.charId] || { x: 0, y: 0, angle: Math.PI / 2 };
       const angle = Math.atan2(pt.y - prev.y, pt.x - prev.x);
-      commitKeyframe({
-        ...keyframe,
+      const existingChars = stageLatestRef.current.keyframes[currentPanel.id]?.characters || {};
+      commitTrackPatch({
         characters: {
-          ...keyframe.characters,
+          ...existingChars,
           [drag.charId]: { ...prev, angle },
         },
       });
@@ -1868,11 +2131,21 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               onPointerDown={() => pushStageUndo()}
               onChange={(e) => {
                 const rad = (Number(e.target.value) * Math.PI) / 180;
-                commitKeyframe({ ...keyframe, camera: { ...keyframe.camera, fov: rad } });
+                commitTrackPatch({ camera: { ...keyframe.camera, fov: rad } });
               }}
               style={{ width: 52 }}
             />
           </label>
+
+          <button
+            type="button"
+            className="ss-btn"
+            style={{ fontSize: 10, padding: '2px 7px', color: '#fde047' }}
+            onClick={handleSetMapForWholeScene}
+            title="Apply this map layout (camera, characters, lights & props) to the entire scene"
+          >
+            Set for Scene
+          </button>
 
           {/* Compact Rotate & Reset View controls */}
           <button
@@ -2239,13 +2512,14 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           }}
         >
           <g transform={worldTransform}>
-            {/* 1. Reference Images */}
+            {/* 1. Reference Images (with keyed propOffsets applied) */}
             {(stage.referenceImages || []).map((r) => {
               const isSel = selectedRefId === r.id;
+              const rOff = keyframe.propOffsets[r.id] || { dx: 0, dy: 0 };
               return (
                 <g
                   key={r.id}
-                  transform={`translate(${r.x}, ${r.y}) rotate(${r.rotation})`}
+                  transform={`translate(${r.x + rOff.dx}, ${r.y + rOff.dy}) rotate(${r.rotation})`}
                   style={{ cursor: tool === 'select' ? 'move' : stageCursor }}
                 >
                   <image
@@ -2520,6 +2794,237 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             })}
           </g>
         </svg>
+      </div>
+
+      {/* Mini Scene Keyframe Timeline (panel ticks + movable & deletable CAM / CHAR / PROP keys) */}
+      <div
+        style={{
+          background: '#202020',
+          borderTop: '1px solid rgba(255,255,255,0.1)',
+          padding: '5px 8px 6px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 3,
+        }}
+        onPointerUp={() => {
+          if (draggingTimelineKey) {
+            handleMoveTimelineKey(
+              draggingTimelineKey.track,
+              draggingTimelineKey.fromPanelId,
+              draggingTimelineKey.hoverPanelId
+            );
+            setDraggingTimelineKey(null);
+          }
+        }}
+        onPointerLeave={() => {
+          if (draggingTimelineKey) setDraggingTimelineKey(null);
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            fontSize: 9.5,
+            color: '#9a9a9a',
+          }}
+        >
+          <span className="font-script" style={{ fontWeight: 700, letterSpacing: '0.04em' }}>
+            SCENE TIMELINE ({scenePanels.length} panel{scenePanels.length === 1 ? '' : 's'})
+          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {selectedTimelineKey && (
+              <button
+                type="button"
+                className="ss-btn"
+                style={{ fontSize: 9.5, padding: '1px 6px', color: '#f87171' }}
+                onClick={() =>
+                  handleDeleteTimelineKey(selectedTimelineKey.track, selectedTimelineKey.panelId)
+                }
+                title="Delete selected keyframe (or press Delete / right-click key)"
+              >
+                <Trash2 size={10} /> Delete Key
+              </button>
+            )}
+            <span style={{ fontSize: 9, color: '#7a7a7a' }}>
+              Drag ◆ to move · Right-click ◆ to delete
+            </span>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'stretch', gap: 4 }}>
+          {/* Track Labels */}
+          <div
+            className="font-script"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              width: 34,
+              flexShrink: 0,
+              paddingTop: 13,
+              fontSize: 8.5,
+              fontWeight: 700,
+              lineHeight: '14px',
+            }}
+          >
+            <span style={{ color: '#38bdf8' }}>CAM</span>
+            <span style={{ color: '#fbbf24' }}>CHAR</span>
+            <span style={{ color: '#4ade80' }}>PROP</span>
+          </div>
+
+          {/* Scrollable Panel Tick Grid */}
+          <div
+            style={{
+              flex: 1,
+              overflowX: 'auto',
+              display: 'flex',
+              alignItems: 'stretch',
+              background: '#171717',
+              borderRadius: 5,
+              border: '1px solid rgba(255,255,255,0.07)',
+              padding: '2px 4px',
+            }}
+          >
+            {scenePanels.map((sp, localIdx) => {
+              const isCur = sp.id === currentPanel.id;
+              const kf = stage.keyframes[sp.id];
+              const hasCam = Boolean(kf?.camera);
+              const hasChar = Boolean(kf?.characters && Object.keys(kf.characters).length > 0);
+              const hasProp = Boolean(kf?.propOffsets && Object.keys(kf.propOffsets).length > 0);
+              const isDropTarget =
+                draggingTimelineKey && draggingTimelineKey.hoverPanelId === sp.id;
+
+              const tracks: { track: TimelineTrack; hasKey: boolean; color: string }[] = [
+                { track: 'camera', hasKey: hasCam, color: '#38bdf8' },
+                { track: 'characters', hasKey: hasChar, color: '#fbbf24' },
+                { track: 'props', hasKey: hasProp, color: '#4ade80' },
+              ];
+
+              return (
+                <div
+                  key={sp.id}
+                  onPointerEnter={() => {
+                    if (draggingTimelineKey) {
+                      setDraggingTimelineKey((d) => (d ? { ...d, hoverPanelId: sp.id } : null));
+                    }
+                  }}
+                  style={{
+                    minWidth: 20,
+                    flex: scenePanels.length <= 18 ? 1 : '0 0 22px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    borderRight: '1px solid rgba(255,255,255,0.05)',
+                    background: isDropTarget
+                      ? 'rgba(255,255,255,0.14)'
+                      : isCur
+                      ? 'rgba(56,189,248,0.14)'
+                      : 'transparent',
+                    borderRadius: isCur ? 3 : 0,
+                  }}
+                >
+                  {/* Panel Tick Header (click to jump to panel) */}
+                  <button
+                    type="button"
+                    onClick={() => onSelectPanelById?.(sp.id)}
+                    title={`Jump to Scene Panel ${localIdx + 1}`}
+                    className="font-script"
+                    style={{
+                      width: '100%',
+                      height: 13,
+                      border: 'none',
+                      background: 'none',
+                      padding: 0,
+                      cursor: 'pointer',
+                      fontSize: 8.5,
+                      fontWeight: isCur ? 800 : 500,
+                      color: isCur ? '#38bdf8' : '#7a7a7a',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <span>{localIdx + 1}</span>
+                  </button>
+
+                  {/* Track Diamond Key Cells */}
+                  {tracks.map(({ track, hasKey, color: keyColor }) => {
+                    const isSel =
+                      selectedTimelineKey?.track === track &&
+                      selectedTimelineKey?.panelId === sp.id;
+                    const isBeingDragged =
+                      draggingTimelineKey?.track === track &&
+                      draggingTimelineKey?.fromPanelId === sp.id;
+                    const showGhostDrop =
+                      draggingTimelineKey?.track === track &&
+                      draggingTimelineKey?.hoverPanelId === sp.id &&
+                      draggingTimelineKey?.fromPanelId !== sp.id;
+
+                    return (
+                      <div
+                        key={track}
+                        onClick={() => {
+                          if (!hasKey) onSelectPanelById?.(sp.id);
+                        }}
+                        style={{
+                          width: '100%',
+                          height: 14,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: hasKey ? 'grab' : 'pointer',
+                        }}
+                      >
+                        {hasKey && (
+                          <div
+                            onPointerDown={(ev) => {
+                              if (ev.button !== 0) return;
+                              ev.stopPropagation();
+                              setSelectedTimelineKey({ track, panelId: sp.id });
+                              setDraggingTimelineKey({
+                                track,
+                                fromPanelId: sp.id,
+                                hoverPanelId: sp.id,
+                              });
+                            }}
+                            onContextMenu={(ev) => {
+                              ev.preventDefault();
+                              ev.stopPropagation();
+                              handleDeleteTimelineKey(track, sp.id);
+                            }}
+                            title={`${track.toUpperCase()} key on panel ${localIdx + 1} — drag to move, right-click or Delete to remove`}
+                            style={{
+                              width: 7,
+                              height: 7,
+                              transform: 'rotate(45deg)',
+                              background: keyColor,
+                              border: isSel ? '1.5px solid #ffffff' : '1px solid #111111',
+                              opacity: isBeingDragged ? 0.35 : 1,
+                              boxShadow: isSel ? `0 0 6px ${keyColor}` : 'none',
+                            }}
+                          />
+                        )}
+                        {!hasKey && showGhostDrop && (
+                          <div
+                            style={{
+                              width: 7,
+                              height: 7,
+                              transform: 'rotate(45deg)',
+                              border: `1.5px dashed ${keyColor}`,
+                              opacity: 0.9,
+                            }}
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       {/* Scene Cast Roster Footer + Script Character Picker & Invent New Character */}

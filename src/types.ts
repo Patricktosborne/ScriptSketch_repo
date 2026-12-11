@@ -436,9 +436,14 @@ export interface StageWall {
 }
 
 export interface StageKeyframe {
-  camera: StageCameraPose;
-  characters: Record<string, { x: number; y: number; angle: number }>;
+  /** Camera pose key (present when camera is keyed on this panel) */
+  camera?: StageCameraPose;
+  /** Character poses keyed on this panel */
+  characters?: Record<string, { x: number; y: number; angle: number }>;
+  /** Light poses keyed on this panel */
   lights?: Record<string, StageLightPose>;
+  /** Prop position offsets keyed on this panel (world dx, dy by element/ref id) */
+  propOffsets?: Record<string, { dx: number; dy: number }>;
 }
 
 export interface StageMapStroke {
