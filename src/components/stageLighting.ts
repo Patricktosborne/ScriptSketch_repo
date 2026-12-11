@@ -352,15 +352,15 @@ function getLightEmitterSamples(
   pose: StageLightPose
 ): { pts: { x: number; y: number }[]; softnessPx: number } {
   if (light.kind === 'area') {
-    const barW = Math.max(40, light.width ?? 140);
+    const barW = Math.max(10, light.width ?? 140);
     const halfW = barW * 0.5;
     // Perpendicular unit vector along the emitting bar
     const px = -Math.sin(pose.angle);
     const py = Math.cos(pose.angle);
     // Slightly behind the bar face so shadows wrap cleanly from the bank edges
-    const backX = pose.x - Math.cos(pose.angle) * 6;
-    const backY = pose.y - Math.sin(pose.angle) * 6;
-    const sampleCount = barW >= 180 ? 9 : 7;
+    const backX = pose.x - Math.cos(pose.angle) * Math.min(6, barW * 0.25);
+    const backY = pose.y - Math.sin(pose.angle) * Math.min(6, barW * 0.25);
+    const sampleCount = barW >= 180 ? 9 : barW >= 40 ? 7 : 5;
     const pts: { x: number; y: number }[] = [];
     for (let i = 0; i < sampleCount; i++) {
       const t = (i / (sampleCount - 1)) * 2 - 1; // -1 .. +1
@@ -372,7 +372,7 @@ function getLightEmitterSamples(
     return { pts, softnessPx: Math.min(4.5, barW * 0.018) };
   }
 
-  const size = Math.max(0, light.sourceSize ?? 24);
+  const size = Math.max(0, light.sourceSize ?? 2);
   if (size <= 2) {
     return { pts: [{ x: pose.x, y: pose.y }], softnessPx: 0 };
   }
@@ -458,7 +458,7 @@ export function renderStageLighting({
     octx.save();
 
     if (light.kind === 'area') {
-      const barW = Math.max(40, light.width ?? 140);
+      const barW = Math.max(10, light.width ?? 140);
       const halfW = barW * 0.5;
       const spreadSide = halfW + radius * 0.45;
 
@@ -479,16 +479,31 @@ export function renderStageLighting({
       octx.lineTo(0, halfW);
       octx.closePath();
       octx.fill();
-    } else {
-      if (light.kind === 'cone') {
-        const halfCone = (light.coneAngle ?? Math.PI / 3) * 0.5;
+    } else if (light.kind === 'cone') {
+      // Soft-edged cone beam: layered angular fan radiating from the lens so edges are crisp/hard
+      // near the source and grow progressively softer further out!
+      const halfCone = (light.coneAngle ?? Math.PI / 3) * 0.5;
+      const grad = octx.createRadialGradient(pose.x, pose.y, 4, pose.x, pose.y, radius);
+      grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 1)`);
+      grad.addColorStop(0.45, `rgba(${r}, ${g}, ${b}, 0.65)`);
+      grad.addColorStop(0.8, `rgba(${r}, ${g}, ${b}, 0.22)`);
+      grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+      octx.fillStyle = grad;
+
+      const layers = 8;
+      for (let k = 0; k < layers; k++) {
+        // Fan from tight inner core (0.72 * halfCone) out to soft outer spill (1.16 * halfCone)
+        const frac = k / (layers - 1);
+        const span = halfCone * (0.72 + frac * 0.44);
+        octx.globalAlpha = 1 / layers;
         octx.beginPath();
         octx.moveTo(pose.x, pose.y);
-        octx.arc(pose.x, pose.y, radius, pose.angle - halfCone, pose.angle + halfCone);
+        octx.arc(pose.x, pose.y, radius, pose.angle - span, pose.angle + span);
         octx.closePath();
-        octx.clip();
+        octx.fill();
       }
-
+      octx.globalAlpha = 1;
+    } else {
       const grad = octx.createRadialGradient(pose.x, pose.y, 4, pose.x, pose.y, radius);
       grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 1)`);
       grad.addColorStop(0.45, `rgba(${r}, ${g}, ${b}, 0.65)`);

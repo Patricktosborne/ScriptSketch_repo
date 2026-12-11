@@ -3480,6 +3480,20 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                       const idx = project.panels.findIndex((p) => p.id === pid);
                       if (idx >= 0) goToPanel(idx);
                     }}
+                    onGroupShotPanels={(panelIds) => {
+                      const idSet = new Set(panelIds);
+                      const indices = project.panels
+                        .map((p, i) => (idSet.has(p.id) ? i : -1))
+                        .filter((i) => i >= 0);
+                      if (indices.length >= 2) handleGroupShot(indices);
+                    }}
+                    onUngroupShotPanels={(panelIds) => {
+                      const idSet = new Set(panelIds);
+                      const indices = project.panels
+                        .map((p, i) => (idSet.has(p.id) ? i : -1))
+                        .filter((i) => i >= 0);
+                      if (indices.length >= 1) handleUngroupShot(indices);
+                    }}
                     onClose={() => setShowTopDownStage(false)}
                   />
                 </div>

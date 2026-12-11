@@ -70,6 +70,10 @@ interface TopDownStageViewProps {
   onChangeCharacterColor?: (characterName: string, nextColor: string) => void;
   /** Jump to a panel in the scene when clicking a tick on the Map Mini Timeline */
   onSelectPanelById?: (panelId: string) => void;
+  /** Create a Shot Group from Shift-selected frames in the Map Mini Timeline */
+  onGroupShotPanels?: (panelIds: string[]) => void;
+  /** Ungroup Shot from selected frames in the Map Mini Timeline */
+  onUngroupShotPanels?: (panelIds: string[]) => void;
   onClose: () => void;
 }
 
@@ -127,13 +131,13 @@ const DP_LIGHT_PRESETS: DpLightPreset[] = [
   {
     id: 'point',
     label: 'Practical / Point',
-    subtitle: '360° soft lamp / practical',
+    subtitle: '360° point lamp / practical',
     kind: 'point',
     color: '#ffe0a3',
     intensity: 0.85,
     radius: 380,
     height: 0.85,
-    sourceSize: 24,
+    sourceSize: 2,
   },
   {
     id: 'chinaball',
@@ -629,6 +633,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   onChangeStageData,
   onChangeCharacterColor,
   onSelectPanelById,
+  onGroupShotPanels,
+  onUngroupShotPanels,
   onClose,
 }) => {
   // Endless stage viewport: pan (screen px), zoom, and rotation (degrees)
@@ -657,6 +663,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     fromPanelId: string;
     hoverPanelId: string;
   } | null>(null);
+  const [timelineSelectedIds, setTimelineSelectedIds] = useState<Set<string>>(() => new Set());
+  const lastTimelineAnchorIdxRef = useRef<number | null>(null);
   const [isPointerInside, setIsPointerInside] = useState(false);
   const [undoStack, setUndoStack] = useState<SceneStageData[]>([]);
   const [redoStack, setRedoStack] = useState<SceneStageData[]>([]);
@@ -770,6 +778,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     setSelectedCharId(null);
     setSelectedLightId(null);
     setSelectedRefId(null);
+    setTimelineSelectedIds(new Set());
+    lastTimelineAnchorIdxRef.current = null;
     setUndoStack([]);
     setRedoStack([]);
   }, [sceneId]);
@@ -1606,7 +1616,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         ctx.arc(0, 0, 5, 0, Math.PI * 2);
         ctx.fill();
       } else if (light.kind === 'area') {
-        const halfW = Math.max(20, (light.width ?? 140) * 0.5);
+        const halfW = Math.max(5, (light.width ?? 140) * 0.5);
         ctx.rotate(pose.angle);
         ctx.fillStyle = '#1f1f1f';
         ctx.strokeStyle = light.color;
@@ -2061,7 +2071,9 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       }
     }
 
-    // 2. Check selected Reference Image resize, rotate, AND move body (works in any tool once selected!)
+    // 2. Check Reference Images:
+    //    - Selected ref: resize corners, rotate top handle, or drag anywhere inside body
+    //    - Any ref: clicking near its CENTER immediately selects & moves it (works in any tool!)
     const refs = stage.referenceImages || [];
     if (selectedRefId) {
       const sel = refs.find((r) => r.id === selectedRefId);
@@ -2129,6 +2141,34 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           };
           return;
         }
+      }
+    }
+
+    // Clicking on the center of ANY reference image selects & moves it immediately
+    for (let i = refs.length - 1; i >= 0; i--) {
+      const r = refs[i];
+      const rOff = keyframe.propOffsets[r.id] || { dx: 0, dy: 0 };
+      const rx = r.x + rOff.dx;
+      const ry = r.y + rOff.dy;
+      const centerHitR = Math.min(Math.min(r.width, r.height) * 0.3, 28) * hitScale;
+      if (Math.hypot(pt.x - rx, pt.y - ry) <= Math.max(16 * hitScale, centerHitR)) {
+        setSelectedRefId(r.id);
+        setSelectedCharId(null);
+        setSelectedLightId(null);
+        dragRef.current = {
+          kind: 'ref-move',
+          refId: r.id,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startPanX: stagePan.x,
+          startPanY: stagePan.y,
+          startRot: stageRotation,
+          startWorldX: pt.x,
+          startWorldY: pt.y,
+          offsetX: rOff.dx,
+          offsetY: rOff.dy,
+        };
+        return;
       }
     }
 
@@ -3264,9 +3304,9 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               <span>Size {Math.round(selectedLightObj.width ?? 140)}</span>
               <input
                 type="range"
-                min={40}
+                min={10}
                 max={320}
-                step={10}
+                step={5}
                 value={Math.round(selectedLightObj.width ?? 140)}
                 onPointerDown={() => pushStageUndo()}
                 onChange={(e) => handleUpdateLight(selectedLightObj.id, { width: Number(e.target.value) })}
@@ -3623,6 +3663,17 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                     opacity={r.opacity}
                     preserveAspectRatio="none"
                   />
+                  {/* Subtle center grab indicator (click center of ref image anytime to move it) */}
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={(isSel ? 6 : 4) / Math.max(0.35, stageZoom)}
+                    fill={isSel ? '#38bdf8' : 'rgba(255,255,255,0.45)'}
+                    stroke="#141414"
+                    strokeWidth={1.2 / Math.max(0.35, stageZoom)}
+                    opacity={isSel ? 0.95 : 0.4}
+                    style={{ cursor: 'move' }}
+                  />
                   {isSel && (
                     <>
                       <rect
@@ -3918,7 +3969,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               const deg = (pose.angle * 180) / Math.PI;
               const aimX = pose.x + Math.cos(pose.angle) * 56;
               const aimY = pose.y + Math.sin(pose.angle) * 56;
-              const areaHalfW = Math.max(20, (l.width ?? 140) * 0.5);
+              const areaHalfW = Math.max(5, (l.width ?? 140) * 0.5);
               return (
                 <g key={l.id}>
                   {isSel && (l.kind === 'cone' || l.kind === 'area') && (
@@ -4299,6 +4350,41 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             SCENE TIMELINE ({scenePanels.length} panel{scenePanels.length === 1 ? '' : 's'})
           </span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {timelineSelectedIds.size >= 2 && onGroupShotPanels && (
+              <button
+                type="button"
+                className="ss-btn ss-btn-active"
+                style={{ fontSize: 9.5, padding: '1px 6px', color: '#fde047' }}
+                onClick={() => {
+                  const orderedIds = scenePanels
+                    .filter((p) => timelineSelectedIds.has(p.id))
+                    .map((p) => p.id);
+                  if (orderedIds.length >= 2) {
+                    onGroupShotPanels(orderedIds);
+                    setTimelineSelectedIds(new Set());
+                  }
+                }}
+                title="Group Shift-selected frames into one camera shot (enables camera motion paths between keys)"
+              >
+                Group Shot ({timelineSelectedIds.size})
+              </button>
+            )}
+            {timelineSelectedIds.size >= 1 &&
+              onUngroupShotPanels &&
+              scenePanels.some((p) => timelineSelectedIds.has(p.id) && Boolean(p.shotId)) && (
+                <button
+                  type="button"
+                  className="ss-btn"
+                  style={{ fontSize: 9.5, padding: '1px 6px' }}
+                  onClick={() => {
+                    onUngroupShotPanels(Array.from(timelineSelectedIds));
+                    setTimelineSelectedIds(new Set());
+                  }}
+                  title="Remove selected frames from their shot group"
+                >
+                  Ungroup
+                </button>
+              )}
             {selectedTimelineKey && (
               <button
                 type="button"
@@ -4313,7 +4399,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               </button>
             )}
             <span style={{ fontSize: 9, color: '#7a7a7a' }}>
-              Drag ◆ to move · Right-click ◆ to delete
+              Shift+click ticks to group shot · Drag ◆ · Right-click ◆ to delete
             </span>
           </div>
         </div>
@@ -4369,6 +4455,30 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
               const shotBand = shotBandIndices[localIdx] ?? 0;
               const shotBg = shotBand % 2 === 0 ? '#171717' : '#4a4a4a'; // 20% value contrast between alternating shots
+              const isMultiSel = timelineSelectedIds.has(sp.id);
+
+              const handleTickClick = (ev: React.MouseEvent) => {
+                if (ev.shiftKey) {
+                  const curSceneIdx = scenePanels.findIndex((p) => p.id === currentPanel.id);
+                  const anchor =
+                    lastTimelineAnchorIdxRef.current !== null
+                      ? lastTimelineAnchorIdxRef.current
+                      : curSceneIdx >= 0
+                      ? curSceneIdx
+                      : localIdx;
+                  const lo = Math.min(anchor, localIdx);
+                  const hi = Math.max(anchor, localIdx);
+                  const nextSel = new Set<string>();
+                  for (let k = lo; k <= hi; k++) {
+                    nextSel.add(scenePanels[k].id);
+                  }
+                  setTimelineSelectedIds(nextSel);
+                  return;
+                }
+                lastTimelineAnchorIdxRef.current = localIdx;
+                setTimelineSelectedIds(new Set());
+                onSelectPanelById?.(sp.id);
+              };
 
               return (
                 <div
@@ -4385,16 +4495,24 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                     flexDirection: 'column',
                     alignItems: 'center',
                     borderRight: '1px solid rgba(255,255,255,0.06)',
-                    background: isDropTarget ? 'rgba(255,255,255,0.22)' : shotBg,
-                    boxShadow: isCur ? 'inset 0 2px 0 #38bdf8, inset 0 0 0 1px rgba(56,189,248,0.45)' : 'none',
-                    borderRadius: isCur ? 2 : 0,
+                    background: isDropTarget
+                      ? 'rgba(255,255,255,0.22)'
+                      : isMultiSel
+                      ? 'rgba(250, 204, 21, 0.24)'
+                      : shotBg,
+                    boxShadow: isMultiSel
+                      ? 'inset 0 0 0 1px rgba(250, 204, 21, 0.8)'
+                      : isCur
+                      ? 'inset 0 2px 0 #38bdf8, inset 0 0 0 1px rgba(56,189,248,0.45)'
+                      : 'none',
+                    borderRadius: isCur || isMultiSel ? 2 : 0,
                   }}
                 >
-                  {/* Panel Tick Header (click to jump to panel) */}
+                  {/* Panel Tick Header (click to jump, Shift+click to select range for Shot Group) */}
                   <button
                     type="button"
-                    onClick={() => onSelectPanelById?.(sp.id)}
-                    title={`Jump to Scene Panel ${localIdx + 1}`}
+                    onClick={handleTickClick}
+                    title={`Panel ${localIdx + 1} — Click to jump, Shift+Click to select range for Shot Group`}
                     className="font-script"
                     style={{
                       width: '100%',
@@ -4404,8 +4522,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                       padding: 0,
                       cursor: 'pointer',
                       fontSize: 8.5,
-                      fontWeight: isCur ? 800 : 500,
-                      color: isCur ? '#38bdf8' : '#7a7a7a',
+                      fontWeight: isCur || isMultiSel ? 800 : 500,
+                      color: isMultiSel ? '#fde047' : isCur ? '#38bdf8' : '#9a9a9a',
                       display: 'flex',
                       flexDirection: 'column',
                       alignItems: 'center',
@@ -4431,8 +4549,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                     return (
                       <div
                         key={track}
-                        onClick={() => {
-                          if (!hasKey) onSelectPanelById?.(sp.id);
+                        onClick={(ev) => {
+                          if (!hasKey || ev.shiftKey) handleTickClick(ev);
                         }}
                         style={{
                           width: '100%',
