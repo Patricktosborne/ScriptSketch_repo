@@ -1743,17 +1743,28 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         if (lighting.rimLight) {
           const ra = lighting.rimLight.angleRad - pos.angle;
           if (lighting.rimLight.brightEdge) {
-            ctx.globalAlpha = Math.min(1, 0.55 + lighting.rimLight.strength * 0.65);
-            ctx.strokeStyle = lighting.rimLight.color;
-            ctx.lineWidth = 2.4;
+            const s = Math.max(0, Math.min(1, lighting.rimLight.strength));
+            const spanScale = 0.65 + 0.35 * s;
             ctx.lineCap = 'round';
+            // 3-layer tapered Fresnel falloff on head edge (soft outer graze -> mid rim -> peak white specular)
+            ctx.strokeStyle = lighting.rimLight.color;
+            ctx.globalAlpha = s * 0.26;
+            ctx.lineWidth = 3.0;
             ctx.beginPath();
-            ctx.arc(1, 0, 7.1, ra - 1.05, ra + 1.05);
+            ctx.arc(1, 0, 7.0, ra - 1.15 * spanScale, ra + 1.15 * spanScale);
             ctx.stroke();
+
+            ctx.globalAlpha = s * 0.65;
+            ctx.lineWidth = 1.9;
+            ctx.beginPath();
+            ctx.arc(1, 0, 7.15, ra - 0.76 * spanScale, ra + 0.76 * spanScale);
+            ctx.stroke();
+
             ctx.strokeStyle = '#ffffff';
+            ctx.globalAlpha = s * 0.9;
             ctx.lineWidth = 1.0;
             ctx.beginPath();
-            ctx.arc(1, 0, 7.3, ra - 0.8, ra + 0.8);
+            ctx.arc(1, 0, 7.3, ra - 0.42 * spanScale, ra + 0.42 * spanScale);
             ctx.stroke();
           } else {
             const rx = Math.cos(ra) * 8;
@@ -1769,21 +1780,32 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         ctx.restore();
       }
 
-      // Bright crisp shoulder rim edge for dedicated Rim / Backlight
+      // Tapered 3-layer Fresnel rim edge on shoulders for dedicated Rim / Backlight
       if (lighting.hasLights && lighting.rimLight?.brightEdge) {
         const ra = lighting.rimLight.angleRad - pos.angle;
+        const s = Math.max(0, Math.min(1, lighting.rimLight.strength));
+        const spanScale = 0.65 + 0.35 * s;
         ctx.save();
-        ctx.globalAlpha = Math.min(1, 0.5 + lighting.rimLight.strength * 0.65);
-        ctx.strokeStyle = lighting.rimLight.color;
-        ctx.lineWidth = 2.6;
         ctx.lineCap = 'round';
+
+        ctx.strokeStyle = lighting.rimLight.color;
+        ctx.globalAlpha = s * 0.24;
+        ctx.lineWidth = 3.2;
         ctx.beginPath();
-        ctx.ellipse(0, 0, 10.2, 17.2, 0, ra - 0.95, ra + 0.95);
+        ctx.ellipse(0, 0, 10.1, 17.1, 0, ra - 1.1 * spanScale, ra + 1.1 * spanScale);
         ctx.stroke();
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.1;
+
+        ctx.globalAlpha = s * 0.62;
+        ctx.lineWidth = 2.0;
         ctx.beginPath();
-        ctx.ellipse(0, 0, 10.3, 17.3, 0, ra - 0.7, ra + 0.7);
+        ctx.ellipse(0, 0, 10.2, 17.2, 0, ra - 0.72 * spanScale, ra + 0.72 * spanScale);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.globalAlpha = s * 0.85;
+        ctx.lineWidth = 1.05;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 10.3, 17.3, 0, ra - 0.38 * spanScale, ra + 0.38 * spanScale);
         ctx.stroke();
         ctx.restore();
       }
@@ -4282,28 +4304,42 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                               style={{ pointerEvents: 'none' }}
                             />
                           )}
-                          {lighting.rimLight?.brightEdge && (
-                            <>
-                              <path
-                                d={rimArcPath(0, 0, 10.2, 17.2, rimAngleLocal, 0.95)}
-                                fill="none"
-                                stroke={lighting.rimLight.color}
-                                strokeWidth={2.8}
-                                strokeLinecap="round"
-                                opacity={Math.min(1, 0.55 + lighting.rimLight.strength * 0.6)}
-                                style={{ pointerEvents: 'none' }}
-                              />
-                              <path
-                                d={rimArcPath(0, 0, 10.3, 17.3, rimAngleLocal, 0.7)}
-                                fill="none"
-                                stroke="#ffffff"
-                                strokeWidth={1.15}
-                                strokeLinecap="round"
-                                opacity={Math.min(0.95, 0.45 + lighting.rimLight.strength * 0.55)}
-                                style={{ pointerEvents: 'none' }}
-                              />
-                            </>
-                          )}
+                          {lighting.rimLight?.brightEdge &&
+                            (() => {
+                              const s = Math.max(0, Math.min(1, lighting.rimLight.strength));
+                              const span = 0.65 + 0.35 * s;
+                              return (
+                                <>
+                                  <path
+                                    d={rimArcPath(0, 0, 10.1, 17.1, rimAngleLocal, 1.1 * span)}
+                                    fill="none"
+                                    stroke={lighting.rimLight.color}
+                                    strokeWidth={3.2}
+                                    strokeLinecap="round"
+                                    opacity={s * 0.24}
+                                    style={{ pointerEvents: 'none' }}
+                                  />
+                                  <path
+                                    d={rimArcPath(0, 0, 10.2, 17.2, rimAngleLocal, 0.72 * span)}
+                                    fill="none"
+                                    stroke={lighting.rimLight.color}
+                                    strokeWidth={2.0}
+                                    strokeLinecap="round"
+                                    opacity={s * 0.62}
+                                    style={{ pointerEvents: 'none' }}
+                                  />
+                                  <path
+                                    d={rimArcPath(0, 0, 10.3, 17.3, rimAngleLocal, 0.38 * span)}
+                                    fill="none"
+                                    stroke="#ffffff"
+                                    strokeWidth={1.05}
+                                    strokeLinecap="round"
+                                    opacity={s * 0.88}
+                                    style={{ pointerEvents: 'none' }}
+                                  />
+                                </>
+                              );
+                            })()}
                         </>
                       )}
                       <polygon points="10,-4 17,0 10,4" fill={actorColor} />
@@ -4326,28 +4362,42 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                               style={{ pointerEvents: 'none' }}
                             />
                           )}
-                          {lighting.rimLight?.brightEdge && (
-                            <>
-                              <path
-                                d={rimArcPath(1, 0, 7.3, 7.3, rimAngleLocal, 1.05)}
-                                fill="none"
-                                stroke={lighting.rimLight.color}
-                                strokeWidth={2.5}
-                                strokeLinecap="round"
-                                opacity={Math.min(1, 0.6 + lighting.rimLight.strength * 0.55)}
-                                style={{ pointerEvents: 'none' }}
-                              />
-                              <path
-                                d={rimArcPath(1, 0, 7.5, 7.5, rimAngleLocal, 0.78)}
-                                fill="none"
-                                stroke="#ffffff"
-                                strokeWidth={1.1}
-                                strokeLinecap="round"
-                                opacity={Math.min(0.98, 0.5 + lighting.rimLight.strength * 0.55)}
-                                style={{ pointerEvents: 'none' }}
-                              />
-                            </>
-                          )}
+                          {lighting.rimLight?.brightEdge &&
+                            (() => {
+                              const s = Math.max(0, Math.min(1, lighting.rimLight.strength));
+                              const span = 0.65 + 0.35 * s;
+                              return (
+                                <>
+                                  <path
+                                    d={rimArcPath(1, 0, 7.0, 7.0, rimAngleLocal, 1.15 * span)}
+                                    fill="none"
+                                    stroke={lighting.rimLight.color}
+                                    strokeWidth={3.0}
+                                    strokeLinecap="round"
+                                    opacity={s * 0.26}
+                                    style={{ pointerEvents: 'none' }}
+                                  />
+                                  <path
+                                    d={rimArcPath(1, 0, 7.2, 7.2, rimAngleLocal, 0.76 * span)}
+                                    fill="none"
+                                    stroke={lighting.rimLight.color}
+                                    strokeWidth={1.9}
+                                    strokeLinecap="round"
+                                    opacity={s * 0.65}
+                                    style={{ pointerEvents: 'none' }}
+                                  />
+                                  <path
+                                    d={rimArcPath(1, 0, 7.4, 7.4, rimAngleLocal, 0.42 * span)}
+                                    fill="none"
+                                    stroke="#ffffff"
+                                    strokeWidth={1.0}
+                                    strokeLinecap="round"
+                                    opacity={s * 0.92}
+                                    style={{ pointerEvents: 'none' }}
+                                  />
+                                </>
+                              );
+                            })()}
                         </>
                       )}
                     </g>

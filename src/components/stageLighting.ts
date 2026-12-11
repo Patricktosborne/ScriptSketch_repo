@@ -88,10 +88,22 @@ export function computeActorLighting(
     if (light.kind === 'cone') {
       const halfCone = (light.coneAngle ?? Math.PI / 3) * 0.5;
       const diff = angleDiffRad(dirFromLight, pose.angle);
-      if (diff > halfCone) continue;
-      // Soft feather in outer 20% of cone
-      if (diff > halfCone * 0.8) {
-        angularFactor = Math.max(0, 1 - (diff - halfCone * 0.8) / (halfCone * 0.2));
+      if (light.isRimOnly) {
+        // Smooth optical fade-on / fade-off across the outer cone edge (50%..115% of halfCone)
+        const outerLimit = halfCone * 1.15;
+        if (diff >= outerLimit) continue;
+        const innerFull = halfCone * 0.5;
+        if (diff > innerFull) {
+          const t = Math.max(0, Math.min(1, (diff - innerFull) / Math.max(1e-4, outerLimit - innerFull)));
+          // Smoothstep cosine falloff: 1 -> 0 seamlessly at cone edge
+          angularFactor = 0.5 * (1 + Math.cos(t * Math.PI));
+        }
+      } else {
+        if (diff > halfCone * 1.08) continue;
+        if (diff > halfCone * 0.75) {
+          const t = Math.max(0, Math.min(1, (diff - halfCone * 0.75) / (halfCone * 0.33)));
+          angularFactor = 0.5 * (1 + Math.cos(t * Math.PI));
+        }
       }
     } else if (light.kind === 'area') {
       const fx = Math.cos(pose.angle);
