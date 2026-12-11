@@ -494,6 +494,12 @@ export const App: React.FC = () => {
   const [showScriptMode, setShowScriptMode] = useState(false);
   const [showPitchMode, setShowPitchMode] = useState(false);
   const [showTopDownStage, setShowTopDownStage] = useState(false);
+  const [topDownWidth, setTopDownWidth] = useState<number>(() =>
+    typeof window !== 'undefined'
+      ? Math.max(300, Math.min(620, Math.round(window.innerWidth * 0.42)))
+      : 460
+  );
+  const [isResizingTopDown, setIsResizingTopDown] = useState(false);
   const [workingSection, setWorkingSection] = useState<WorkingSectionRange | null>(null);
   const [carouselBoundaryBumpTick, setCarouselBoundaryBumpTick] = useState(0);
   const [showScrapBin, setShowScrapBin] = useState(false);
@@ -3436,25 +3442,83 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             !showOutlineView &&
             !showScriptMode &&
             !showPitchMode && (
-              <div style={{ width: '42%', minWidth: 320, maxWidth: 620, height: '100%', flexShrink: 0 }}>
-                <TopDownStageView
-                  sceneId={currentSceneContext.sceneId}
-                  sceneLabel={currentSceneContext.label}
-                  scenePanels={currentSceneContext.panels}
-                  allScriptCharacters={allScriptCharacters}
-                  currentPanel={currentPanel}
-                  currentPanelIndexInProject={safeIndex}
-                  characterColors={project.characterColors}
-                  tool={tool}
-                  color={color}
-                  brushSize={brushSize}
-                  fillOpacity={fillOpacity}
-                  stageData={project.sceneStages?.[currentSceneContext.sceneId]}
-                  onChangeStageData={handleUpdateSceneStage}
-                  onChangeCharacterColor={handleUpdateCharacterColor}
-                  onClose={() => setShowTopDownStage(false)}
-                />
-              </div>
+              <>
+                <div style={{ width: topDownWidth, height: '100%', flexShrink: 0 }}>
+                  <TopDownStageView
+                    sceneId={currentSceneContext.sceneId}
+                    sceneLabel={currentSceneContext.label}
+                    scenePanels={currentSceneContext.panels}
+                    allScriptCharacters={allScriptCharacters}
+                    currentPanel={currentPanel}
+                    currentPanelIndexInProject={safeIndex}
+                    characterColors={project.characterColors}
+                    tool={tool}
+                    color={color}
+                    brushSize={brushSize}
+                    brushMinSize={brushMinSize}
+                    brushMaxSize={brushMaxSize}
+                    smoothing={smoothing}
+                    fillOpacity={fillOpacity}
+                    pressureEnabled={pressureEnabled}
+                    pressureCurve={pressureCurve}
+                    gradientEndColor={gradientEndColor}
+                    stageData={project.sceneStages?.[currentSceneContext.sceneId]}
+                    onChangeStageData={handleUpdateSceneStage}
+                    onChangeCharacterColor={handleUpdateCharacterColor}
+                    onClose={() => setShowTopDownStage(false)}
+                  />
+                </div>
+                {/* Draggable split-screen barrier between Top-Down Map & Drawing Canvas */}
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  title="Drag to resize Top-Down Map & Drawing Area"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    setIsResizingTopDown(true);
+                    const startX = e.clientX;
+                    const startW = topDownWidth;
+                    const onMove = (ev: PointerEvent) => {
+                      const maxW = Math.max(320, window.innerWidth - 320);
+                      const nextW = Math.max(260, Math.min(maxW, Math.round(startW + (ev.clientX - startX))));
+                      setTopDownWidth(nextW);
+                    };
+                    const onUp = () => {
+                      setIsResizingTopDown(false);
+                      window.removeEventListener('pointermove', onMove);
+                      window.removeEventListener('pointerup', onUp);
+                      window.removeEventListener('pointercancel', onUp);
+                    };
+                    window.addEventListener('pointermove', onMove);
+                    window.addEventListener('pointerup', onUp);
+                    window.addEventListener('pointercancel', onUp);
+                  }}
+                  style={{
+                    width: 8,
+                    height: '100%',
+                    flexShrink: 0,
+                    cursor: 'col-resize',
+                    background: isResizingTopDown ? '#3a3a3a' : '#242424',
+                    borderLeft: '1px solid rgba(255,255,255,0.1)',
+                    borderRight: '1px solid rgba(255,255,255,0.1)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    touchAction: 'none',
+                    zIndex: 20,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 2,
+                      height: 44,
+                      borderRadius: 2,
+                      background: isResizingTopDown ? '#ffffff' : 'rgba(255,255,255,0.32)',
+                    }}
+                  />
+                </div>
+              </>
             )}
           <div style={{ flex: 1, minWidth: 0, height: '100%', position: 'relative' }}>
             <VectorCanvas
@@ -4966,10 +5030,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           className="ss-panel-bar"
           style={{
             position: 'fixed',
-            left:
-              showTopDownStage && !showGridView
-                ? 'clamp(332px, calc(42% + 12px), 632px)'
-                : 12,
+            left: showTopDownStage && !showGridView ? topDownWidth + 20 : 12,
             top: '50%',
             transform: 'translateY(-50%)',
             zIndex: 47,
@@ -5304,7 +5365,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         />
       )}
 
-      {/* BOTTOM SCRIPT LINE & PANEL STEPPER + MAP BUTTON NEXT TO IT */}
+      {/* BOTTOM SCRIPT LINE & PANEL STEPPER + MAP BUTTON ON THE LEFT SIDE */}
       {currentPanel && (
         <div
           style={{
@@ -5319,6 +5380,24 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             gap: 8,
           }}
         >
+          {!sparseMode && !showSplash && !showGridView && !showOutlineView && !showScriptMode && !showPitchMode && (
+            <button
+              type="button"
+              className={`ss-panel-bar ss-btn font-script ${showTopDownStage ? 'ss-btn-active' : ''}`}
+              onClick={() => setShowTopDownStage((v) => !v)}
+              title="Toggle Top-Down Camera & Blocking Map"
+              style={{
+                borderRadius: 10,
+                padding: '10px 14px',
+                fontSize: 12,
+                fontWeight: 700,
+                letterSpacing: '0.06em',
+                flexShrink: 0,
+              }}
+            >
+              MAP
+            </button>
+          )}
           <div
             className="ss-panel-bar"
             style={{
@@ -5750,25 +5829,6 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             </div>
           )}
           </div>
-
-          {!sparseMode && !showSplash && !showGridView && !showOutlineView && !showScriptMode && !showPitchMode && (
-            <button
-              type="button"
-              className={`ss-panel-bar ss-btn font-script ${showTopDownStage ? 'ss-btn-active' : ''}`}
-              onClick={() => setShowTopDownStage((v) => !v)}
-              title="Toggle Top-Down Camera & Blocking Map"
-              style={{
-                borderRadius: 10,
-                padding: '10px 14px',
-                fontSize: 12,
-                fontWeight: 700,
-                letterSpacing: '0.06em',
-                flexShrink: 0,
-              }}
-            >
-              MAP
-            </button>
-          )}
         </div>
       )}
 

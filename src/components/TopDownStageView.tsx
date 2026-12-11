@@ -2,25 +2,46 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import {
   ImagePlus,
+  Lightbulb,
+  Minus,
   Plus,
   RotateCcw,
   RotateCw,
+  Sun,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
 import {
   CHARACTER_COLOR_SWATCHES,
+  DEFAULT_PRESSURE_CURVE,
+  evaluatePressureCurve,
   getCharacterColor,
+  PressureCurve,
   SceneStageData,
   StageCameraPose,
   StageCharacter,
   StageKeyframe,
+  StageLight,
+  StageLightPose,
   StageMapStroke,
   StageReferenceImage,
+  StageWall,
   StoryboardPanel,
   ToolType,
+  VectorElement,
+  VectorFill,
+  VectorPoint,
+  VectorStroke,
 } from '../types';
+import {
+  drawVectorElements,
+  hitTestVectorElement,
+  optimizeVectorElement,
+  smoothPolygonPoints,
+  smoothStrokePoints,
+} from '../drawing/vectorRenderer';
+import { renderStageLighting } from './stageLighting';
 
 interface TopDownStageViewProps {
   sceneId: string;
@@ -30,11 +51,17 @@ interface TopDownStageViewProps {
   currentPanel: StoryboardPanel;
   currentPanelIndexInProject: number;
   characterColors: Record<string, string>;
-  /** Shared active drawing tools from the main Right Tool Dock & Left Palette Dock */
+  /** Shared active drawing tools & pressure settings from the main Right Tool Dock & Left Palette Dock */
   tool: ToolType;
   color: string;
   brushSize: number;
+  brushMinSize?: number;
+  brushMaxSize?: number;
+  smoothing?: number;
   fillOpacity: number;
+  pressureEnabled?: boolean;
+  pressureCurve?: PressureCurve;
+  gradientEndColor?: string | null;
   stageData?: SceneStageData;
   onChangeStageData: (sceneId: string, next: SceneStageData) => void;
   /** Updates canonical character color project-wide (translates to Script, Draw, Grid, Pitch & all stages) */
@@ -42,7 +69,16 @@ interface TopDownStageViewProps {
   onClose: () => void;
 }
 
-const PAPER_BG = '#d9d9d9'; // Light 15% neutral grey endless paper
+const PAPER_BG = '#808080'; // 50% neutral grey endless stage surface
+
+const LIGHT_COLOR_PRESETS = [
+  { label: 'Tungsten', color: '#ffe0a3' },
+  { label: 'Daylight', color: '#e2f3ff' },
+  { label: 'Moonlight', color: '#8ec5ff' },
+  { label: 'Amber', color: '#fb923c' },
+  { label: 'Crimson', color: '#f87171' },
+  { label: 'Pure White', color: '#ffffff' },
+];
 
 function buildDefaultStage(
   sceneId: string,
@@ -52,13 +88,9 @@ function buildDefaultStage(
   const seen = new Set<string>();
   const characters: StageCharacter[] = [];
   for (const p of scenePanels) {
-    if (!p.character) continue;
-    const norm = p.character
-      .replace(/\([^)]*\)/g, '')
-      .replace(/\^$/, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toUpperCase();
+    const raw = (p.character || '').trim();
+    if (!raw) continue;
+    const norm = raw.replace(/\([^)]*\)/g, '').trim().toUpperCase();
     if (!norm || seen.has(norm)) continue;
     seen.add(norm);
     characters.push({
@@ -67,26 +99,31 @@ function buildDefaultStage(
       color: getCharacterColor(norm, characterColors) || '#38bdf8',
     });
   }
+
+  const charPos: Record<string, { x: number; y: number; angle: number }> = {};
+  const count = characters.length;
+  characters.forEach((c, idx) => {
+    const spread = Math.min(260, Math.max(80, (count - 1) * 76));
+    const x = count <= 1 ? 0 : -spread / 2 + (idx / Math.max(1, count - 1)) * spread;
+    charPos[c.id] = { x: Math.round(x), y: -55, angle: Math.PI / 2 };
+  });
+
+  const firstPanelId = scenePanels[0]?.id;
+  const initialKeyframe: StageKeyframe = {
+    camera: { x: 0, y: 120, angle: -Math.PI / 2, fov: (52 * Math.PI) / 180 },
+    characters: charPos,
+    lights: {},
+  };
+
   return {
     sceneId,
     mapStrokes: [],
+    mapElements: [],
+    walls: [],
+    lights: [],
     referenceImages: [],
     characters,
-    keyframes: {},
-  };
-}
-
-function buildDefaultKeyframe(characters: StageCharacter[]): StageKeyframe {
-  const charPos: Record<string, { x: number; y: number; angle: number }> = {};
-  const count = characters.length;
-  characters.forEach((c, i) => {
-    const spread = Math.min(260, Math.max(80, (count - 1) * 85));
-    const x = count <= 1 ? 0 : -spread / 2 + (spread * i) / Math.max(1, count - 1);
-    charPos[c.id] = { x, y: -40, angle: Math.PI / 2 };
-  });
-  return {
-    camera: { x: 0, y: 155, angle: -Math.PI / 2, fov: 0.85 },
-    characters: charPos,
+    keyframes: firstPanelId ? { [firstPanelId]: initialKeyframe } : {},
   };
 }
 
@@ -96,7 +133,7 @@ function resolveKeyframeForPanel(
   panelId: string
 ): { keyframe: StageKeyframe; isExplicit: boolean; prevKeyframe: StageKeyframe | null } {
   const idx = scenePanels.findIndex((p) => p.id === panelId);
-  const fallback = buildDefaultKeyframe(stage.characters);
+  const direct = stage.keyframes[panelId];
 
   let prevKeyframe: StageKeyframe | null = null;
   for (let i = idx - 1; i >= 0; i--) {
@@ -107,35 +144,55 @@ function resolveKeyframeForPanel(
     }
   }
 
-  const explicit = stage.keyframes[panelId];
-  const base = explicit || prevKeyframe || fallback;
+  let effective: StageKeyframe | null = direct || prevKeyframe;
+  if (!effective) {
+    const anyKey = Object.keys(stage.keyframes)[0];
+    effective = anyKey ? stage.keyframes[anyKey] : null;
+  }
+  if (!effective) {
+    effective = {
+      camera: { x: 0, y: 120, angle: -Math.PI / 2, fov: (52 * Math.PI) / 180 },
+      characters: {},
+      lights: {},
+    };
+  }
 
-  const mergedChars: Record<string, { x: number; y: number; angle: number }> = {
-    ...fallback.characters,
-    ...base.characters,
+  const characters: Record<string, { x: number; y: number; angle: number }> = {
+    ...effective.characters,
   };
+  stage.characters.forEach((c, i) => {
+    if (!characters[c.id]) {
+      characters[c.id] = { x: -80 + i * 64, y: -40, angle: Math.PI / 2 };
+    }
+  });
+
+  const lights: Record<string, StageLightPose> = {
+    ...(effective.lights || {}),
+  };
+  (stage.lights || []).forEach((l, i) => {
+    if (!lights[l.id]) {
+      lights[l.id] = { x: -90 + i * 70, y: -110, angle: Math.PI / 2 };
+    }
+  });
 
   return {
     keyframe: {
-      camera: { ...base.camera },
-      characters: mergedChars,
+      camera: { ...effective.camera },
+      characters,
+      lights,
     },
-    isExplicit: Boolean(explicit),
+    isExplicit: Boolean(direct),
     prevKeyframe,
   };
 }
 
-function smoothPathD(points: { x: number; y: number }[], closed = false): string {
-  if (points.length === 0) return '';
-  if (points.length === 1) return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
-  let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
-  for (let i = 1; i < points.length - 1; i++) {
-    const mx = (points[i].x + points[i + 1].x) * 0.5;
-    const my = (points[i].y + points[i + 1].y) * 0.5;
-    d += ` Q ${points[i].x.toFixed(1)} ${points[i].y.toFixed(1)} ${mx.toFixed(1)} ${my.toFixed(1)}`;
+function smoothPathD(pts: { x: number; y: number }[], closed = false): string {
+  if (pts.length === 0) return '';
+  if (pts.length === 1) return `M ${pts[0].x} ${pts[0].y}`;
+  let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 1; i < pts.length; i++) {
+    d += ` L ${pts[i].x.toFixed(1)} ${pts[i].y.toFixed(1)}`;
   }
-  const last = points[points.length - 1];
-  d += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
   if (closed) d += ' Z';
   return d;
 }
@@ -143,20 +200,20 @@ function smoothPathD(points: { x: number; y: number }[], closed = false): string
 function pointToSegmentDist(
   px: number,
   py: number,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
 ): number {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const len2 = dx * dx + dy * dy;
-  if (len2 < 0.0001) return Math.hypot(px - x1, py - y1);
-  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len2));
-  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-6) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
-function pointInPolygon(px: number, py: number, pts: { x: number; y: number }[]): boolean {
+function pointInPoly(px: number, py: number, pts: { x: number; y: number }[]): boolean {
   let inside = false;
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
     const xi = pts[i].x;
@@ -169,14 +226,26 @@ function pointInPolygon(px: number, py: number, pts: { x: number; y: number }[])
   return inside;
 }
 
-function hitTestStageStroke(stroke: StageMapStroke, wx: number, wy: number, tol: number): boolean {
+function hitTestLegacyStroke(stroke: StageMapStroke, wx: number, wy: number, tol: number): boolean {
   if (stroke.kind === 'fill' && stroke.points.length >= 3) {
-    if (pointInPolygon(wx, wy, stroke.points)) return true;
+    if (pointInPoly(wx, wy, stroke.points)) return true;
   }
   for (let i = 0; i < stroke.points.length - 1; i++) {
     const a = stroke.points[i];
     const b = stroke.points[i + 1];
     if (pointToSegmentDist(wx, wy, a.x, a.y, b.x, b.y) <= tol + (stroke.size || 3) * 0.5) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hitTestWall(wall: StageWall, wx: number, wy: number, tol: number): boolean {
+  const halfThick = (wall.thickness ?? 8) * 0.5;
+  for (let i = 0; i < wall.points.length - 1; i++) {
+    const a = wall.points[i];
+    const b = wall.points[i + 1];
+    if (pointToSegmentDist(wx, wy, a.x, a.y, b.x, b.y) <= tol + halfThick) {
       return true;
     }
   }
@@ -224,32 +293,53 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   tool,
   color,
   brushSize,
+  brushMinSize,
+  brushMaxSize,
+  smoothing = 3,
   fillOpacity,
+  pressureEnabled = true,
+  pressureCurve = DEFAULT_PRESSURE_CURVE,
+  gradientEndColor = null,
   stageData,
   onChangeStageData,
   onChangeCharacterColor,
   onClose,
 }) => {
-  // Endless stage camera viewport: pan (screen px), zoom, and rotation (degrees)
+  // Endless stage viewport: pan (screen px), zoom, and rotation (degrees)
   const [stagePan, setStagePan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [stageZoom, setStageZoom] = useState<number>(1);
   const [stageRotation, setStageRotation] = useState<number>(0);
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 500, h: 500 });
 
+  const [wallMode, setWallMode] = useState(false);
   const [newCharName, setNewCharName] = useState('');
   const [showAddCharMenu, setShowAddCharMenu] = useState(false);
-  const [draftStroke, setDraftStroke] = useState<StageMapStroke | null>(null);
+  const [draftElement, setDraftElement] = useState<VectorElement | null>(null);
+  const [draftWall, setDraftWall] = useState<StageWall | null>(null);
   const [selectedRefId, setSelectedRefId] = useState<string | null>(null);
   const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
+  const [selectedLightId, setSelectedLightId] = useState<string | null>(null);
   const [isPointerInside, setIsPointerInside] = useState(false);
 
   const stageWrapRef = useRef<HTMLDivElement>(null);
+  const drawCanvasRef = useRef<HTMLCanvasElement>(null);
+  const lightCanvasRef = useRef<HTMLCanvasElement>(null);
+  const lightOffscreenRef = useRef<HTMLCanvasElement | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const addCharWrapRef = useRef<HTMLDivElement>(null);
   const spaceHeldRef = useRef(false);
 
-  // Multi-touch state for iPad 2-finger pan, pinch-zoom & twist-rotate!
+  // Auto-exit Wall mode when user picks a different main tool
+  const prevToolRef = useRef<ToolType>(tool);
+  useEffect(() => {
+    if (prevToolRef.current !== tool) {
+      prevToolRef.current = tool;
+      setWallMode(false);
+    }
+  }, [tool]);
+
+  // Multi-touch state for iPad 2-finger pan, pinch-zoom & twist-rotate
   const touchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchRef = useRef<{
     prevDist: number;
@@ -264,21 +354,24 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        const { width, height } = entry.contentRect;
-        if (width > 0 && height > 0) {
-          setViewportSize({ w: Math.round(width), h: Math.round(height) });
-        }
+        const w = Math.max(120, Math.round(entry.contentRect.width));
+        const h = Math.max(120, Math.round(entry.contentRect.height));
+        setViewportSize({ w, h });
       }
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
-  // Track Spacebar for temporary pan
+  // Track Spacebar for quick stage panning
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
-        spaceHeldRef.current = true;
+      if (e.code === 'Space') spaceHeldRef.current = true;
+      if (e.key === 'Escape') {
+        setWallMode(false);
+        setSelectedCharId(null);
+        setSelectedLightId(null);
+        setSelectedRefId(null);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -292,25 +385,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     };
   }, []);
 
-  const stage: SceneStageData = useMemo(() => {
-    const defaults = buildDefaultStage(sceneId, scenePanels, characterColors);
-    if (!stageData) return defaults;
-    const existingNames = new Set(stageData.characters.map((c) => c.name.toUpperCase()));
-    const missing = defaults.characters.filter((c) => !existingNames.has(c.name.toUpperCase()));
-    const syncedExisting = stageData.characters.map((c) => ({
-      ...c,
-      color: getCharacterColor(c.name, characterColors) || c.color,
-    }));
-    const refImgs = stageData.referenceImages || [];
-    if (missing.length === 0) {
-      return { ...stageData, characters: syncedExisting, referenceImages: refImgs };
-    }
-    return {
-      ...stageData,
-      characters: [...syncedExisting, ...missing],
-      referenceImages: refImgs,
-    };
-  }, [sceneId, scenePanels, characterColors, stageData]);
+  const stage = useMemo<SceneStageData>(() => {
+    if (stageData) return stageData;
+    return buildDefaultStage(sceneId, scenePanels, characterColors);
+  }, [stageData, sceneId, scenePanels, characterColors]);
 
   const stageLatestRef = useRef(stage);
   stageLatestRef.current = stage;
@@ -320,49 +398,53 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     [stage, scenePanels, currentPanel.id]
   );
 
+  useEffect(() => {
+    setSelectedCharId(null);
+    setSelectedLightId(null);
+    setSelectedRefId(null);
+  }, [sceneId]);
+
   const availableScriptCharacters = useMemo(() => {
-    const inScene = new Set(stage.characters.map((c) => c.name.toUpperCase()));
-    return allScriptCharacters.filter((name) => !inScene.has(name.toUpperCase()));
+    const existing = new Set(stage.characters.map((c) => c.name.trim().toUpperCase()));
+    return allScriptCharacters.filter((name) => !existing.has(name.trim().toUpperCase()));
   }, [allScriptCharacters, stage.characters]);
 
+  // Close Add Character popover on outside click
   useEffect(() => {
     if (!showAddCharMenu) return;
-    const onDown = (e: PointerEvent) => {
-      if (addCharWrapRef.current && e.target instanceof Node && !addCharWrapRef.current.contains(e.target)) {
+    const onDown = (e: MouseEvent) => {
+      if (addCharWrapRef.current && !addCharWrapRef.current.contains(e.target as Node)) {
         setShowAddCharMenu(false);
       }
     };
-    window.addEventListener('pointerdown', onDown, true);
-    return () => window.removeEventListener('pointerdown', onDown, true);
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
   }, [showAddCharMenu]);
 
-  // Exact inverse of the SVG viewport transform: screen (clientX, clientY) -> endless world (wx, wy)
+  // Exact inverse transform: screen client (cx, cy) -> endless stage world (wx, wy)
   const clientToWorld = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
     if (!svg) return { x: 0, y: 0 };
     const rect = svg.getBoundingClientRect();
-    const sx = clientX - rect.left - (rect.width / 2 + stagePan.x);
-    const sy = clientY - rect.top - (rect.height / 2 + stagePan.y);
-    const invScale = 1 / Math.max(0.05, stageZoom);
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const dx = sx - (rect.width / 2 + stagePan.x);
+    const dy = sy - (rect.height / 2 + stagePan.y);
     const rad = (-stageRotation * Math.PI) / 180;
     const cos = Math.cos(rad);
     const sin = Math.sin(rad);
-    const rx = sx * cos - sy * sin;
-    const ry = sx * sin + sy * cos;
     return {
-      x: rx * invScale,
-      y: ry * invScale,
+      x: (dx * cos - dy * sin) / stageZoom,
+      y: (dx * sin + dy * cos) / stageZoom,
     };
   };
 
+  // Paste reference images when hovering inside the Top-Down Map panel
   const addReferenceBlob = async (blob: Blob) => {
     try {
       const { dataUrl, width, height } = await compressImageFileToDataUrl(blob);
-      const maxWorldW = 240;
-      const ratio = height / Math.max(1, width);
-      const w = maxWorldW;
-      const h = Math.max(40, Math.min(340, Math.round(maxWorldW * ratio)));
-      // Drop right at the center of the current viewport in world coordinates
+      const maxInitial = 260;
+      const scale = Math.min(1, maxInitial / Math.max(width, height, 1));
       const svg = svgRef.current;
       const rect = svg ? svg.getBoundingClientRect() : null;
       const centerWorld = rect
@@ -373,10 +455,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         dataUrl,
         x: Math.round(centerWorld.x),
         y: Math.round(centerWorld.y),
-        width: w,
-        height: h,
-        rotation: -stageRotation,
-        opacity: 0.85,
+        width: Math.max(50, Math.round(width * scale)),
+        height: Math.max(50, Math.round(height * scale)),
+        rotation: 0,
+        opacity: 0.9,
       };
       const curr = stageLatestRef.current;
       onChangeStageData(sceneId, {
@@ -384,6 +466,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         referenceImages: [...(curr.referenceImages || []), newRef],
       });
       setSelectedRefId(newRef.id);
+      setSelectedCharId(null);
+      setSelectedLightId(null);
     } catch {
       // ignore invalid image
     }
@@ -391,15 +475,14 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (!isPointerInside && !selectedRefId) return;
+      if (!isPointerInside) return;
       const items = e.clipboardData?.items;
       if (!items) return;
-      for (const item of Array.from(items)) {
-        if (item.type.startsWith('image/')) {
-          const blob = item.getAsFile();
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type.startsWith('image/')) {
+          const blob = items[i].getAsFile();
           if (blob) {
             e.preventDefault();
-            e.stopPropagation();
             void addReferenceBlob(blob);
             return;
           }
@@ -408,23 +491,119 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [isPointerInside, selectedRefId, sceneId, stagePan, stageZoom, stageRotation]);
+  }, [isPointerInside, sceneId]);
+
+  // Render HiDPI Vector Drawing Canvas (100% identical brush/charcoal/pressure/gradient engine!)
+  useEffect(() => {
+    const canvas = drawCanvasRef.current;
+    if (!canvas) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pw = Math.max(1, Math.round(viewportSize.w * dpr));
+    const ph = Math.max(1, Math.round(viewportSize.h * dpr));
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, pw, ph);
+
+    ctx.scale(dpr, dpr);
+    ctx.translate(viewportSize.w / 2 + stagePan.x, viewportSize.h / 2 + stagePan.y);
+    ctx.rotate((stageRotation * Math.PI) / 180);
+    ctx.scale(stageZoom, stageZoom);
+
+    const elements: VectorElement[] = [...(stage.mapElements || [])];
+    if (draftElement) elements.push(draftElement);
+    if (elements.length > 0) {
+      drawVectorElements(ctx, elements);
+    }
+    ctx.restore();
+  }, [stage.mapElements, draftElement, viewportSize, stagePan, stageZoom, stageRotation]);
+
+  // Render HiDPI Real-Time 2D Ray-Cast Lighting & Shadows Canvas
+  useEffect(() => {
+    const canvas = lightCanvasRef.current;
+    if (!canvas) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pw = Math.max(1, Math.round(viewportSize.w * dpr));
+    const ph = Math.max(1, Math.round(viewportSize.h * dpr));
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    if (!lightOffscreenRef.current) {
+      lightOffscreenRef.current = document.createElement('canvas');
+    }
+
+    const activeLights = (stage.lights || []).map((light) => ({
+      light,
+      pose: keyframe.lights?.[light.id] || { x: 0, y: -110, angle: Math.PI / 2 },
+    }));
+
+    const activeWalls: StageWall[] = [...(stage.walls || [])];
+    if (draftWall && draftWall.points.length >= 2) activeWalls.push(draftWall);
+
+    const shadowActors = stage.characters.map((c) => {
+      const pos = keyframe.characters[c.id] || { x: 0, y: 0, angle: Math.PI / 2 };
+      return { x: pos.x, y: pos.y, radius: 13 };
+    });
+
+    const shadowProps: VectorElement[] = [...(stage.mapElements || [])];
+    if (draftElement) shadowProps.push(draftElement);
+
+    renderStageLighting({
+      ctx,
+      offscreen: lightOffscreenRef.current,
+      width: viewportSize.w,
+      height: viewportSize.h,
+      dpr,
+      pan: stagePan,
+      zoom: stageZoom,
+      rotationDeg: stageRotation,
+      lights: activeLights,
+      walls: activeWalls,
+      actors: shadowActors,
+      props: shadowProps,
+    });
+  }, [
+    stage.lights,
+    stage.walls,
+    stage.characters,
+    stage.mapElements,
+    draftWall,
+    draftElement,
+    keyframe,
+    viewportSize,
+    stagePan,
+    stageZoom,
+    stageRotation,
+  ]);
 
   const dragRef = useRef<{
     kind:
-      | 'stage-pan'
-      | 'stage-rotate'
       | 'camera'
       | 'camera-aim'
       | 'char'
       | 'char-aim'
+      | 'light'
+      | 'light-aim'
       | 'pen'
       | 'lasso'
+      | 'wall'
       | 'eraser'
       | 'ref-move'
       | 'ref-scale'
-      | 'ref-rotate';
+      | 'ref-rotate'
+      | 'stage-pan'
+      | 'stage-rotate';
     charId?: string;
+    lightId?: string;
     refId?: string;
     startClientX: number;
     startClientY: number;
@@ -432,6 +611,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     startPanY: number;
     startRot: number;
     startAngle?: number;
+    startWorldX?: number;
+    startWorldY?: number;
     offsetX: number;
     offsetY: number;
     origW?: number;
@@ -440,10 +621,11 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   } | null>(null);
 
   const commitKeyframe = (nextKf: StageKeyframe) => {
+    const curr = stageLatestRef.current;
     onChangeStageData(sceneId, {
-      ...stage,
+      ...curr,
       keyframes: {
-        ...stage.keyframes,
+        ...curr.keyframes,
         [currentPanel.id]: nextKf,
       },
     });
@@ -492,6 +674,9 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         [currentPanel.id]: nextKf,
       },
     });
+    setSelectedCharId(newChar.id);
+    setSelectedLightId(null);
+    setSelectedRefId(null);
     setNewCharName('');
     setShowAddCharMenu(false);
   };
@@ -512,9 +697,65 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     onChangeCharacterColor?.(charName, nextColor);
   };
 
-  useEffect(() => {
+  const handleAddLight = (kind: 'point' | 'cone') => {
+    const svg = svgRef.current;
+    const rect = svg ? svg.getBoundingClientRect() : null;
+    const centerWorld = rect
+      ? clientToWorld(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      : { x: 0, y: -110 };
+
+    const newLight: StageLight = {
+      id: `light-${uuidv4().slice(0, 8)}`,
+      kind,
+      color: kind === 'cone' ? '#e2f3ff' : '#ffe0a3',
+      intensity: 0.85,
+      radius: kind === 'cone' ? 560 : 420,
+      height: 0.95,
+      coneAngle: kind === 'cone' ? (58 * Math.PI) / 180 : undefined,
+    };
+
+    const nextKf: StageKeyframe = {
+      ...keyframe,
+      lights: {
+        ...(keyframe.lights || {}),
+        [newLight.id]: {
+          x: Math.round(centerWorld.x),
+          y: Math.round(centerWorld.y - 40),
+          angle: Math.PI / 2,
+        },
+      },
+    };
+
+    onChangeStageData(sceneId, {
+      ...stage,
+      lights: [...(stage.lights || []), newLight],
+      keyframes: {
+        ...stage.keyframes,
+        [currentPanel.id]: nextKf,
+      },
+    });
+    setSelectedLightId(newLight.id);
     setSelectedCharId(null);
-  }, [sceneId]);
+    setSelectedRefId(null);
+    setWallMode(false);
+  };
+
+  const handleUpdateLight = (lightId: string, patch: Partial<StageLight>) => {
+    const curr = stageLatestRef.current;
+    onChangeStageData(sceneId, {
+      ...curr,
+      lights: (curr.lights || []).map((l) => (l.id === lightId ? { ...l, ...patch } : l)),
+    });
+  };
+
+  const handleRemoveLight = (lightId: string) => {
+    const curr = stageLatestRef.current;
+    onChangeStageData(sceneId, {
+      ...curr,
+      lights: (curr.lights || []).filter((l) => l.id !== lightId),
+    });
+    if (selectedLightId === lightId) setSelectedLightId(null);
+  };
 
   const updateRefImage = (refId: string, patch: Partial<StageReferenceImage>) => {
     const refs = stage.referenceImages || [];
@@ -536,24 +777,73 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const eraseAtWorld = (wx: number, wy: number) => {
     const tol = 14 / Math.max(0.2, stageZoom);
     const curr = stageLatestRef.current;
-    const hit = curr.mapStrokes.find((s) => hitTestStageStroke(s, wx, wy, tol));
-    if (hit) {
+
+    const hitWall = (curr.walls || []).find((w) => hitTestWall(w, wx, wy, tol));
+    if (hitWall) {
       onChangeStageData(sceneId, {
         ...curr,
-        mapStrokes: curr.mapStrokes.filter((s) => s.id !== hit.id),
+        walls: (curr.walls || []).filter((w) => w.id !== hitWall.id),
+      });
+      return;
+    }
+
+    const hitElId = hitTestVectorElement(curr.mapElements || [], wx, wy, tol);
+    if (hitElId) {
+      onChangeStageData(sceneId, {
+        ...curr,
+        mapElements: (curr.mapElements || []).filter((el) => el.id !== hitElId),
+      });
+      return;
+    }
+
+    const hitLegacy = curr.mapStrokes.find((s) => hitTestLegacyStroke(s, wx, wy, tol));
+    if (hitLegacy) {
+      onChangeStageData(sceneId, {
+        ...curr,
+        mapStrokes: curr.mapStrokes.filter((s) => s.id !== hitLegacy.id),
       });
     }
+  };
+
+  const handleUndoStageDrawing = () => {
+    const curr = stageLatestRef.current;
+    if (wallMode && (curr.walls || []).length > 0) {
+      onChangeStageData(sceneId, { ...curr, walls: (curr.walls || []).slice(0, -1) });
+      return;
+    }
+    if ((curr.mapElements || []).length > 0) {
+      onChangeStageData(sceneId, { ...curr, mapElements: (curr.mapElements || []).slice(0, -1) });
+      return;
+    }
+    if ((curr.walls || []).length > 0) {
+      onChangeStageData(sceneId, { ...curr, walls: (curr.walls || []).slice(0, -1) });
+      return;
+    }
+    if (curr.mapStrokes.length > 0) {
+      onChangeStageData(sceneId, { ...curr, mapStrokes: curr.mapStrokes.slice(0, -1) });
+    }
+  };
+
+  const handleClearStageDrawings = () => {
+    const curr = stageLatestRef.current;
+    onChangeStageData(sceneId, {
+      ...curr,
+      mapStrokes: [],
+      mapElements: [],
+      walls: [],
+    });
   };
 
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
 
-    // 2-finger touch gesture (pan + pinch zoom + twist rotate!)
+    // 2-finger touch gesture (pan + pinch zoom + twist rotate)
     if (e.pointerType === 'touch') {
       touchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (touchesRef.current.size === 2) {
         dragRef.current = null;
-        setDraftStroke(null);
+        setDraftElement(null);
+        setDraftWall(null);
         const pts = Array.from(touchesRef.current.values());
         pinchRef.current = {
           prevDist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
@@ -566,7 +856,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       if (touchesRef.current.size > 2) return;
     }
 
-    // Alt + Drag (or Shift + Right-Drag) -> Rotate the endless stage!
+    // Alt + Drag (or Shift + Right-Drag) -> Rotate the endless stage
     if ((e.altKey && e.button === 0) || (e.shiftKey && e.button === 2)) {
       const rect = svgRef.current?.getBoundingClientRect();
       const cx = rect ? rect.left + rect.width / 2 + stagePan.x : 0;
@@ -605,13 +895,62 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     const pt = clientToWorld(e.clientX, e.clientY);
     const hitScale = 1 / Math.max(0.25, stageZoom);
 
-    // 1. ALWAYS allow grabbing Camera & Actors FIRST — even when in Pen or Lasso tool!
+    // 1. ALWAYS allow grabbing Lights, Camera & Actors FIRST — even when in Pen, Lasso, or Wall tool!
+    // 1a. Selected Cone light aim handle
+    if (selectedLightId) {
+      const selLight = (stage.lights || []).find((l) => l.id === selectedLightId);
+      const selPose = selLight ? keyframe.lights?.[selLight.id] : undefined;
+      if (selLight && selLight.kind === 'cone' && selPose) {
+        const lAimX = selPose.x + Math.cos(selPose.angle) * 56;
+        const lAimY = selPose.y + Math.sin(selPose.angle) * 56;
+        if (Math.hypot(pt.x - lAimX, pt.y - lAimY) <= 15 * hitScale) {
+          dragRef.current = {
+            kind: 'light-aim',
+            lightId: selLight.id,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            startPanX: stagePan.x,
+            startPanY: stagePan.y,
+            startRot: stageRotation,
+            offsetX: 0,
+            offsetY: 0,
+          };
+          return;
+        }
+      }
+    }
+
+    // 1b. Light bodies
+    for (const l of stage.lights || []) {
+      const pose = keyframe.lights?.[l.id];
+      if (!pose) continue;
+      if (Math.hypot(pt.x - pose.x, pt.y - pose.y) <= 18 * hitScale) {
+        setSelectedLightId(l.id);
+        setSelectedCharId(null);
+        setSelectedRefId(null);
+        dragRef.current = {
+          kind: 'light',
+          lightId: l.id,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startPanX: stagePan.x,
+          startPanY: stagePan.y,
+          startRot: stageRotation,
+          offsetX: pose.x - pt.x,
+          offsetY: pose.y - pt.y,
+        };
+        return;
+      }
+    }
+
+    // 1c. Camera aim handle & body
     const cam = keyframe.camera;
     const aimX = cam.x + Math.cos(cam.angle) * 72;
     const aimY = cam.y + Math.sin(cam.angle) * 72;
     if (Math.hypot(pt.x - aimX, pt.y - aimY) <= 18 * hitScale) {
       setSelectedRefId(null);
       setSelectedCharId(null);
+      setSelectedLightId(null);
       dragRef.current = {
         kind: 'camera-aim',
         startClientX: e.clientX,
@@ -627,6 +966,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     if (Math.hypot(pt.x - cam.x, pt.y - cam.y) <= 24 * hitScale) {
       setSelectedRefId(null);
       setSelectedCharId(null);
+      setSelectedLightId(null);
       dragRef.current = {
         kind: 'camera',
         startClientX: e.clientX,
@@ -640,7 +980,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       return;
     }
 
-    // Rotate handle is ONLY visible & interactive for the currently selected actor
+    // 1d. Rotate handle is ONLY visible & interactive for the currently selected actor
     if (selectedCharId) {
       const selChar = stage.characters.find((c) => c.id === selectedCharId);
       const selPos = selChar ? keyframe.characters[selChar.id] : undefined;
@@ -649,6 +989,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         const cAimY = selPos.y + Math.sin(selPos.angle) * 26;
         if (Math.hypot(pt.x - cAimX, pt.y - cAimY) <= 13 * hitScale) {
           setSelectedRefId(null);
+          setSelectedLightId(null);
           dragRef.current = {
             kind: 'char-aim',
             charId: selChar.id,
@@ -665,11 +1006,13 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       }
     }
 
+    // 1e. Actor bodies
     for (const c of stage.characters) {
       const pos = keyframe.characters[c.id];
       if (!pos) continue;
       if (Math.hypot(pt.x - pos.x, pt.y - pos.y) <= 20 * hitScale) {
         setSelectedRefId(null);
+        setSelectedLightId(null);
         setSelectedCharId(c.id);
         dragRef.current = {
           kind: 'char',
@@ -738,7 +1081,33 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       }
     }
 
-    // 3. Shared main tool actions on the endless stage!
+    // 3. Dedicated WALL drawing tool (freehand or hold Shift for straight wall!)
+    if (wallMode) {
+      setSelectedRefId(null);
+      setSelectedCharId(null);
+      setSelectedLightId(null);
+      dragRef.current = {
+        kind: 'wall',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPanX: stagePan.x,
+        startPanY: stagePan.y,
+        startRot: stageRotation,
+        startWorldX: pt.x,
+        startWorldY: pt.y,
+        offsetX: 0,
+        offsetY: 0,
+      };
+      setDraftWall({
+        id: `wall-${uuidv4().slice(0, 8)}`,
+        points: [pt, pt],
+        thickness: 8,
+        height: 0.85,
+      });
+      return;
+    }
+
+    // 4. Shared main tool actions on the endless stage (exact drawing plane parity!)
     if (tool === 'pan') {
       dragRef.current = {
         kind: 'stage-pan',
@@ -754,7 +1123,6 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     }
 
     if (tool === 'select') {
-      // Hit-test reference images to move/select
       for (let i = refs.length - 1; i >= 0; i--) {
         const r = refs[i];
         const rad = (r.rotation * Math.PI) / 180;
@@ -767,6 +1135,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         if (Math.abs(lx) <= r.width / 2 && Math.abs(ly) <= r.height / 2) {
           setSelectedRefId(r.id);
           setSelectedCharId(null);
+          setSelectedLightId(null);
           dragRef.current = {
             kind: 'ref-move',
             refId: r.id,
@@ -783,12 +1152,14 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       }
       setSelectedRefId(null);
       setSelectedCharId(null);
+      setSelectedLightId(null);
       return;
     }
 
     if (tool === 'eraser') {
       setSelectedRefId(null);
       setSelectedCharId(null);
+      setSelectedLightId(null);
       dragRef.current = {
         kind: 'eraser',
         startClientX: e.clientX,
@@ -806,6 +1177,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     if (tool === 'lasso-fill' || tool === 'gradient-lasso') {
       setSelectedRefId(null);
       setSelectedCharId(null);
+      setSelectedLightId(null);
       dragRef.current = {
         kind: 'lasso',
         startClientX: e.clientX,
@@ -816,19 +1188,31 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         offsetX: 0,
         offsetY: 0,
       };
-      setDraftStroke({
+      const newFill: VectorFill = {
         id: uuidv4(),
         kind: 'fill',
-        points: [pt],
         color,
         opacity: fillOpacity,
-      });
+        points: [{ x: pt.x, y: pt.y }],
+        gradient:
+          tool === 'gradient-lasso'
+            ? {
+                x1: pt.x,
+                y1: pt.y,
+                x2: pt.x + 1,
+                y2: pt.y,
+                endColor: gradientEndColor || undefined,
+              }
+            : undefined,
+      };
+      setDraftElement(newFill);
       return;
     }
 
-    // Default: Pen / Charcoal drawing using the main brush color & size!
+    // Default: Pen / Charcoal drawing obeying pressure, pressure curve, min/max size, and smoothing!
     setSelectedRefId(null);
     setSelectedCharId(null);
+    setSelectedLightId(null);
     dragRef.current = {
       kind: 'pen',
       startClientX: e.clientX,
@@ -839,14 +1223,21 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       offsetX: 0,
       offsetY: 0,
     };
-    setDraftStroke({
+    const rawP = e.pointerType === 'pen' ? Math.max(0.05, Math.min(1, e.pressure || 0.5)) : 0.5;
+    const mappedP = pressureEnabled ? evaluatePressureCurve(rawP, pressureCurve) : 0.5;
+    const firstPt: VectorPoint = { x: pt.x, y: pt.y, pressure: mappedP };
+    const newStroke: VectorStroke = {
       id: uuidv4(),
-      kind: 'pen',
-      points: [pt],
+      kind: 'stroke',
+      brushType: tool === 'charcoal' ? 'charcoal' : 'pen',
       color,
-      size: Math.max(1.5, brushSize * 0.5),
-      opacity: tool === 'charcoal' ? 0.72 : 1,
-    });
+      size: brushSize,
+      minSize: brushMinSize,
+      maxSize: brushMaxSize,
+      pressureEnabled,
+      points: [firstPt],
+    };
+    setDraftElement(newStroke);
   };
 
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -903,11 +1294,58 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       return;
     }
 
-    if ((drag.kind === 'pen' || drag.kind === 'lasso') && draftStroke) {
-      const last = draftStroke.points[draftStroke.points.length - 1];
+    if (drag.kind === 'wall' && draftWall) {
+      if (e.shiftKey && drag.startWorldX !== undefined && drag.startWorldY !== undefined) {
+        // Hold Shift -> crisp straight wall segment!
+        setDraftWall({
+          ...draftWall,
+          points: [{ x: drag.startWorldX, y: drag.startWorldY }, pt],
+        });
+      } else {
+        const last = draftWall.points[draftWall.points.length - 1];
+        const minStep = 4 / Math.max(0.25, stageZoom);
+        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minStep) {
+          setDraftWall({ ...draftWall, points: [...draftWall.points, pt] });
+        }
+      }
+      return;
+    }
+
+    if (drag.kind === 'pen' && draftElement && draftElement.kind === 'stroke') {
+      const last = draftElement.points[draftElement.points.length - 1];
+      const minStep = 2.2 / Math.max(0.25, stageZoom);
+      if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minStep) {
+        const rawP = e.pointerType === 'pen' ? Math.max(0.05, Math.min(1, e.pressure || 0.5)) : 0.5;
+        const mappedP = pressureEnabled ? evaluatePressureCurve(rawP, pressureCurve) : 0.5;
+        setDraftElement({
+          ...draftElement,
+          points: [...draftElement.points, { x: pt.x, y: pt.y, pressure: mappedP }],
+        });
+      }
+      return;
+    }
+
+    if (drag.kind === 'lasso' && draftElement && draftElement.kind === 'fill') {
+      const last = draftElement.points[draftElement.points.length - 1];
       const minStep = 2.5 / Math.max(0.25, stageZoom);
       if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minStep) {
-        setDraftStroke({ ...draftStroke, points: [...draftStroke.points, pt] });
+        const nextPts = [...draftElement.points, { x: pt.x, y: pt.y }];
+        let nextGrad = draftElement.gradient;
+        if (nextGrad) {
+          let maxD = 0;
+          let gx2 = nextGrad.x2;
+          let gy2 = nextGrad.y2;
+          for (const q of nextPts) {
+            const d = Math.hypot(q.x - nextGrad.x1, q.y - nextGrad.y1);
+            if (d > maxD) {
+              maxD = d;
+              gx2 = q.x;
+              gy2 = q.y;
+            }
+          }
+          nextGrad = { ...nextGrad, x2: gx2, y2: gy2 };
+        }
+        setDraftElement({ ...draftElement, points: nextPts, gradient: nextGrad });
       }
       return;
     }
@@ -935,6 +1373,34 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       if (!refObj) return;
       const deg = Math.round((Math.atan2(pt.y - refObj.y, pt.x - refObj.x) * 180) / Math.PI + 90);
       updateRefImage(drag.refId, { rotation: deg });
+      return;
+    }
+
+    if (drag.kind === 'light' && drag.lightId) {
+      const prev = keyframe.lights?.[drag.lightId] || { x: 0, y: -110, angle: Math.PI / 2 };
+      commitKeyframe({
+        ...keyframe,
+        lights: {
+          ...(keyframe.lights || {}),
+          [drag.lightId]: {
+            ...prev,
+            x: Math.round(pt.x + drag.offsetX),
+            y: Math.round(pt.y + drag.offsetY),
+          },
+        },
+      });
+      return;
+    }
+    if (drag.kind === 'light-aim' && drag.lightId) {
+      const prev = keyframe.lights?.[drag.lightId] || { x: 0, y: -110, angle: Math.PI / 2 };
+      const angle = Math.atan2(pt.y - prev.y, pt.x - prev.x);
+      commitKeyframe({
+        ...keyframe,
+        lights: {
+          ...(keyframe.lights || {}),
+          [drag.lightId]: { ...prev, angle },
+        },
+      });
       return;
     }
 
@@ -989,22 +1455,50 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     }
     const drag = dragRef.current;
     dragRef.current = null;
-    if ((drag?.kind === 'pen' || drag?.kind === 'lasso') && draftStroke) {
-      const minPts = drag.kind === 'lasso' ? 3 : 2;
-      if (draftStroke.points.length >= minPts) {
+
+    if (drag?.kind === 'wall' && draftWall) {
+      const pts = draftWall.points;
+      const totalLen = pts.reduce(
+        (acc, p, i) => (i === 0 ? 0 : acc + Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y)),
+        0
+      );
+      if (pts.length >= 2 && totalLen >= 6) {
+        const curr = stageLatestRef.current;
         onChangeStageData(sceneId, {
-          ...stage,
-          mapStrokes: [...stage.mapStrokes, draftStroke],
+          ...curr,
+          walls: [...(curr.walls || []), draftWall],
         });
       }
-      setDraftStroke(null);
+      setDraftWall(null);
+      return;
+    }
+
+    if ((drag?.kind === 'pen' || drag?.kind === 'lasso') && draftElement) {
+      const curr = stageLatestRef.current;
+      if (draftElement.kind === 'stroke' && draftElement.points.length >= 2) {
+        const smoothed =
+          smoothing > 0 ? smoothStrokePoints(draftElement.points, smoothing) : draftElement.points;
+        const finalized = optimizeVectorElement({ ...draftElement, points: smoothed });
+        onChangeStageData(sceneId, {
+          ...curr,
+          mapElements: [...(curr.mapElements || []), finalized],
+        });
+      } else if (draftElement.kind === 'fill' && draftElement.points.length >= 3) {
+        const smoothed =
+          smoothing > 0 ? smoothPolygonPoints(draftElement.points, smoothing) : draftElement.points;
+        const finalized = optimizeVectorElement({ ...draftElement, points: smoothed });
+        onChangeStageData(sceneId, {
+          ...curr,
+          mapElements: [...(curr.mapElements || []), finalized],
+        });
+      }
+      setDraftElement(null);
     }
   };
 
   const handleSvgWheel = (e: React.WheelEvent<SVGSVGElement>) => {
     e.preventDefault();
     if (e.altKey) {
-      // Alt + Wheel rotates the stage smoothly
       setStageRotation((r) => Math.round(r + (e.deltaY > 0 ? 8 : -8)));
       return;
     }
@@ -1024,7 +1518,6 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   };
 
   const renderCamera = (cam: StageCameraPose, isGhost: boolean) => {
-    // Extend FOV far into the endless stage and fade smoothly to 0 so it never hits a hard stop
     const fadeRadius = Math.max(520, Math.round(520 / Math.max(0.25, stageZoom)));
     const frustumLen = fadeRadius * 1.45;
     const halfFov = cam.fov * 0.5;
@@ -1038,7 +1531,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     const suffix = isGhost ? 'ghost' : 'active';
     const fillGradId = `topdown-fov-fill-${suffix}`;
     const strokeGradId = `topdown-fov-stroke-${suffix}`;
-    const baseColor = isGhost ? '#1e1e1e' : '#0e7490';
+    const baseColor = isGhost ? '#e5e5e5' : '#38bdf8';
 
     return (
       <g opacity={isGhost ? 0.34 : 1} style={{ pointerEvents: isGhost ? 'none' : 'auto' }}>
@@ -1062,20 +1555,18 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             r={fadeRadius}
             gradientUnits="userSpaceOnUse"
           >
-            <stop offset="0%" stopColor={baseColor} stopOpacity={isGhost ? 0.36 : 0.72} />
-            <stop offset="45%" stopColor={baseColor} stopOpacity={isGhost ? 0.16 : 0.32} />
-            <stop offset="80%" stopColor={baseColor} stopOpacity={isGhost ? 0.04 : 0.07} />
+            <stop offset="0%" stopColor={baseColor} stopOpacity={isGhost ? 0.36 : 0.78} />
+            <stop offset="45%" stopColor={baseColor} stopOpacity={isGhost ? 0.16 : 0.35} />
+            <stop offset="80%" stopColor={baseColor} stopOpacity={isGhost ? 0.04 : 0.08} />
             <stop offset="100%" stopColor={baseColor} stopOpacity={0} />
           </radialGradient>
         </defs>
-        {/* Seamless fading FOV cone fill (no closing far-edge line) */}
         <path
           d={`M ${cam.x} ${cam.y} L ${leftX} ${leftY} L ${rightX} ${rightY} Z`}
           fill={`url(#${fillGradId})`}
           stroke="none"
           style={{ pointerEvents: 'none' }}
         />
-        {/* Fading left & right FOV boundary rays */}
         <line
           x1={cam.x}
           y1={cam.y}
@@ -1103,14 +1594,14 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               y1={cam.y}
               x2={aimX}
               y2={aimY}
-              stroke="rgba(14, 116, 144, 0.85)"
-              strokeWidth={1.5}
+              stroke="rgba(56, 189, 248, 0.9)"
+              strokeWidth={1.6}
             />
             <circle
               cx={aimX}
               cy={aimY}
               r={6}
-              fill="#0ea5e9"
+              fill="#38bdf8"
               stroke="#141414"
               strokeWidth={1.6}
               style={{ cursor: 'grab' }}
@@ -1130,7 +1621,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           />
           <polygon
             points="8,-6 17,-10 17,10 8,6"
-            fill={isGhost ? '#737373' : '#0ea5e9'}
+            fill={isGhost ? '#737373' : '#38bdf8'}
             stroke="#111111"
             strokeWidth={1.5}
           />
@@ -1139,7 +1630,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     );
   };
 
-  const renderMapStroke = (s: StageMapStroke, isDraft = false) => {
+  const renderLegacyStroke = (s: StageMapStroke) => {
     if (s.kind === 'fill') {
       return (
         <path
@@ -1147,23 +1638,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           d={smoothPathD(s.points, true)}
           fill={s.color || '#8c8c8c'}
           fillOpacity={s.opacity ?? 0.45}
-          stroke={isDraft ? 'rgba(20,20,20,0.35)' : 'none'}
-          strokeWidth={1}
-        />
-      );
-    }
-    if (s.kind === 'box' && s.points.length >= 2) {
-      const [a, b] = s.points;
-      return (
-        <rect
-          key={s.id}
-          x={Math.min(a.x, b.x)}
-          y={Math.min(a.y, b.y)}
-          width={Math.abs(b.x - a.x)}
-          height={Math.abs(b.y - a.y)}
-          fill="rgba(0,0,0,0.08)"
-          stroke={s.color || '#222222'}
-          strokeWidth={2.5}
+          stroke="none"
         />
       );
     }
@@ -1187,17 +1662,22 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const selectedCharColor = selectedCharObj
     ? getCharacterColor(selectedCharObj.name, characterColors) || selectedCharObj.color
     : '#38bdf8';
-  const mapFills = stage.mapStrokes.filter((s) => s.kind === 'fill');
-  const mapLines = stage.mapStrokes.filter((s) => s.kind !== 'fill');
+  const selectedLightObj = (stage.lights || []).find((l) => l.id === selectedLightId) || null;
 
-  const stageCursor =
-    tool === 'pan'
-      ? 'grab'
-      : tool === 'eraser'
-      ? 'cell'
-      : tool === 'select'
-      ? 'default'
-      : 'crosshair';
+  const hasDrawingsToUndo =
+    (stage.mapElements?.length || 0) > 0 ||
+    (stage.walls?.length || 0) > 0 ||
+    stage.mapStrokes.length > 0;
+
+  const stageCursor = wallMode
+    ? 'crosshair'
+    : tool === 'pan'
+    ? 'grab'
+    : tool === 'eraser'
+    ? 'cell'
+    : tool === 'select'
+    ? 'default'
+    : 'crosshair';
 
   const worldTransform = `translate(${viewportSize.w / 2 + stagePan.x}, ${
     viewportSize.h / 2 + stagePan.y
@@ -1219,7 +1699,6 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         height: '100%',
         width: '100%',
         background: '#1c1c1c',
-        borderRight: '1px solid rgba(255,255,255,0.12)',
         display: 'flex',
         flexDirection: 'column',
         paddingTop: 52,
@@ -1240,7 +1719,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         }}
       />
 
-      {/* Scene Slugline Header + Slim Stage-Only Controls (uses shared main drawing tools!) */}
+      {/* Scene Slugline Header + Wall, Lights, FOV & View Controls */}
       <div
         style={{
           padding: '7px 12px',
@@ -1272,13 +1751,13 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             className="ss-btn"
             style={{ padding: 4, flexShrink: 0 }}
             onClick={onClose}
-            title="Close Top-Down Split View"
+            title="Close Top-Down Map View"
           >
             <X size={14} />
           </button>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
           <span
             className="font-script"
             style={{
@@ -1292,6 +1771,37 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           >
             #{currentPanelIndexInProject + 1} · {isExplicit ? 'Keyframed' : 'Inherited'}
           </span>
+
+          {/* New WALL drawing tool (freehand or Shift for straight wall) */}
+          <button
+            type="button"
+            className={`ss-btn ${wallMode ? 'ss-btn-active' : ''}`}
+            style={{ fontSize: 10, padding: '2px 7px' }}
+            onClick={() => setWallMode((v) => !v)}
+            title="Draw Shadow-Casting Walls (Freehand, or hold Shift for straight walls)"
+          >
+            <Minus size={11} strokeWidth={3} /> Wall
+          </button>
+
+          {/* Add Point Light & Cone Light */}
+          <button
+            type="button"
+            className="ss-btn"
+            style={{ fontSize: 10, padding: '2px 7px', color: '#fde68a' }}
+            onClick={() => handleAddLight('point')}
+            title="Add Point Light (casts 360° ray-cast shadows)"
+          >
+            <Sun size={11} /> +Point
+          </button>
+          <button
+            type="button"
+            className="ss-btn"
+            style={{ fontSize: 10, padding: '2px 7px', color: '#bae6fd' }}
+            onClick={() => handleAddLight('cone')}
+            title="Add Directional Cone Light (casts aimed ray-cast shadows)"
+          >
+            <Lightbulb size={11} /> +Cone
+          </button>
 
           <button
             type="button"
@@ -1307,14 +1817,9 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             type="button"
             className="ss-btn"
             style={{ fontSize: 10, padding: '2px 5px' }}
-            disabled={stage.mapStrokes.length === 0}
-            onClick={() =>
-              onChangeStageData(sceneId, {
-                ...stage,
-                mapStrokes: stage.mapStrokes.slice(0, -1),
-              })
-            }
-            title="Undo last map stroke/fill"
+            disabled={!hasDrawingsToUndo}
+            onClick={handleUndoStageDrawing}
+            title="Undo last stage stroke/fill/wall"
           >
             <Undo2 size={11} />
           </button>
@@ -1323,9 +1828,9 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             type="button"
             className="ss-btn"
             style={{ fontSize: 10, padding: '2px 5px', color: '#fca5a5' }}
-            disabled={stage.mapStrokes.length === 0}
-            onClick={() => onChangeStageData(sceneId, { ...stage, mapStrokes: [] })}
-            title="Clear drawn floorplan"
+            disabled={!hasDrawingsToUndo}
+            onClick={handleClearStageDrawings}
+            title="Clear drawn floorplan & walls"
           >
             <Trash2 size={11} />
           </button>
@@ -1342,7 +1847,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                 const rad = (Number(e.target.value) * Math.PI) / 180;
                 commitKeyframe({ ...keyframe, camera: { ...keyframe.camera, fov: rad } });
               }}
-              style={{ width: 56 }}
+              style={{ width: 52 }}
             />
           </label>
 
@@ -1394,6 +1899,141 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Selected Light Inspector Bar (Height -> Shadow Cast Length, Reach, Spread, Intensity, Color) */}
+      {selectedLightObj && (
+        <div
+          style={{
+            padding: '5px 10px',
+            background: '#242424',
+            borderBottom: `1px solid ${selectedLightObj.color}55`,
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 8,
+            fontSize: 10,
+            color: '#d4d4d4',
+          }}
+        >
+          <span style={{ color: selectedLightObj.color, fontWeight: 800, textTransform: 'uppercase' }}>
+            {selectedLightObj.kind === 'cone' ? 'Cone Light' : 'Point Light'}
+          </span>
+
+          <label
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            title="Light Height: Low casts long dramatic shadows, High casts short overhead shadows"
+          >
+            <span>Height {selectedLightObj.height.toFixed(1)}</span>
+            <input
+              type="range"
+              min={0.2}
+              max={2.8}
+              step={0.05}
+              value={selectedLightObj.height}
+              onChange={(e) => handleUpdateLight(selectedLightObj.id, { height: Number(e.target.value) })}
+              style={{ width: 62 }}
+            />
+          </label>
+
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} title="Light Reach">
+            <span>Reach</span>
+            <input
+              type="range"
+              min={160}
+              max={1100}
+              step={20}
+              value={selectedLightObj.radius}
+              onChange={(e) => handleUpdateLight(selectedLightObj.id, { radius: Number(e.target.value) })}
+              style={{ width: 54 }}
+            />
+          </label>
+
+          {selectedLightObj.kind === 'cone' && (
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} title="Cone Spread Angle">
+              <span>{Math.round(((selectedLightObj.coneAngle ?? Math.PI / 3) * 180) / Math.PI)}°</span>
+              <input
+                type="range"
+                min={15}
+                max={150}
+                step={5}
+                value={Math.round(((selectedLightObj.coneAngle ?? Math.PI / 3) * 180) / Math.PI)}
+                onChange={(e) =>
+                  handleUpdateLight(selectedLightObj.id, {
+                    coneAngle: (Number(e.target.value) * Math.PI) / 180,
+                  })
+                }
+                style={{ width: 50 }}
+              />
+            </label>
+          )}
+
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} title="Light Intensity">
+            <span>Int {Math.round(selectedLightObj.intensity * 100)}%</span>
+            <input
+              type="range"
+              min={0.2}
+              max={1}
+              step={0.05}
+              value={selectedLightObj.intensity}
+              onChange={(e) => handleUpdateLight(selectedLightObj.id, { intensity: Number(e.target.value) })}
+              style={{ width: 48 }}
+            />
+          </label>
+
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+            {LIGHT_COLOR_PRESETS.map((pr) => (
+              <button
+                key={pr.color}
+                type="button"
+                title={pr.label}
+                onClick={() => handleUpdateLight(selectedLightObj.id, { color: pr.color })}
+                style={{
+                  width: 13,
+                  height: 13,
+                  borderRadius: '50%',
+                  background: pr.color,
+                  border:
+                    selectedLightObj.color.toLowerCase() === pr.color.toLowerCase()
+                      ? '2px solid #ffffff'
+                      : '1px solid rgba(0,0,0,0.6)',
+                  cursor: 'pointer',
+                  padding: 0,
+                }}
+              />
+            ))}
+            <label
+              title="Custom light color"
+              style={{
+                width: 15,
+                height: 15,
+                borderRadius: '50%',
+                border: '1px dashed rgba(255,255,255,0.45)',
+                background: selectedLightObj.color,
+                position: 'relative',
+                overflow: 'hidden',
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="color"
+                value={selectedLightObj.color}
+                onChange={(e) => handleUpdateLight(selectedLightObj.id, { color: e.target.value })}
+                style={{ position: 'absolute', inset: -4, width: 22, height: 22, opacity: 0, cursor: 'pointer' }}
+              />
+            </label>
+          </div>
+
+          <button
+            type="button"
+            className="ss-btn"
+            style={{ marginLeft: 'auto', fontSize: 10, padding: '2px 7px', color: '#f87171' }}
+            onClick={() => handleRemoveLight(selectedLightObj.id)}
+            title="Delete this light"
+          >
+            <Trash2 size={11} /> Remove
+          </button>
+        </div>
+      )}
 
       {/* Selected Actor quick color picker bar (syncs to Script & all views!) */}
       {selectedCharObj && (
@@ -1518,12 +2158,39 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         </div>
       )}
 
-      {/* Endless Light 15% Grey Paper Surface (Pan, Zoom, Rotate, NO arbitrary borders, NO grid!) */}
+      {/* Endless 50% Neutral Grey Paper Surface: Vector Canvas + Ray-Cast Lighting Canvas + Interactive SVG */}
       <div
         ref={stageWrapRef}
         style={{ flex: 1, position: 'relative', overflow: 'hidden', background: PAPER_BG }}
         onContextMenu={(e) => e.preventDefault()}
       >
+        {/* Layer 1: HiDPI Vector Drawing Canvas (exact pen/charcoal/pressure/gradient engine!) */}
+        <canvas
+          ref={drawCanvasRef}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            pointerEvents: 'none',
+            zIndex: 1,
+          }}
+        />
+
+        {/* Layer 2: HiDPI Real-Time 2D Ray-Cast Lighting & Shadows Canvas */}
+        <canvas
+          ref={lightCanvasRef}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            pointerEvents: 'none',
+            zIndex: 2,
+          }}
+        />
+
+        {/* Layer 3: Interactive Endless SVG (References, Legacy Strokes, Walls, Camera, Actors, Lights) */}
         <svg
           ref={svgRef}
           width={viewportSize.w}
@@ -1535,6 +2202,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           onPointerCancel={handleSvgPointerUp}
           onWheel={handleSvgWheel}
           style={{
+            position: 'relative',
+            zIndex: 3,
             width: '100%',
             height: '100%',
             display: 'block',
@@ -1569,7 +2238,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                         width={r.width}
                         height={r.height}
                         fill="none"
-                        stroke="#0ea5e9"
+                        stroke="#38bdf8"
                         strokeWidth={2 / Math.max(0.25, stageZoom)}
                         strokeDasharray="5 3"
                       />
@@ -1578,14 +2247,14 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                         y1={-r.height / 2}
                         x2={0}
                         y2={-r.height / 2 - 22}
-                        stroke="#0ea5e9"
+                        stroke="#38bdf8"
                         strokeWidth={1.6 / Math.max(0.25, stageZoom)}
                       />
                       <circle
                         cx={0}
                         cy={-r.height / 2 - 22}
                         r={6 / Math.max(0.35, stageZoom)}
-                        fill="#0ea5e9"
+                        fill="#38bdf8"
                         stroke="#ffffff"
                         strokeWidth={1.6 / Math.max(0.35, stageZoom)}
                         style={{ cursor: 'grab' }}
@@ -1606,7 +2275,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                             height={hs * 2}
                             rx={2}
                             fill="#ffffff"
-                            stroke="#0ea5e9"
+                            stroke="#38bdf8"
                             strokeWidth={1.8 / Math.max(0.35, stageZoom)}
                             style={{ cursor: 'nwse-resize' }}
                           />
@@ -1618,13 +2287,53 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               );
             })}
 
-            {/* 2. Drawn Lasso Fills (strictly behind lines!) */}
-            {mapFills.map((s) => renderMapStroke(s))}
-            {draftStroke && draftStroke.kind === 'fill' && renderMapStroke(draftStroke, true)}
+            {/* 2. Legacy stage mapStrokes (backwards compatibility) */}
+            {stage.mapStrokes.map((s) => renderLegacyStroke(s))}
 
-            {/* 3. Drawn Pen Lines */}
-            {mapLines.map((s) => renderMapStroke(s))}
-            {draftStroke && draftStroke.kind !== 'fill' && renderMapStroke(draftStroke, true)}
+            {/* 3. Architectural Shadow-Casting Walls */}
+            {(stage.walls || []).map((w) => (
+              <g key={w.id} style={{ pointerEvents: 'none' }}>
+                <path
+                  d={smoothPathD(w.points, false)}
+                  fill="none"
+                  stroke="#181818"
+                  strokeWidth={w.thickness ?? 8}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d={smoothPathD(w.points, false)}
+                  fill="none"
+                  stroke="#cfcfcf"
+                  strokeWidth={1.4}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  opacity={0.75}
+                />
+              </g>
+            ))}
+            {draftWall && draftWall.points.length >= 2 && (
+              <g style={{ pointerEvents: 'none' }}>
+                <path
+                  d={smoothPathD(draftWall.points, false)}
+                  fill="none"
+                  stroke="#181818"
+                  strokeWidth={draftWall.thickness ?? 8}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  opacity={0.85}
+                />
+                <path
+                  d={smoothPathD(draftWall.points, false)}
+                  fill="none"
+                  stroke="#fde047"
+                  strokeWidth={1.5}
+                  strokeDasharray="5 3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </g>
+            )}
 
             {/* 4. Previous Panel Ghost Camera & Characters */}
             {prevKeyframe && (
@@ -1663,10 +2372,74 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               </g>
             )}
 
-            {/* 5. Active Camera + FOV Cone */}
+            {/* 5. Active Camera + Fading Infinite FOV Cone */}
             {renderCamera(keyframe.camera, false)}
 
-            {/* 6. Scene Characters (rotate handle hidden unless selected; labels stay upright!) */}
+            {/* 6. Scene Lights (Point & Cone — always draggable, aim handle when selected) */}
+            {(stage.lights || []).map((l) => {
+              const pose = keyframe.lights?.[l.id] || { x: 0, y: -110, angle: Math.PI / 2 };
+              const isSel = selectedLightId === l.id;
+              const deg = (pose.angle * 180) / Math.PI;
+              const aimX = pose.x + Math.cos(pose.angle) * 56;
+              const aimY = pose.y + Math.sin(pose.angle) * 56;
+              return (
+                <g key={l.id}>
+                  {isSel && l.kind === 'cone' && (
+                    <>
+                      <line
+                        x1={pose.x}
+                        y1={pose.y}
+                        x2={aimX}
+                        y2={aimY}
+                        stroke={l.color}
+                        strokeWidth={1.5}
+                        strokeDasharray="4 3"
+                      />
+                      <circle
+                        cx={aimX}
+                        cy={aimY}
+                        r={5.5}
+                        fill={l.color}
+                        stroke="#141414"
+                        strokeWidth={1.6}
+                        style={{ cursor: 'grab' }}
+                      />
+                    </>
+                  )}
+                  {isSel && (
+                    <circle
+                      cx={pose.x}
+                      cy={pose.y}
+                      r={18}
+                      fill="none"
+                      stroke={l.color}
+                      strokeWidth={1.4}
+                      strokeDasharray="3 3"
+                      opacity={0.85}
+                      style={{ pointerEvents: 'none' }}
+                    />
+                  )}
+                  {l.kind === 'point' ? (
+                    <g transform={`translate(${pose.x}, ${pose.y})`} style={{ cursor: 'grab' }}>
+                      <circle r={11} fill="rgba(20,20,20,0.72)" stroke={l.color} strokeWidth={2} />
+                      <circle r={5} fill={l.color} />
+                    </g>
+                  ) : (
+                    <g transform={`translate(${pose.x}, ${pose.y}) rotate(${deg})`} style={{ cursor: 'grab' }}>
+                      <polygon
+                        points="-9,-8 10,-4 10,4 -9,8"
+                        fill="#1f1f1f"
+                        stroke={l.color}
+                        strokeWidth={2}
+                      />
+                      <line x1={10} y1={-4} x2={10} y2={4} stroke={l.color} strokeWidth={2.5} />
+                    </g>
+                  )}
+                </g>
+              );
+            })}
+
+            {/* 7. Scene Characters (rotate handle hidden unless selected; labels stay upright!) */}
             {stage.characters.map((c) => {
               const pos = keyframe.characters[c.id] || { x: 0, y: 0, angle: Math.PI / 2 };
               const deg = (pos.angle * 180) / Math.PI;
@@ -1686,7 +2459,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                         stroke={actorColor}
                         strokeWidth={1.4}
                         strokeDasharray="3 3"
-                        opacity={0.8}
+                        opacity={0.85}
                         style={{ pointerEvents: 'none' }}
                       />
                       <line
@@ -1694,9 +2467,9 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                         y1={pos.y}
                         x2={aimX}
                         y2={aimY}
-                        stroke="#222222"
-                        strokeWidth={1.4}
-                        opacity={0.75}
+                        stroke="#ffffff"
+                        strokeWidth={1.5}
+                        opacity={0.8}
                       />
                       <circle
                         cx={aimX}
@@ -1732,7 +2505,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                       width={Math.max(48, c.name.length * 7.2 + 16)}
                       height={16}
                       rx={4}
-                      fill="rgba(22, 22, 22, 0.84)"
+                      fill="rgba(22, 22, 22, 0.88)"
                     />
                     <text
                       x={0}
@@ -1778,6 +2551,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               className="font-script"
               onClick={() => {
                 setSelectedRefId(null);
+                setSelectedLightId(null);
                 setSelectedCharId(isSelected ? null : c.id);
               }}
               title={`Click to select ${c.name} (rotate & change color)`}

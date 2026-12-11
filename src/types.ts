@@ -408,9 +408,33 @@ export interface StageCameraPose {
   fov: number; // radians (e.g. ~0.85 rad ≈ 50°)
 }
 
+export interface StageLightPose {
+  x: number;
+  y: number;
+  angle: number; // radians, used for 'cone' lights
+}
+
+export interface StageLight {
+  id: string;
+  kind: 'point' | 'cone';
+  color: string;
+  intensity: number; // 0.2..1.0
+  radius: number; // world units (e.g. 200..1200)
+  height: number; // 0.15..3.0 — controls how far ray-cast shadows extend
+  coneAngle?: number; // radians (for 'cone' lights)
+}
+
+export interface StageWall {
+  id: string;
+  points: { x: number; y: number }[];
+  thickness?: number;
+  height?: number;
+}
+
 export interface StageKeyframe {
   camera: StageCameraPose;
   characters: Record<string, { x: number; y: number; angle: number }>;
+  lights?: Record<string, StageLightPose>;
 }
 
 export interface StageMapStroke {
@@ -436,6 +460,12 @@ export interface StageReferenceImage {
 export interface SceneStageData {
   sceneId: string;
   mapStrokes: StageMapStroke[];
+  /** Full-fidelity VectorElements (pen, charcoal, lasso-fill, gradient-lasso with pressure) */
+  mapElements?: VectorElement[];
+  /** Architectural walls (freehand or Shift-straight) that cast crisp ray-cast shadows */
+  walls?: StageWall[];
+  /** Scene lighting rigs (point & cone lights with height-controlled ray-cast shadows) */
+  lights?: StageLight[];
   referenceImages?: StageReferenceImage[];
   characters: StageCharacter[];
   /** Per-panel keyframes indexed by panel.id */
