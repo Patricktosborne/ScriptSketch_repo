@@ -250,27 +250,57 @@ export function renderStageLighting({
     octx.rotate(rotRad);
     octx.scale(zoom, zoom);
 
-    // Draw illumination pool (Point or Cone)
+    // Draw illumination pool (Point, Cone, or Flat Area / Softbox)
     octx.save();
-    if (light.kind === 'cone') {
-      const halfCone = (light.coneAngle ?? Math.PI / 3) * 0.5;
+    let shadowOriginX = pose.x;
+    let shadowOriginY = pose.y;
+
+    if (light.kind === 'area') {
+      const barW = Math.max(40, light.width ?? 140);
+      const halfW = barW * 0.5;
+      const spreadSide = halfW + radius * 0.45;
+      // Place shadow origin slightly behind the softbox bar so shadows fan gently across the bank width
+      shadowOriginX = pose.x - Math.cos(pose.angle) * (barW * 0.22);
+      shadowOriginY = pose.y - Math.sin(pose.angle) * (barW * 0.22);
+
+      octx.translate(pose.x, pose.y);
+      octx.rotate(pose.angle);
+
+      const linGrad = octx.createLinearGradient(0, 0, radius, 0);
+      linGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 1)`);
+      linGrad.addColorStop(0.4, `rgba(${r}, ${g}, ${b}, 0.68)`);
+      linGrad.addColorStop(0.78, `rgba(${r}, ${g}, ${b}, 0.22)`);
+      linGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+
+      octx.fillStyle = linGrad;
       octx.beginPath();
-      octx.moveTo(pose.x, pose.y);
-      octx.arc(pose.x, pose.y, radius, pose.angle - halfCone, pose.angle + halfCone);
+      octx.moveTo(0, -halfW);
+      octx.lineTo(radius, -spreadSide);
+      octx.lineTo(radius, spreadSide);
+      octx.lineTo(0, halfW);
       octx.closePath();
-      octx.clip();
+      octx.fill();
+    } else {
+      if (light.kind === 'cone') {
+        const halfCone = (light.coneAngle ?? Math.PI / 3) * 0.5;
+        octx.beginPath();
+        octx.moveTo(pose.x, pose.y);
+        octx.arc(pose.x, pose.y, radius, pose.angle - halfCone, pose.angle + halfCone);
+        octx.closePath();
+        octx.clip();
+      }
+
+      const grad = octx.createRadialGradient(pose.x, pose.y, 4, pose.x, pose.y, radius);
+      grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 1)`);
+      grad.addColorStop(0.45, `rgba(${r}, ${g}, ${b}, 0.65)`);
+      grad.addColorStop(0.8, `rgba(${r}, ${g}, ${b}, 0.22)`);
+      grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+
+      octx.fillStyle = grad;
+      octx.beginPath();
+      octx.arc(pose.x, pose.y, radius, 0, Math.PI * 2);
+      octx.fill();
     }
-
-    const grad = octx.createRadialGradient(pose.x, pose.y, 4, pose.x, pose.y, radius);
-    grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 1)`);
-    grad.addColorStop(0.45, `rgba(${r}, ${g}, ${b}, 0.65)`);
-    grad.addColorStop(0.8, `rgba(${r}, ${g}, ${b}, 0.22)`);
-    grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-
-    octx.fillStyle = grad;
-    octx.beginPath();
-    octx.arc(pose.x, pose.y, radius, 0, Math.PI * 2);
-    octx.fill();
     octx.restore();
 
     // Carve ray-cast shadows out of this light's beam!
@@ -283,18 +313,18 @@ export function renderStageLighting({
       for (let i = 0; i < wall.points.length - 1; i++) {
         const a = wall.points[i];
         const b = wall.points[i + 1];
-        castSegmentShadow(octx, pose.x, pose.y, a.x, a.y, b.x, b.y, lightHeight, wHeight, radius);
+        castSegmentShadow(octx, shadowOriginX, shadowOriginY, a.x, a.y, b.x, b.y, lightHeight, wHeight, radius);
       }
     }
 
     // b) Characters (mid-height occluders -> height 0.55)
     for (const actor of actors) {
-      castActorShadow(octx, pose.x, pose.y, actor.x, actor.y, actor.radius, lightHeight, 0.55, radius);
+      castActorShadow(octx, shadowOriginX, shadowOriginY, actor.x, actor.y, actor.radius, lightHeight, 0.55, radius);
     }
 
     // c) Drawn Shadow-Casting Lines & Props (height 0.72 so drawn walls/props cast bold shadows)
     for (const seg of propSegs) {
-      castSegmentShadow(octx, pose.x, pose.y, seg.ax, seg.ay, seg.bx, seg.by, lightHeight, 0.72, radius);
+      castSegmentShadow(octx, shadowOriginX, shadowOriginY, seg.ax, seg.ay, seg.bx, seg.by, lightHeight, 0.72, radius);
     }
 
     octx.restore();

@@ -109,15 +109,152 @@ function offsetVectorElement(el: VectorElement, dx: number, dy: number): VectorE
 const PAPER_BG = '#808080'; // 50% neutral grey endless stage surface
 const THREE_CHAR_WIDTH = 102; // 3 × 34px character icon width -> switch to 5-control-point editable spline
 
-/** Default 3 interior control points [P1, P2, P3] between start and end for a 5-point spline */
+interface DpLightPreset {
+  id: string;
+  label: string;
+  subtitle: string;
+  kind: 'point' | 'cone' | 'area';
+  color: string;
+  intensity: number;
+  radius: number;
+  height: number;
+  coneAngle?: number;
+  width?: number;
+}
+
+const DP_LIGHT_PRESETS: DpLightPreset[] = [
+  {
+    id: 'point',
+    label: 'Practical / Point',
+    subtitle: '360° bare bulb / lamp',
+    kind: 'point',
+    color: '#ffe0a3',
+    intensity: 0.85,
+    radius: 380,
+    height: 0.85,
+  },
+  {
+    id: 'fresnel',
+    label: 'Fresnel Spot',
+    subtitle: 'Directional cone key / spot',
+    kind: 'cone',
+    color: '#fff1d0',
+    intensity: 0.9,
+    radius: 560,
+    height: 1.0,
+    coneAngle: (48 * Math.PI) / 180,
+  },
+  {
+    id: 'area',
+    label: 'Flat Area / Softbox',
+    subtitle: 'SkyPanel / 4×4 soft bank',
+    kind: 'area',
+    color: '#eef6ff',
+    intensity: 0.85,
+    radius: 460,
+    height: 1.1,
+    width: 140,
+  },
+  {
+    id: 'hmi',
+    label: 'HMI / Window Key',
+    subtitle: 'High-output daylight beam',
+    kind: 'cone',
+    color: '#d8f0ff',
+    intensity: 0.95,
+    radius: 820,
+    height: 1.85,
+    coneAngle: (72 * Math.PI) / 180,
+  },
+  {
+    id: 'rim',
+    label: 'Rim / Backlight',
+    subtitle: 'Tight cool edge kicker',
+    kind: 'cone',
+    color: '#93c5fd',
+    intensity: 0.85,
+    radius: 500,
+    height: 1.05,
+    coneAngle: (34 * Math.PI) / 180,
+  },
+  {
+    id: 'tube',
+    label: 'Tube / Astera Bar',
+    subtitle: 'Linear practical LED tube',
+    kind: 'area',
+    color: '#fdba74',
+    intensity: 0.8,
+    radius: 340,
+    height: 0.75,
+    width: 110,
+  },
+];
+
+/** Default 3 interior control points [P1, P2, P3] with a gentle natural curve between start and end */
 function defaultInteriorSplinePoints(
   start: { x: number; y: number },
   end: { x: number; y: number }
 ): { x: number; y: number }[] {
-  return [0.25, 0.5, 0.75].map((t) => ({
-    x: start.x + (end.x - start.x) * t,
-    y: start.y + (end.y - start.y) * t,
-  }));
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const dist = Math.max(1, Math.hypot(dx, dy));
+  // Subtle perpendicular bow so every motion path starts as a graceful curve
+  const nx = -dy / dist;
+  const ny = dx / dist;
+  const bow = Math.min(34, dist * 0.14);
+  return [0.25, 0.5, 0.75].map((t) => {
+    const curveOffset = Math.sin(Math.PI * t) * bow;
+    return {
+      x: Math.round(start.x + dx * t + nx * curveOffset),
+      y: Math.round(start.y + dy * t + ny * curveOffset),
+    };
+  });
+}
+
+/** Compute a default square crop box centered around all objects in the scene */
+function computeDefaultSquareCrop(
+  stage: SceneStageData,
+  pose: ResolvedStagePose
+): { x: number; y: number; width: number; height: number } {
+  let minX = pose.camera.x - 40;
+  let maxX = pose.camera.x + 40;
+  let minY = pose.camera.y - 40;
+  let maxY = pose.camera.y + 40;
+
+  const includePt = (x: number, y: number, pad = 28) => {
+    minX = Math.min(minX, x - pad);
+    maxX = Math.max(maxX, x + pad);
+    minY = Math.min(minY, y - pad);
+    maxY = Math.max(maxY, y + pad);
+  };
+
+  for (const c of stage.characters) {
+    const p = pose.characters[c.id];
+    if (p) includePt(p.x, p.y, 44);
+  }
+  for (const l of stage.lights || []) {
+    const lp = pose.lights[l.id];
+    if (lp) includePt(lp.x, lp.y, 44);
+  }
+  for (const r of stage.referenceImages || []) {
+    const off = pose.propOffsets[r.id] || { dx: 0, dy: 0 };
+    includePt(r.x + off.dx, r.y + off.dy, Math.max(r.width, r.height) * 0.5);
+  }
+  for (const el of stage.mapElements || []) {
+    const off = pose.propOffsets[el.id] || { dx: 0, dy: 0 };
+    for (const p of el.points) includePt(p.x + off.dx, p.y + off.dy, 20);
+  }
+
+  const pad = 70;
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+  const side = Math.max(420, Math.round(Math.max(maxX - minX, maxY - minY) + pad * 2));
+  return {
+    x: Math.round(cx - side * 0.5),
+    y: Math.round(cy - side * 0.5),
+    width: side,
+    height: side,
+  };
 }
 
 /** Smooth Catmull-Rom spline sampler through all 5 control points [P0, P1, P2, P3, P4] */
@@ -478,6 +615,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
   const [castShadows, setCastShadows] = useState(true);
   const [showMotionPaths, setShowMotionPaths] = useState(true);
+  const [showLightsMenu, setShowLightsMenu] = useState(false);
+  const [hoveredPathCp, setHoveredPathCp] = useState<string | null>(null);
   const [editingCrop, setEditingCrop] = useState(false);
   const [newCharName, setNewCharName] = useState('');
   const [showAddCharMenu, setShowAddCharMenu] = useState(false);
@@ -506,6 +645,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const svgRef = useRef<SVGSVGElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const addCharWrapRef = useRef<HTMLDivElement>(null);
+  const lightsMenuWrapRef = useRef<HTMLDivElement>(null);
   const spaceHeldRef = useRef(false);
 
   // Multi-touch state for iPad 2-finger pan, pinch-zoom & twist-rotate
@@ -639,17 +779,20 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     return allScriptCharacters.filter((name) => !existing.has(name.trim().toUpperCase()));
   }, [allScriptCharacters, stage.characters]);
 
-  // Close Add Character popover on outside click
+  // Close Add Character & Lights popovers on outside click
   useEffect(() => {
-    if (!showAddCharMenu) return;
+    if (!showAddCharMenu && !showLightsMenu) return;
     const onDown = (e: MouseEvent) => {
-      if (addCharWrapRef.current && !addCharWrapRef.current.contains(e.target as Node)) {
+      if (showAddCharMenu && addCharWrapRef.current && !addCharWrapRef.current.contains(e.target as Node)) {
         setShowAddCharMenu(false);
+      }
+      if (showLightsMenu && lightsMenuWrapRef.current && !lightsMenuWrapRef.current.contains(e.target as Node)) {
+        setShowLightsMenu(false);
       }
     };
     window.addEventListener('mousedown', onDown);
     return () => window.removeEventListener('mousedown', onDown);
-  }, [showAddCharMenu]);
+  }, [showAddCharMenu, showLightsMenu]);
 
   // Exact inverse transform: screen client (cx, cy) -> endless stage world (wx, wy)
   const clientToWorld = (clientX: number, clientY: number) => {
@@ -1057,7 +1200,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     onChangeCharacterColor?.(charName, nextColor);
   };
 
-  const handleAddLight = (kind: 'point' | 'cone') => {
+  const handleAddLight = (preset: DpLightPreset) => {
     const svg = svgRef.current;
     const rect = svg ? svg.getBoundingClientRect() : null;
     const centerWorld = rect
@@ -1066,12 +1209,14 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
     const newLight: StageLight = {
       id: `light-${uuidv4().slice(0, 8)}`,
-      kind,
-      color: kind === 'cone' ? '#e2f3ff' : '#ffe0a3',
-      intensity: 0.85,
-      radius: kind === 'cone' ? 560 : 420,
-      height: 0.95,
-      coneAngle: kind === 'cone' ? (58 * Math.PI) / 180 : undefined,
+      kind: preset.kind,
+      label: preset.label,
+      color: preset.color,
+      intensity: preset.intensity,
+      radius: preset.radius,
+      height: preset.height,
+      coneAngle: preset.coneAngle,
+      width: preset.width,
     };
 
     const nextKf: StageKeyframe = {
@@ -1098,6 +1243,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     setSelectedLightId(newLight.id);
     setSelectedCharId(null);
     setSelectedRefId(null);
+    setShowLightsMenu(false);
   };
 
   const handleUpdateLight = (lightId: string, patch: Partial<StageLight>, recordUndo = false) => {
@@ -1191,6 +1337,11 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     });
   };
 
+  const effectiveCropBox = useMemo(
+    () => stage.cropBox || computeDefaultSquareCrop(stage, keyframe),
+    [stage, keyframe]
+  );
+
   const handleToggleCrop = () => {
     if (editingCrop) {
       setEditingCrop(false);
@@ -1198,22 +1349,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     }
     const curr = stageLatestRef.current;
     if (!curr.cropBox) {
-      const svg = svgRef.current;
-      const rect = svg ? svg.getBoundingClientRect() : null;
-      const centerWorld = rect
-        ? clientToWorld(rect.left + rect.width / 2, rect.top + rect.height / 2)
-        : { x: 0, y: 0 };
-      const w = Math.round(480 / Math.max(0.35, stageZoom));
-      const h = Math.round(340 / Math.max(0.35, stageZoom));
       pushStageUndo();
       onChangeStageData(sceneId, {
         ...curr,
-        cropBox: {
-          x: Math.round(centerWorld.x - w / 2),
-          y: Math.round(centerWorld.y - h / 2),
-          width: w,
-          height: h,
-        },
+        cropBox: computeDefaultSquareCrop(curr, keyframe),
       });
     }
     setEditingCrop(true);
@@ -1232,31 +1371,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     setEditingCrop(false);
   };
 
-  /** Export the exact scene Crop Box (or auto-fitted bounds if unset) as a crisp 2x PNG image */
+  /** Export the exact scene Crop Box (defaults to square around all objects) as a crisp 2x PNG image */
   const handleExportCroppedMapPng = async () => {
     const curr = stageLatestRef.current;
-    let crop = curr.cropBox;
-    if (!crop) {
-      // Auto-fit around camera, characters, and lights with generous padding
-      let minX = keyframe.camera.x - 160;
-      let maxX = keyframe.camera.x + 160;
-      let minY = keyframe.camera.y - 160;
-      let maxY = keyframe.camera.y + 160;
-      for (const c of curr.characters) {
-        const pos = keyframe.characters[c.id];
-        if (!pos) continue;
-        minX = Math.min(minX, pos.x - 80);
-        maxX = Math.max(maxX, pos.x + 80);
-        minY = Math.min(minY, pos.y - 80);
-        maxY = Math.max(maxY, pos.y + 80);
-      }
-      crop = {
-        x: Math.round(minX),
-        y: Math.round(minY),
-        width: Math.max(200, Math.round(maxX - minX)),
-        height: Math.max(150, Math.round(maxY - minY)),
-      };
-    }
+    const crop = curr.cropBox || computeDefaultSquareCrop(curr, keyframe);
 
     const scale = 2; // crisp 2x export
     const outW = Math.max(64, Math.min(3840, Math.round(crop.width * scale)));
@@ -1415,6 +1533,20 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         ctx.beginPath();
         ctx.arc(0, 0, 5, 0, Math.PI * 2);
         ctx.fill();
+      } else if (light.kind === 'area') {
+        const halfW = Math.max(20, (light.width ?? 140) * 0.5);
+        ctx.rotate(pose.angle);
+        ctx.fillStyle = '#1f1f1f';
+        ctx.strokeStyle = light.color;
+        ctx.lineWidth = 2;
+        ctx.fillRect(-5, -halfW, 10, halfW * 2);
+        ctx.strokeRect(-5, -halfW, 10, halfW * 2);
+        ctx.strokeStyle = light.color;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(5, -halfW + 2);
+        ctx.lineTo(5, halfW - 2);
+        ctx.stroke();
       } else {
         ctx.rotate(pose.angle);
         ctx.fillStyle = '#1f1f1f';
@@ -1590,11 +1722,11 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     }
 
     // 1. ALWAYS allow grabbing Lights, Camera & Actors FIRST — even when in Pen, Lasso, or Wall tool!
-    // 1a. Selected Cone light aim handle
+    // 1a. Selected Cone or Area light aim handle
     if (selectedLightId) {
       const selLight = (stage.lights || []).find((l) => l.id === selectedLightId);
       const selPose = selLight ? keyframe.lights?.[selLight.id] : undefined;
-      if (selLight && selLight.kind === 'cone' && selPose) {
+      if (selLight && (selLight.kind === 'cone' || selLight.kind === 'area') && selPose) {
         const lAimX = selPose.x + Math.cos(selPose.angle) * 56;
         const lAimY = selPose.y + Math.sin(selPose.angle) * 56;
         if (Math.hypot(pt.x - lAimX, pt.y - lAimY) <= 15 * hitScale) {
@@ -1723,8 +1855,40 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       }
     }
 
-    // 1f. Character 5-point motion spline interior control points [P1, P2, P3] (when Paths ON & dist > 3 char widths)
+    // 1f. Camera & Character 5-point motion spline interior control points [P1, P2, P3] (when Paths ON & dist > 3 char widths)
     if (showMotionPaths && prevKeyframe) {
+      // Check Camera spline control points first
+      const camDist = Math.hypot(
+        keyframe.camera.x - prevKeyframe.camera.x,
+        keyframe.camera.y - prevKeyframe.camera.y
+      );
+      if (camDist > THREE_CHAR_WIDTH) {
+        const storedCam = stage.keyframes[currentPanel.id]?.cameraPath;
+        const camInterior =
+          storedCam && storedCam.length === 3
+            ? storedCam
+            : defaultInteriorSplinePoints(prevKeyframe.camera, keyframe.camera);
+        for (let cpIdx = 0; cpIdx < 3; cpIdx++) {
+          if (Math.hypot(pt.x - camInterior[cpIdx].x, pt.y - camInterior[cpIdx].y) <= 13 * hitScale) {
+            setSelectedRefId(null);
+            setSelectedLightId(null);
+            dragRef.current = {
+              kind: 'path-cp',
+              charId: '__camera__',
+              pathCpIdx: cpIdx,
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              startPanX: stagePan.x,
+              startPanY: stagePan.y,
+              startRot: stageRotation,
+              offsetX: camInterior[cpIdx].x - pt.x,
+              offsetY: camInterior[cpIdx].y - pt.y,
+            };
+            return;
+          }
+        }
+      }
+
       const curPaths = stage.keyframes[currentPanel.id]?.characterPaths || {};
       for (const c of stage.characters) {
         const pPos = prevKeyframe.characters[c.id];
@@ -2050,6 +2214,23 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     const pt = clientToWorld(e.clientX, e.clientY);
 
     if (drag.kind === 'path-cp' && drag.charId && drag.pathCpIdx !== undefined && prevKeyframe) {
+      if (drag.charId === '__camera__') {
+        if (!dragUndoPushedRef.current) {
+          pushStageUndo();
+          dragUndoPushedRef.current = true;
+        }
+        const storedCam = stageLatestRef.current.keyframes[currentPanel.id]?.cameraPath;
+        const basePts =
+          storedCam && storedCam.length === 3
+            ? storedCam.map((p) => ({ ...p }))
+            : defaultInteriorSplinePoints(prevKeyframe.camera, keyframe.camera);
+        basePts[drag.pathCpIdx] = {
+          x: Math.round(pt.x + drag.offsetX),
+          y: Math.round(pt.y + drag.offsetY),
+        };
+        commitTrackPatch({ cameraPath: basePts });
+        return;
+      }
       const pPos = prevKeyframe.characters[drag.charId];
       const cPos = keyframe.characters[drag.charId];
       if (!pPos || !cPos) return;
@@ -2643,25 +2824,79 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             <Download size={11} /> Export
           </button>
 
-          {/* Add Point Light & Cone Light */}
-          <button
-            type="button"
-            className="ss-btn"
-            style={{ fontSize: 10, padding: '2px 7px', color: '#fde68a' }}
-            onClick={() => handleAddLight('point')}
-            title="Add Point Light (casts 360° ray-cast shadows)"
-          >
-            <Sun size={11} /> +Point
-          </button>
-          <button
-            type="button"
-            className="ss-btn"
-            style={{ fontSize: 10, padding: '2px 7px', color: '#bae6fd' }}
-            onClick={() => handleAddLight('cone')}
-            title="Add Directional Cone Light (casts aimed ray-cast shadows)"
-          >
-            <Lightbulb size={11} /> +Cone
-          </button>
+          {/* Grouped Lights Menu with DP Fixtures (Practical Point, Fresnel, Flat Area / Softbox, HMI, Rim, Tube) */}
+          <div ref={lightsMenuWrapRef} style={{ position: 'relative' }}>
+            <button
+              type="button"
+              className={`ss-btn ${showLightsMenu ? 'ss-btn-active' : ''}`}
+              style={{ fontSize: 10, padding: '2px 7px', color: '#fde68a' }}
+              onClick={() => setShowLightsMenu((v) => !v)}
+              title="Add DP lighting fixtures (Point, Fresnel, Flat Area / Softbox, HMI, Rim, Tube)"
+            >
+              <Sun size={11} /> Lights ▾
+            </button>
+            {showLightsMenu && (
+              <div
+                className="ss-panel-bar"
+                style={{
+                  position: 'absolute',
+                  top: 'calc(100% + 6px)',
+                  left: 0,
+                  width: 210,
+                  borderRadius: 9,
+                  padding: 6,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 3,
+                  boxShadow: '0 14px 36px rgba(0,0,0,0.68)',
+                  zIndex: 70,
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: 9,
+                    fontWeight: 700,
+                    color: '#999999',
+                    textTransform: 'uppercase',
+                    padding: '2px 6px',
+                  }}
+                >
+                  Add Light Fixture
+                </div>
+                {DP_LIGHT_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="ss-btn"
+                    onClick={() => handleAddLight(preset)}
+                    style={{
+                      justifyContent: 'flex-start',
+                      textAlign: 'left',
+                      padding: '5px 7px',
+                      gap: 8,
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 10,
+                        height: preset.kind === 'area' ? 4 : 10,
+                        borderRadius: preset.kind === 'point' ? '50%' : 2,
+                        background: preset.color,
+                        border: '1px solid rgba(0,0,0,0.55)',
+                        flexShrink: 0,
+                      }}
+                    />
+                    <span style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: '#f0f0f0' }}>
+                        {preset.label}
+                      </span>
+                      <span style={{ fontSize: 9.5, color: '#9a9a9a' }}>{preset.subtitle}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
@@ -2873,8 +3108,29 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           }}
         >
           <span style={{ color: selectedLightObj.color, fontWeight: 800, textTransform: 'uppercase' }}>
-            {selectedLightObj.kind === 'cone' ? 'Cone Light' : 'Point Light'}
+            {selectedLightObj.label ||
+              (selectedLightObj.kind === 'area'
+                ? 'Flat Area'
+                : selectedLightObj.kind === 'cone'
+                ? 'Cone Light'
+                : 'Point Light')}
           </span>
+
+          {selectedLightObj.kind === 'area' && (
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} title="Flat Area Bar Width">
+              <span>W {Math.round(selectedLightObj.width ?? 140)}</span>
+              <input
+                type="range"
+                min={50}
+                max={320}
+                step={10}
+                value={Math.round(selectedLightObj.width ?? 140)}
+                onPointerDown={() => pushStageUndo()}
+                onChange={(e) => handleUpdateLight(selectedLightObj.id, { width: Number(e.target.value) })}
+                style={{ width: 52 }}
+              />
+            </label>
+          )}
 
           <label
             style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
@@ -3279,10 +3535,100 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               />
             ))}
 
-            {/* 4. Previous Panel Ghost Camera & Character Motion Paths (dotted arrows + 5-pt editable splines!) */}
+            {/* 4. Previous Panel Ghost Camera, Grey Camera Motion Path & Character Motion Paths */}
             {prevKeyframe && (
               <g>
                 {renderCamera(prevKeyframe.camera, true)}
+
+                {/* Camera Motion Path in neutral grey (#d4d4d4) with fading 5-pt spline control points */}
+                {showMotionPaths &&
+                  (() => {
+                    const pCam = prevKeyframe.camera;
+                    const cCam = keyframe.camera;
+                    const camDist = Math.hypot(cCam.x - pCam.x, cCam.y - pCam.y);
+                    if (camDist <= 8) return null;
+                    const isLongCam = camDist > THREE_CHAR_WIDTH;
+                    const storedCam = stage.keyframes[currentPanel.id]?.cameraPath;
+                    const camInterior = isLongCam
+                      ? storedCam && storedCam.length === 3
+                        ? storedCam
+                        : defaultInteriorSplinePoints(pCam, cCam)
+                      : [];
+                    const sampledCam = isLongCam
+                      ? sampleCatmullRom(
+                          [
+                            { x: pCam.x, y: pCam.y },
+                            camInterior[0],
+                            camInterior[1],
+                            camInterior[2],
+                            { x: cCam.x, y: cCam.y },
+                          ],
+                          14
+                        )
+                      : [
+                          { x: pCam.x, y: pCam.y },
+                          { x: cCam.x, y: cCam.y },
+                        ];
+                    const camArrows = computePathArrows(sampledCam, 66);
+                    return (
+                      <g>
+                        <path
+                          d={smoothPathD(sampledCam, false)}
+                          fill="none"
+                          stroke="#d4d4d4"
+                          strokeWidth={2}
+                          strokeDasharray="6 5"
+                          strokeLinecap="round"
+                          opacity={0.85}
+                          style={{ pointerEvents: 'none' }}
+                        />
+                        {camArrows.map((ar, idx) => (
+                          <g
+                            key={idx}
+                            transform={`translate(${ar.x}, ${ar.y}) rotate(${ar.angleDeg})`}
+                            style={{ pointerEvents: 'none' }}
+                          >
+                            <polyline
+                              points="-5,-4.5 2.5,0 -5,4.5"
+                              fill="none"
+                              stroke="#d4d4d4"
+                              strokeWidth={2.2}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              opacity={0.92}
+                            />
+                          </g>
+                        ))}
+                        {isLongCam &&
+                          camInterior.map((cp, cpIdx) => {
+                            const cpKey = `__camera__:${cpIdx}`;
+                            const isHot =
+                              hoveredPathCp === cpKey ||
+                              (dragRef.current?.kind === 'path-cp' &&
+                                dragRef.current.charId === '__camera__' &&
+                                dragRef.current.pathCpIdx === cpIdx);
+                            return (
+                              <circle
+                                key={cpIdx}
+                                cx={cp.x}
+                                cy={cp.y}
+                                r={5.5 / Math.max(0.45, Math.min(1.4, stageZoom))}
+                                fill="#ffffff"
+                                stroke="#a3a3a3"
+                                strokeWidth={2 / Math.max(0.45, Math.min(1.4, stageZoom))}
+                                opacity={isHot ? 0.95 : 0.28}
+                                onPointerEnter={() => setHoveredPathCp(cpKey)}
+                                onPointerLeave={() =>
+                                  setHoveredPathCp((cur) => (cur === cpKey ? null : cur))
+                                }
+                                style={{ cursor: 'grab', transition: 'opacity 140ms ease' }}
+                              />
+                            );
+                          })}
+                      </g>
+                    );
+                  })()}
+
                 {stage.characters.map((c) => {
                   const pPos = prevKeyframe.characters[c.id];
                   const cPos = keyframe.characters[c.id];
@@ -3363,20 +3709,34 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                               />
                             </g>
                           ))}
-                          {/* 3 draggable interior control points (P1, P2, P3) of the 5-point spline */}
+                          {/* 3 draggable fading interior control points (P1, P2, P3) of the 5-point spline */}
                           {isLongSpline &&
-                            interiorPts.map((cp, cpIdx) => (
-                              <g key={cpIdx} style={{ cursor: 'grab' }}>
+                            interiorPts.map((cp, cpIdx) => {
+                              const cpKey = `${c.id}:${cpIdx}`;
+                              const isHot =
+                                hoveredPathCp === cpKey ||
+                                selectedCharId === c.id ||
+                                (dragRef.current?.kind === 'path-cp' &&
+                                  dragRef.current.charId === c.id &&
+                                  dragRef.current.pathCpIdx === cpIdx);
+                              return (
                                 <circle
+                                  key={cpIdx}
                                   cx={cp.x}
                                   cy={cp.y}
                                   r={5.5 / Math.max(0.45, Math.min(1.4, stageZoom))}
                                   fill="#ffffff"
                                   stroke={actorColor}
                                   strokeWidth={2.2 / Math.max(0.45, Math.min(1.4, stageZoom))}
+                                  opacity={isHot ? 0.95 : 0.28}
+                                  onPointerEnter={() => setHoveredPathCp(cpKey)}
+                                  onPointerLeave={() =>
+                                    setHoveredPathCp((cur) => (cur === cpKey ? null : cur))
+                                  }
+                                  style={{ cursor: 'grab', transition: 'opacity 140ms ease' }}
                                 />
-                              </g>
-                            ))}
+                              );
+                            })}
                         </g>
                       )}
                     </g>
@@ -3388,16 +3748,17 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             {/* 5. Active Camera + Fading Infinite FOV Cone */}
             {renderCamera(keyframe.camera, false)}
 
-            {/* 6. Scene Lights (Point & Cone — always draggable, aim handle when selected) */}
+            {/* 6. Scene Lights (Point, Cone & Flat Area — always draggable, aim handle when selected) */}
             {(stage.lights || []).map((l) => {
               const pose = keyframe.lights?.[l.id] || { x: 0, y: -110, angle: Math.PI / 2 };
               const isSel = selectedLightId === l.id;
               const deg = (pose.angle * 180) / Math.PI;
               const aimX = pose.x + Math.cos(pose.angle) * 56;
               const aimY = pose.y + Math.sin(pose.angle) * 56;
+              const areaHalfW = Math.max(20, (l.width ?? 140) * 0.5);
               return (
                 <g key={l.id}>
-                  {isSel && l.kind === 'cone' && (
+                  {isSel && (l.kind === 'cone' || l.kind === 'area') && (
                     <>
                       <line
                         x1={pose.x}
@@ -3436,6 +3797,27 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                     <g transform={`translate(${pose.x}, ${pose.y})`} style={{ cursor: 'grab' }}>
                       <circle r={11} fill="rgba(20,20,20,0.72)" stroke={l.color} strokeWidth={2} />
                       <circle r={5} fill={l.color} />
+                    </g>
+                  ) : l.kind === 'area' ? (
+                    <g transform={`translate(${pose.x}, ${pose.y}) rotate(${deg})`} style={{ cursor: 'grab' }}>
+                      <rect
+                        x={-5}
+                        y={-areaHalfW}
+                        width={10}
+                        height={areaHalfW * 2}
+                        rx={2}
+                        fill="#1f1f1f"
+                        stroke={l.color}
+                        strokeWidth={2}
+                      />
+                      <line
+                        x1={5}
+                        y1={-areaHalfW + 2}
+                        x2={5}
+                        y2={areaHalfW - 2}
+                        stroke={l.color}
+                        strokeWidth={3}
+                      />
                     </g>
                   ) : (
                     <g transform={`translate(${pose.x}, ${pose.y}) rotate(${deg})`} style={{ cursor: 'grab' }}>
@@ -3536,36 +3918,37 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               );
             })}
 
-            {/* 8. Per-Scene Map Crop Box (defines edges for exported PNG image) */}
-            {stage.cropBox && (
+            {/* 8. Per-Scene Map Crop Box (defaults to square around all objects; dims outside by 20%) */}
+            {effectiveCropBox && (
               <g style={{ pointerEvents: 'none' }}>
-                {editingCrop && (
-                  <path
-                    fillRule="evenodd"
-                    fill="rgba(0, 0, 0, 0.42)"
-                    d={`M -20000 -20000 H 20000 V 20000 H -20000 Z M ${stage.cropBox.x} ${
-                      stage.cropBox.y
-                    } H ${stage.cropBox.x + stage.cropBox.width} V ${
-                      stage.cropBox.y + stage.cropBox.height
-                    } H ${stage.cropBox.x} Z`}
-                  />
-                )}
+                <path
+                  fillRule="evenodd"
+                  fill={editingCrop ? 'rgba(0, 0, 0, 0.36)' : 'rgba(0, 0, 0, 0.20)'}
+                  d={`M -20000 -20000 H 20000 V 20000 H -20000 Z M ${effectiveCropBox.x} ${
+                    effectiveCropBox.y
+                  } H ${effectiveCropBox.x + effectiveCropBox.width} V ${
+                    effectiveCropBox.y + effectiveCropBox.height
+                  } H ${effectiveCropBox.x} Z`}
+                />
                 <rect
-                  x={stage.cropBox.x}
-                  y={stage.cropBox.y}
-                  width={stage.cropBox.width}
-                  height={stage.cropBox.height}
+                  x={effectiveCropBox.x}
+                  y={effectiveCropBox.y}
+                  width={effectiveCropBox.width}
+                  height={effectiveCropBox.height}
                   fill="none"
-                  stroke={editingCrop ? '#fde047' : 'rgba(255, 255, 255, 0.45)'}
-                  strokeWidth={(editingCrop ? 2 : 1.1) / Math.max(0.25, stageZoom)}
+                  stroke={editingCrop ? '#fde047' : 'rgba(255, 255, 255, 0.35)'}
+                  strokeWidth={(editingCrop ? 2 : 1) / Math.max(0.25, stageZoom)}
                   strokeDasharray={editingCrop ? '6 4' : '4 4'}
                 />
                 {editingCrop &&
                   [
-                    [stage.cropBox.x, stage.cropBox.y],
-                    [stage.cropBox.x + stage.cropBox.width, stage.cropBox.y],
-                    [stage.cropBox.x + stage.cropBox.width, stage.cropBox.y + stage.cropBox.height],
-                    [stage.cropBox.x, stage.cropBox.y + stage.cropBox.height],
+                    [effectiveCropBox.x, effectiveCropBox.y],
+                    [effectiveCropBox.x + effectiveCropBox.width, effectiveCropBox.y],
+                    [
+                      effectiveCropBox.x + effectiveCropBox.width,
+                      effectiveCropBox.y + effectiveCropBox.height,
+                    ],
+                    [effectiveCropBox.x, effectiveCropBox.y + effectiveCropBox.height],
                   ].map(([cx, cy], idx) => {
                     const hs = 6 / Math.max(0.35, stageZoom);
                     return (

@@ -420,12 +420,16 @@ export interface StageLightPose {
 
 export interface StageLight {
   id: string;
-  kind: 'point' | 'cone';
+  kind: 'point' | 'cone' | 'area';
+  /** Optional DP fixture label (e.g. "Fresnel", "Softbox", "HMI", "Tube") */
+  label?: string;
   color: string;
   intensity: number; // 0.2..1.0
   radius: number; // world units (e.g. 200..1200)
   height: number; // 0.15..3.0 — controls how far ray-cast shadows extend
   coneAngle?: number; // radians (for 'cone' lights)
+  /** Bar width in world units for 'area' (flat softbox / Kino / Tube) lights */
+  width?: number;
 }
 
 export interface StageWall {
@@ -446,6 +450,8 @@ export interface StageKeyframe {
   propOffsets?: Record<string, { dx: number; dy: number }>;
   /** Optional 3 interior spline control points [P1, P2, P3] for character motion paths (5-point spline with start & end) */
   characterPaths?: Record<string, { x: number; y: number }[]>;
+  /** Optional 3 interior spline control points [P1, P2, P3] for camera motion path (5-point spline with start & end) */
+  cameraPath?: { x: number; y: number }[];
 }
 
 export interface StageMapStroke {
