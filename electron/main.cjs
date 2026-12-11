@@ -252,7 +252,7 @@ ipcMain.handle('file:open-script', async () => {
   if (fileName.toLowerCase().endsWith('.pdf')) {
     const buf = fs.readFileSync(filePath);
     const content = extractTextFromPdfBuffer(buf);
-    return { filePath, fileName, content };
+    return { filePath, fileName, content, pdfBase64: buf.toString('base64') };
   }
   const content = fs.readFileSync(filePath, 'utf-8');
   return { filePath, fileName, content };

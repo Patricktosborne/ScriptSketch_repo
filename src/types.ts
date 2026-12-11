@@ -394,7 +394,7 @@ export interface ElectronAPI {
   saveProject: (payload: { filePath: string | null; content: string }) => Promise<{ filePath: string } | null>;
   saveProjectAs: (payload: { content: string; defaultName?: string }) => Promise<{ filePath: string } | null>;
   versionUp: (payload: { currentFilePath: string | null; content: string; projectName: string }) => Promise<{ filePath: string } | null>;
-  openScript: () => Promise<{ filePath: string; fileName: string; content: string } | null>;
+  openScript: () => Promise<{ filePath: string; fileName: string; content: string; pdfBase64?: string } | null>;
   savePdf: (payload: { base64Data: string; defaultName?: string }) => Promise<{ filePath: string } | null>;
   exportBlender: (payload: {
     manifestJson: string;

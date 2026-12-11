@@ -273,4 +273,66 @@ describe('Edit Timeline Exporter (.otio & .xml)', () => {
     expect(xml).toContain('SEQ 0010');
     expect(xml).toContain('frames/0001_SEQ0010.png');
   });
+
+  it('cleans production PDF screenplay noise (watermarks, headers, reprint tags, asterisks) while keeping SB SEQ numbers intact', () => {
+    const prodExcerpt = `
+Magic-The-Gathering-scriptdistro@net
+MAGIC: THE GATHERING Ep. 205 D5 polish 11-24-26 2.
+
+SB SEQ 0100
+1 EXT. RAVNICA - CITY SQUARE - DAY 1
+
+Drop down into a Ravnican square.
+
+1 TEZZERET (V.O.) 1
+There's a move you taught me.
+
+SB SEQ 0200
+12 EXT. "BATTLEFIELD MONTAGE"/INT. KALDHEIM - THRONE ROOM - DA12Y
+
+reprint 204, 291 CHANDRA reprint 204, 291
+No, no, no, no...!! *
+
+SB SEQ 1300 (cont.)
+155a OLDER GARRUK 155a *
+The beginning. You mean... *
+(MORE)
+`;
+    const res = parseFountain(prodExcerpt);
+    const texts = res.lines.map((l) => l.text);
+
+    // No watermark, header, reprint tag, (MORE), or stray asterisk should survive
+    expect(texts.join(' ')).not.toContain('scriptdistro');
+    expect(texts.join(' ')).not.toContain('polish');
+    expect(texts.join(' ')).not.toContain('reprint');
+    expect(texts.join(' ')).not.toContain('(MORE)');
+    expect(texts.join(' ')).not.toContain('*');
+
+    // Sluglines & overlapping scene numbers fixed
+    expect(res.lines[0]).toMatchObject({
+      scriptType: 'slugline',
+      text: 'EXT. RAVNICA - CITY SQUARE - DAY',
+      sequenceCode: '0100',
+    });
+    expect(res.lines.find((l) => l.text.includes('KALDHEIM'))).toMatchObject({
+      scriptType: 'slugline',
+      text: 'EXT. "BATTLEFIELD MONTAGE"/INT. KALDHEIM - THRONE ROOM - DAY',
+      sequenceCode: '0200',
+    });
+
+    // Characters & dialogue cleanly parsed with SB SEQ intact
+    expect(res.lines.find((l) => l.character === 'TEZZERET')).toMatchObject({
+      scriptType: 'dialogue',
+      sequenceCode: '0100',
+    });
+    expect(res.lines.find((l) => l.character === 'CHANDRA')).toMatchObject({
+      scriptType: 'dialogue',
+      text: 'No, no, no, no...!!',
+      sequenceCode: '0200',
+    });
+    expect(res.lines.find((l) => l.character === 'OLDER GARRUK')).toMatchObject({
+      scriptType: 'dialogue',
+      sequenceCode: '1300',
+    });
+  });
 });

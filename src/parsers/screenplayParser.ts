@@ -4,8 +4,9 @@ import {
   ScriptLineType,
 } from '../types';
 
-const EMAIL_REGEX = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
-const SEQUENCE_MARKER_REGEX = /^(?:#+\s*)?(?:SEQ|SEQUENCE)\.?\s*#?\s*(\d{1,4})\b(?:\s*[-:–—]\s*(.*))?$/i;
+const EMAIL_REGEX = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+(?:\.[A-Z]{2,})?\b/gi;
+const SEQUENCE_MARKER_REGEX =
+  /^(?:#+\s*)?(?:SB\s*)?(?:SEQ|SEQUENCE)\.?\s*#?\s*(\d{1,4})\b(?:\s*\(cont\.?\))?(?:\s*[-:–—]\s*(.*))?$/i;
 
 /**
  * Format any sequence number as a 4-digit zero-padded code (e.g. 10 -> "0010", 100 -> "0100").
@@ -37,30 +38,41 @@ export function parseSequenceMarker(raw: string): { code: string; name?: string 
  */
 export function cleanScriptText(raw: string): string {
   let s = raw.replace(/\r/g, '');
-  // Remove email addresses
+  // Remove email addresses & studio watermark handles (e.g. Magic-The-Gathering-scriptdistro@net)
   s = s.replace(EMAIL_REGEX, '');
+  // Remove "reprint 204, 291" production margin markers
+  s = s.replace(/^\s*reprint\s+\d+[\d,\s-]*\s+/i, '');
+  s = s.replace(/\s+reprint\s+\d+[\d,\s-]*\s*$/i, '');
   // Remove Fountain/production asterisk change marks (leading/trailing * or isolated * runs)
   s = s.replace(/^\s*\*+\s*/g, '');
   s = s.replace(/\s*\*+\s*$/g, '');
   // Remove Fountain scene numbers like #12# or #12A#
   s = s.replace(/#[0-9A-Za-z.\-]+#/g, '');
-  // Remove leading line numbers like "12.", "12)", "004 ", "12A. "
+  // Fix overlapping right-margin scene numbers on sluglines (e.g. DA12Y -> DAY, NIGH16T -> NIGHT)
+  s = s.replace(/\bDA\d{1,3}[A-Z]?Y\b/g, 'DAY');
+  s = s.replace(/\bNIGH\d{1,3}[A-Z]?T\b/g, 'NIGHT');
+  s = s.replace(/\b(LATER|CONTINUOUS|DAY|NIGHT|TWILIGHT)\d{1,3}[A-Z]?\b/g, '$1');
+  // Remove leading line/scene numbers like "12.", "12)", "004 ", "155a "
   s = s.replace(/^\s*\d+[A-Za-z]?[.)]?\s+(?=\S)/, '');
-  // Remove trailing line/scene numbers like "   12" or "   12A"
-  s = s.replace(/\s{2,}\d+[A-Za-z]?\s*$/, '');
+  // Remove trailing line/scene numbers like "   12", " 155a", or " 12 *"
+  s = s.replace(/\s+\d+[A-Za-z]?\s*\*?\s*$/, '');
   return s.trim();
 }
 
 export function isIgnoredOnlyLine(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return true;
-  // Pure email line
+  // Pure email / watermark line
   if (EMAIL_REGEX.test(trimmed)) {
     EMAIL_REGEX.lastIndex = 0;
     const withoutEmails = trimmed.replace(EMAIL_REGEX, '').replace(/[:,\-\s]/g, '');
     if (!withoutEmails) return true;
   }
   EMAIL_REGEX.lastIndex = 0;
+  // Page-break continuation markers
+  if (/^\((?:MORE|CONTINUED)\)$/i.test(trimmed) || /^CONTINUED:?$/i.test(trimmed)) return true;
+  // Running production header with trailing page number (e.g. "MAGIC: THE GATHERING Ep. 205 D5 polish 11-24-26 2.")
+  if (/\b\d{1,2}-\d{1,2}-\d{2,4}\s+\d+\.$/.test(trimmed)) return true;
   // Pure line number or page number (e.g. "12.", "42", "Page 3")
   if (/^(?:page\s+)?\d+[A-Za-z]?\.?$/i.test(trimmed)) return true;
   // Pure asterisk revision marks or horizontal rules
@@ -244,7 +256,12 @@ export function parseFountain(content: string): {
     const cleaned = cleanScriptText(trimmed);
     if (!cleaned) continue;
 
-    const prevWasBlank = idx === startIdx || rawLines[idx - 1].trim() === '';
+    const prevRaw = idx > startIdx ? rawLines[idx - 1].trim() : '';
+    const prevWasBlank =
+      idx === startIdx ||
+      prevRaw === '' ||
+      Boolean(parseSequenceMarker(prevRaw)) ||
+      isIgnoredOnlyLine(prevRaw);
     const nextLine = idx + 1 < rawLines.length ? rawLines[idx + 1] : undefined;
 
     if (inDialogue) {

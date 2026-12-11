@@ -83,6 +83,7 @@ import {
   makeNormalizedKey,
   parseScreenplay,
 } from './parsers/screenplayParser';
+import { extractScreenplayFromPdfBytes } from './parsers/pdfScreenplayExtractor';
 import { mergeRevisedScript } from './parsers/scriptDiff';
 import { cloneVectorElements, optimizeProjectVectors } from './drawing/vectorRenderer';
 import { exportMiyazakiPdf } from './exporters/miyazakiPdfExporter';
@@ -2863,6 +2864,10 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
       durationSeconds: 2.0,
     }));
     const titleFromFile = fileName.replace(/\.(fountain|fdx|pdf|txt)$/i, '');
+    const uniqueSeqs = Array.from(
+      new Set(panels.map((p) => p.sequenceCode).filter((c): c is string => Boolean(c)))
+    );
+    const sceneCount = panels.filter((p) => p.scriptType === 'slugline').length;
     setProject((proj) => ({
       ...proj,
       name: parsed.title || titleFromFile || proj.name,
@@ -2879,14 +2884,56 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
     setUndoStack([]);
     setRedoStack([]);
     setShowSplash(false);
-    showToast(`Imported "${fileName}" -> ${panels.length} storyboard panels`);
+    if (uniqueSeqs.length > 0) {
+      showToast(
+        `Imported "${fileName}" — ${panels.length} panels · ${sceneCount} scenes · ${uniqueSeqs.length} sequences (SEQ ${uniqueSeqs[0]}–${uniqueSeqs[uniqueSeqs.length - 1]}) intact`
+      );
+    } else if (fileName.toLowerCase().endsWith('.pdf')) {
+      showToast(
+        `Imported "${fileName}" — ${panels.length} panels · ${sceneCount} scenes (Tip: keep SB SEQ #### as PDF text/annotations to preserve sequences)`
+      );
+    } else {
+      showToast(`Imported "${fileName}" -> ${panels.length} storyboard panels`);
+    }
+  };
+
+  const importScriptFile = async (file: File, isRevision: boolean) => {
+    if (file.name.toLowerCase().endsWith('.pdf')) {
+      try {
+        showToast(`Parsing screenplay PDF "${file.name}"...`);
+        const buf = await file.arrayBuffer();
+        const extracted = await extractScreenplayFromPdfBytes(buf);
+        const titlePrefix = extracted.title ? `Title: ${extracted.title}\n\n` : '';
+        applyImportedScript(`${titlePrefix}${extracted.text}`, file.name, isRevision);
+      } catch (err: any) {
+        showToast(`Could not parse PDF: ${err?.message || 'unknown error'}`);
+      }
+      return;
+    }
+    const txt = await file.text();
+    applyImportedScript(txt, file.name, isRevision);
   };
 
   const handleImportScript = async (isRevision: boolean) => {
     setShowFileMenu(false);
     if (window.scriptSketchAPI?.isElectron) {
       const res = await window.scriptSketchAPI.openScript();
-      if (res) applyImportedScript(res.content, res.fileName, isRevision);
+      if (!res) return;
+      if (res.fileName.toLowerCase().endsWith('.pdf') && res.pdfBase64) {
+        try {
+          showToast(`Parsing screenplay PDF "${res.fileName}"...`);
+          const bin = atob(res.pdfBase64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const extracted = await extractScreenplayFromPdfBytes(bytes);
+          const titlePrefix = extracted.title ? `Title: ${extracted.title}\n\n` : '';
+          applyImportedScript(`${titlePrefix}${extracted.text}`, res.fileName, isRevision);
+          return;
+        } catch {
+          // Fall back to plain extracted text if pdfjs fails
+        }
+      }
+      applyImportedScript(res.content, res.fileName, isRevision);
     } else {
       if (isRevision) revisionInputRef.current?.click();
       else scriptInputRef.current?.click();
@@ -3351,7 +3398,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (!f) return;
-          f.text().then((txt) => applyImportedScript(txt, f.name, false));
+          void importScriptFile(f, false);
           e.target.value = '';
         }}
       />
@@ -3363,7 +3410,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (!f) return;
-          f.text().then((txt) => applyImportedScript(txt, f.name, true));
+          void importScriptFile(f, true);
           e.target.value = '';
         }}
       />
