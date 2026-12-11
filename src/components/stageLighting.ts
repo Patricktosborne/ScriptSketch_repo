@@ -186,8 +186,82 @@ function collectPropSegments(props: VectorElement[]): { ax: number; ay: number; 
   return segs;
 }
 
+const shadowScratchPool = new WeakMap<
+  HTMLCanvasElement,
+  { mask: HTMLCanvasElement; single: HTMLCanvasElement }
+>();
+
+function getShadowScratch(key: HTMLCanvasElement, pw: number, ph: number) {
+  let entry = shadowScratchPool.get(key);
+  if (!entry) {
+    entry = {
+      mask: document.createElement('canvas'),
+      single: document.createElement('canvas'),
+    };
+    shadowScratchPool.set(key, entry);
+  }
+  if (entry.mask.width !== pw || entry.mask.height !== ph) {
+    entry.mask.width = pw;
+    entry.mask.height = ph;
+  }
+  if (entry.single.width !== pw || entry.single.height !== ph) {
+    entry.single.width = pw;
+    entry.single.height = ph;
+  }
+  return entry;
+}
+
 /**
- * Renders real-time 2D ray-cast lighting & height-controlled shadows onto the stage lighting canvas.
+ * Computes physical emitter sample points for realistic contact-hardening penumbra shadows:
+ * - Hard small sources (sourceSize <= 6): 1 crisp sample
+ * - Soft Point / Cone sources (e.g. China Ball, diffused Fresnel): 5-9 samples across emitter diameter
+ * - Flat Area / Softbox / Tube lights: 7-9 samples evenly spaced across the physical emitting bar width
+ */
+function getLightEmitterSamples(
+  light: StageLight,
+  pose: StageLightPose
+): { pts: { x: number; y: number }[]; softnessPx: number } {
+  if (light.kind === 'area') {
+    const barW = Math.max(40, light.width ?? 140);
+    const halfW = barW * 0.5;
+    // Perpendicular unit vector along the emitting bar
+    const px = -Math.sin(pose.angle);
+    const py = Math.cos(pose.angle);
+    // Slightly behind the bar face so shadows wrap cleanly from the bank edges
+    const backX = pose.x - Math.cos(pose.angle) * 6;
+    const backY = pose.y - Math.sin(pose.angle) * 6;
+    const sampleCount = barW >= 180 ? 9 : 7;
+    const pts: { x: number; y: number }[] = [];
+    for (let i = 0; i < sampleCount; i++) {
+      const t = (i / (sampleCount - 1)) * 2 - 1; // -1 .. +1
+      pts.push({
+        x: backX + px * (t * halfW),
+        y: backY + py * (t * halfW),
+      });
+    }
+    return { pts, softnessPx: Math.min(4.5, barW * 0.018) };
+  }
+
+  const size = Math.max(0, light.sourceSize ?? 8);
+  if (size <= 6) {
+    return { pts: [{ x: pose.x, y: pose.y }], softnessPx: 0 };
+  }
+
+  const r = size * 0.5;
+  const pts: { x: number; y: number }[] = [{ x: pose.x, y: pose.y }];
+  const ringCount = size >= 44 ? 8 : 6;
+  for (let i = 0; i < ringCount; i++) {
+    const a = (i / ringCount) * Math.PI * 2;
+    pts.push({
+      x: pose.x + Math.cos(a) * r,
+      y: pose.y + Math.sin(a) * r,
+    });
+  }
+  return { pts, softnessPx: Math.min(3.5, size * 0.035) };
+}
+
+/**
+ * Renders real-time 2D ray-cast lighting & height-controlled soft penumbra shadows onto the stage lighting canvas.
  * When no lights exist in the scene, clears the canvas completely so the 50% grey stage is unshaded.
  */
 export function renderStageLighting({
@@ -252,16 +326,11 @@ export function renderStageLighting({
 
     // Draw illumination pool (Point, Cone, or Flat Area / Softbox)
     octx.save();
-    let shadowOriginX = pose.x;
-    let shadowOriginY = pose.y;
 
     if (light.kind === 'area') {
       const barW = Math.max(40, light.width ?? 140);
       const halfW = barW * 0.5;
       const spreadSide = halfW + radius * 0.45;
-      // Place shadow origin slightly behind the softbox bar so shadows fan gently across the bank width
-      shadowOriginX = pose.x - Math.cos(pose.angle) * (barW * 0.22);
-      shadowOriginY = pose.y - Math.sin(pose.angle) * (barW * 0.22);
 
       octx.translate(pose.x, pose.y);
       octx.rotate(pose.angle);
@@ -303,28 +372,84 @@ export function renderStageLighting({
     }
     octx.restore();
 
-    // Carve ray-cast shadows out of this light's beam!
-    octx.globalCompositeOperation = 'destination-out';
-    octx.fillStyle = '#000000';
+    // Carve physically-motivated penumbra shadows based on light emitter size!
+    const { pts: samplePts, softnessPx } = getLightEmitterSamples(light, pose);
 
-    // a) Walls (tallest occluders -> height 0.85)
-    for (const wall of walls) {
-      const wHeight = wall.height ?? 0.85;
-      for (let i = 0; i < wall.points.length - 1; i++) {
-        const a = wall.points[i];
-        const b = wall.points[i + 1];
-        castSegmentShadow(octx, shadowOriginX, shadowOriginY, a.x, a.y, b.x, b.y, lightHeight, wHeight, radius);
+    if (samplePts.length <= 1) {
+      // Pinpoint hard source -> single crisp pass directly onto offscreen
+      const sp = samplePts[0] || pose;
+      octx.globalCompositeOperation = 'destination-out';
+      octx.fillStyle = '#000000';
+      for (const wall of walls) {
+        const wHeight = wall.height ?? 0.85;
+        for (let i = 0; i < wall.points.length - 1; i++) {
+          const a = wall.points[i];
+          const b = wall.points[i + 1];
+          castSegmentShadow(octx, sp.x, sp.y, a.x, a.y, b.x, b.y, lightHeight, wHeight, radius);
+        }
       }
-    }
+      for (const actor of actors) {
+        castActorShadow(octx, sp.x, sp.y, actor.x, actor.y, actor.radius, lightHeight, 0.55, radius);
+      }
+      for (const seg of propSegs) {
+        castSegmentShadow(octx, sp.x, sp.y, seg.ax, seg.ay, seg.bx, seg.by, lightHeight, 0.72, radius);
+      }
+    } else {
+      // Multi-sample physical penumbra accumulation: crisp contact umbra + soft widening penumbra!
+      const { mask, single } = getShadowScratch(offscreen, pw, ph);
+      const mctx = mask.getContext('2d');
+      const sctx = single.getContext('2d');
+      if (mctx && sctx) {
+        mctx.save();
+        mctx.setTransform(1, 0, 0, 1, 0, 0);
+        mctx.clearRect(0, 0, pw, ph);
+        mctx.globalCompositeOperation = 'source-over';
 
-    // b) Characters (mid-height occluders -> height 0.55)
-    for (const actor of actors) {
-      castActorShadow(octx, shadowOriginX, shadowOriginY, actor.x, actor.y, actor.radius, lightHeight, 0.55, radius);
-    }
+        const sampleWeight = 1 / samplePts.length;
 
-    // c) Drawn Shadow-Casting Lines & Props (height 0.72 so drawn walls/props cast bold shadows)
-    for (const seg of propSegs) {
-      castSegmentShadow(octx, shadowOriginX, shadowOriginY, seg.ax, seg.ay, seg.bx, seg.by, lightHeight, 0.72, radius);
+        for (const sp of samplePts) {
+          sctx.save();
+          sctx.setTransform(1, 0, 0, 1, 0, 0);
+          sctx.clearRect(0, 0, pw, ph);
+          sctx.scale(dpr, dpr);
+          sctx.translate(width / 2 + pan.x, height / 2 + pan.y);
+          sctx.rotate(rotRad);
+          sctx.scale(zoom, zoom);
+          sctx.fillStyle = '#000000';
+
+          for (const wall of walls) {
+            const wHeight = wall.height ?? 0.85;
+            for (let i = 0; i < wall.points.length - 1; i++) {
+              const a = wall.points[i];
+              const b = wall.points[i + 1];
+              castSegmentShadow(sctx, sp.x, sp.y, a.x, a.y, b.x, b.y, lightHeight, wHeight, radius);
+            }
+          }
+          for (const actor of actors) {
+            castActorShadow(sctx, sp.x, sp.y, actor.x, actor.y, actor.radius, lightHeight, 0.55, radius);
+          }
+          for (const seg of propSegs) {
+            castSegmentShadow(sctx, sp.x, sp.y, seg.ax, seg.ay, seg.bx, seg.by, lightHeight, 0.72, radius);
+          }
+          sctx.restore();
+
+          // Accumulate this sample's shadow occlusion into the penumbra mask
+          mctx.globalAlpha = sampleWeight;
+          mctx.drawImage(single, 0, 0);
+        }
+        mctx.restore();
+
+        // Carve the accumulated soft penumbra mask out of this light's illumination pool
+        octx.save();
+        octx.setTransform(1, 0, 0, 1, 0, 0);
+        octx.globalCompositeOperation = 'destination-out';
+        if (softnessPx > 0.4 && 'filter' in octx) {
+          octx.filter = `blur(${(softnessPx * dpr * Math.min(1.5, Math.max(0.5, zoom))).toFixed(1)}px)`;
+        }
+        octx.drawImage(mask, 0, 0);
+        octx.filter = 'none';
+        octx.restore();
+      }
     }
 
     octx.restore();

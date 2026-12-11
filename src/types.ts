@@ -430,6 +430,8 @@ export interface StageLight {
   coneAngle?: number; // radians (for 'cone' lights)
   /** Bar width in world units for 'area' (flat softbox / Kino / Tube) lights */
   width?: number;
+  /** Physical emitter diameter in world units for 'point' & 'cone' lights (controls shadow softness / penumbra) */
+  sourceSize?: number;
 }
 
 export interface StageWall {

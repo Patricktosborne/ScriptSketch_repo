@@ -120,29 +120,43 @@ interface DpLightPreset {
   height: number;
   coneAngle?: number;
   width?: number;
+  sourceSize?: number;
 }
 
 const DP_LIGHT_PRESETS: DpLightPreset[] = [
   {
     id: 'point',
-    label: 'Practical / Point',
-    subtitle: '360° bare bulb / lamp',
+    label: 'Practical / Bare Bulb',
+    subtitle: '360° hard point source',
     kind: 'point',
     color: '#ffe0a3',
     intensity: 0.85,
     radius: 380,
     height: 0.85,
+    sourceSize: 4,
+  },
+  {
+    id: 'chinaball',
+    label: 'China Ball / Lantern',
+    subtitle: '360° soft diffused globe',
+    kind: 'point',
+    color: '#ffe8bd',
+    intensity: 0.85,
+    radius: 440,
+    height: 1.0,
+    sourceSize: 52,
   },
   {
     id: 'fresnel',
     label: 'Fresnel Spot',
-    subtitle: 'Directional cone key / spot',
+    subtitle: 'Crisp directional cone key',
     kind: 'cone',
     color: '#fff1d0',
     intensity: 0.9,
     radius: 560,
     height: 1.0,
     coneAngle: (48 * Math.PI) / 180,
+    sourceSize: 6,
   },
   {
     id: 'area',
@@ -165,6 +179,7 @@ const DP_LIGHT_PRESETS: DpLightPreset[] = [
     radius: 820,
     height: 1.85,
     coneAngle: (72 * Math.PI) / 180,
+    sourceSize: 18,
   },
   {
     id: 'rim',
@@ -176,6 +191,7 @@ const DP_LIGHT_PRESETS: DpLightPreset[] = [
     radius: 500,
     height: 1.05,
     coneAngle: (34 * Math.PI) / 180,
+    sourceSize: 8,
   },
   {
     id: 'tube',
@@ -1217,6 +1233,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       height: preset.height,
       coneAngle: preset.coneAngle,
       width: preset.width,
+      sourceSize: preset.sourceSize,
     };
 
     const nextKf: StageKeyframe = {
@@ -3116,18 +3133,40 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                 : 'Point Light')}
           </span>
 
-          {selectedLightObj.kind === 'area' && (
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} title="Flat Area Bar Width">
-              <span>W {Math.round(selectedLightObj.width ?? 140)}</span>
+          {selectedLightObj.kind === 'area' ? (
+            <label
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+              title="Softbox / Bar Width (wider light = softer penumbra shadows)"
+            >
+              <span>Size {Math.round(selectedLightObj.width ?? 140)}</span>
               <input
                 type="range"
-                min={50}
+                min={40}
                 max={320}
                 step={10}
                 value={Math.round(selectedLightObj.width ?? 140)}
                 onPointerDown={() => pushStageUndo()}
                 onChange={(e) => handleUpdateLight(selectedLightObj.id, { width: Number(e.target.value) })}
-                style={{ width: 52 }}
+                style={{ width: 54 }}
+              />
+            </label>
+          ) : (
+            <label
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+              title="Light Source Size (small = hard crisp shadows, large = soft diffused penumbra shadows)"
+            >
+              <span>Size {Math.round(selectedLightObj.sourceSize ?? 8)}</span>
+              <input
+                type="range"
+                min={2}
+                max={120}
+                step={2}
+                value={Math.round(selectedLightObj.sourceSize ?? 8)}
+                onPointerDown={() => pushStageUndo()}
+                onChange={(e) =>
+                  handleUpdateLight(selectedLightObj.id, { sourceSize: Number(e.target.value) })
+                }
+                style={{ width: 54 }}
               />
             </label>
           )}
@@ -3795,6 +3834,17 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                   )}
                   {l.kind === 'point' ? (
                     <g transform={`translate(${pose.x}, ${pose.y})`} style={{ cursor: 'grab' }}>
+                      {(l.sourceSize ?? 8) > 16 && (
+                        <circle
+                          r={Math.min(60, (l.sourceSize ?? 8) * 0.5)}
+                          fill={l.color}
+                          fillOpacity={0.14}
+                          stroke={l.color}
+                          strokeWidth={1}
+                          strokeDasharray="3 3"
+                          opacity={0.7}
+                        />
+                      )}
                       <circle r={11} fill="rgba(20,20,20,0.72)" stroke={l.color} strokeWidth={2} />
                       <circle r={5} fill={l.color} />
                     </g>
