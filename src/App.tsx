@@ -118,6 +118,7 @@ import { PdfExportModal } from './components/PdfExportModal';
 import { ImageSequenceExportModal } from './components/ImageSequenceExportModal';
 import { EditExportModal } from './components/EditExportModal';
 import { MovieExportModal } from './components/MovieExportModal';
+import { ScriptAlignedPdfModal } from './components/ScriptAlignedPdfModal';
 import {
   MergeProjectModal,
   ProjectMergeStrategy,
@@ -510,6 +511,11 @@ export const App: React.FC = () => {
   const [loadedScrapItems, setLoadedScrapItems] = useState<ScrapItem[]>([]);
   const [showRecycleBin, setShowRecycleBin] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
+  const [showScriptAlignedPdfModal, setShowScriptAlignedPdfModal] = useState(false);
+  const [cachedOriginalPdf, setCachedOriginalPdf] = useState<{
+    bytes: Uint8Array;
+    fileName: string;
+  } | null>(null);
   const [showImageSeqModal, setShowImageSeqModal] = useState(false);
   const [showMovieExportModal, setShowMovieExportModal] = useState(false);
   const [showEditExportModal, setShowEditExportModal] = useState(false);
@@ -3019,6 +3025,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
       try {
         showToast(`Parsing screenplay PDF "${file.name}"...`);
         const buf = await file.arrayBuffer();
+        setCachedOriginalPdf({ bytes: new Uint8Array(buf.slice(0)), fileName: file.name });
         const extracted = await extractScreenplayFromPdfBytes(buf, (p, total) => {
           showToast(`Parsing "${file.name}" (page ${p} / ${total})...`);
         });
@@ -3044,6 +3051,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           const bin = atob(res.pdfBase64);
           const bytes = new Uint8Array(bin.length);
           for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          setCachedOriginalPdf({ bytes: new Uint8Array(bytes), fileName: res.fileName });
           const extracted = await extractScreenplayFromPdfBytes(bytes, (p, total) => {
             showToast(`Parsing "${res.fileName}" (page ${p} / ${total})...`);
           });
@@ -3895,6 +3903,16 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                   }}
                 >
                   <FileDown size={14} /> Export Miyazaki PDF...
+                </button>
+                <button
+                  className="ss-btn"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setShowFileMenu(false);
+                    setShowScriptAlignedPdfModal(true);
+                  }}
+                >
+                  <FileDown size={14} /> Export 11×17 Script + Thumbs PDF...
                 </button>
                 <button
                   className="ss-btn"
@@ -6377,6 +6395,16 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           project={project}
           onComplete={(msg) => showToast(msg)}
           onClose={() => setShowMovieExportModal(false)}
+        />
+      )}
+
+      {/* 17" × 11" SCRIPT + ALIGNED THUMBNAILS PDF EXPORT MODAL */}
+      {showScriptAlignedPdfModal && (
+        <ScriptAlignedPdfModal
+          project={project}
+          cachedOriginalPdf={cachedOriginalPdf}
+          onComplete={(msg) => showToast(msg)}
+          onClose={() => setShowScriptAlignedPdfModal(false)}
         />
       )}
 
