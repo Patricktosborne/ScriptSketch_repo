@@ -111,9 +111,18 @@ export function computeActorLighting(
       const fwdDist = -dx * fx + -dy * fy;
       if (fwdDist < -12) continue; // behind softbox
       const sideDist = Math.abs(-dx * -fy + -dy * fx);
-      const halfW = Math.max(10, (light.width ?? 140) * 0.5);
-      const maxSide = halfW + Math.max(0, fwdDist) * 0.48;
-      if (sideDist > maxSide) continue;
+      const barW = Math.max(10, light.width ?? 140);
+      const halfW = barW * 0.5;
+      const sizeFactor = Math.max(0, Math.min(1, (barW - 10) / 180));
+      const edgeFeatherRatio = 0.04 + sizeFactor * 0.42;
+      const fwd = Math.max(0, fwdDist);
+      const innerSide = halfW * (1 - 0.12 * sizeFactor) + fwd * (0.42 - edgeFeatherRatio * 0.48);
+      const outerSide = halfW * (1 + 0.08 * sizeFactor) + fwd * (0.42 + edgeFeatherRatio * 0.55);
+      if (sideDist >= outerSide) continue;
+      if (sideDist > innerSide) {
+        const t = Math.max(0, Math.min(1, (sideDist - innerSide) / Math.max(1e-4, outerSide - innerSide)));
+        angularFactor = 0.5 * (1 + Math.cos(t * Math.PI));
+      }
     }
 
     // Check wall/line occlusion between actor and light
@@ -483,9 +492,17 @@ export function renderStageLighting({
     octx.save();
 
     if (light.kind === 'area') {
+      // Soft-edged Flat Area / Softbox cone: edges feather progressively softer as Size increases,
+      // and sharpen into a crisp beam as Size approaches the minimum (10).
       const barW = Math.max(10, light.width ?? 140);
       const halfW = barW * 0.5;
-      const spreadSide = halfW + radius * 0.45;
+      const sizeFactor = Math.max(0, Math.min(1, (barW - 10) / 180));
+      const edgeFeatherRatio = 0.04 + sizeFactor * 0.42;
+
+      const innerNear = halfW * (1 - 0.12 * sizeFactor);
+      const outerNear = halfW * (1 + 0.08 * sizeFactor);
+      const innerFar = halfW + radius * (0.42 - edgeFeatherRatio * 0.48);
+      const outerFar = halfW + radius * (0.42 + edgeFeatherRatio * 0.55);
 
       octx.translate(pose.x, pose.y);
       octx.rotate(pose.angle);
@@ -497,13 +514,23 @@ export function renderStageLighting({
       linGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
 
       octx.fillStyle = linGrad;
-      octx.beginPath();
-      octx.moveTo(0, -halfW);
-      octx.lineTo(radius, -spreadSide);
-      octx.lineTo(radius, spreadSide);
-      octx.lineTo(0, halfW);
-      octx.closePath();
-      octx.fill();
+      octx.globalCompositeOperation = 'lighter';
+      const layers = 10;
+      for (let k = 0; k < layers; k++) {
+        const frac = k / (layers - 1);
+        const nearY = innerNear + (outerNear - innerNear) * frac;
+        const farY = innerFar + (outerFar - innerFar) * frac;
+        octx.globalAlpha = 1 / layers;
+        octx.beginPath();
+        octx.moveTo(0, -nearY);
+        octx.lineTo(radius, -farY);
+        octx.lineTo(radius, farY);
+        octx.lineTo(0, nearY);
+        octx.closePath();
+        octx.fill();
+      }
+      octx.globalAlpha = 1;
+      octx.globalCompositeOperation = 'source-over';
     } else if (light.kind === 'cone') {
       // Soft-edged cone beam: layered angular fan radiating from the lens so edges are crisp/hard
       // near the source and grow progressively softer further out!
