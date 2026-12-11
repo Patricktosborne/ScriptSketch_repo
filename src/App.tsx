@@ -3938,17 +3938,6 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             Version Up
           </button>
 
-          {/* Optional Prototype: Split-Screen Top-Down Camera & Blocking Map */}
-          {!showGridView && !showOutlineView && !showScriptMode && (
-            <button
-              className={`ss-btn ${showTopDownStage ? 'ss-btn-active' : ''}`}
-              onClick={() => setShowTopDownStage((v) => !v)}
-              title="Toggle Split-Screen Top-Down Camera & Blocking Map (Prototype)"
-            >
-              Top-Down
-            </button>
-          )}
-
           <div style={{ flex: 1 }} />
 
           {/* Working Section indicator pill (click to clear and return to full script) */}
@@ -5311,24 +5300,32 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         />
       )}
 
-      {/* BOTTOM SCRIPT LINE & PANEL STEPPER (always visible even in sparse mode, ultra-clean) */}
+      {/* BOTTOM SCRIPT LINE & PANEL STEPPER + MAP BUTTON NEXT TO IT */}
       {currentPanel && (
         <div
-          className="ss-panel-bar"
           style={{
             position: 'fixed',
             bottom: 12,
             left: '50%',
             transform: 'translateX(-50%)',
-            width: 'min(860px, calc(100vw - 28px))',
+            maxWidth: 'calc(100vw - 28px)',
             zIndex: 25,
-            borderRadius: 10,
-            padding: '8px 12px',
             display: 'flex',
             alignItems: 'center',
-            gap: 12,
+            gap: 8,
           }}
         >
+          <div
+            className="ss-panel-bar"
+            style={{
+              width: 'min(820px, calc(100vw - 110px))',
+              borderRadius: 10,
+              padding: '8px 12px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 12,
+            }}
+          >
           {/* Prev / Next arrows */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
             <button
@@ -5747,6 +5744,26 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                 <ZoomIn size={14} />
               </button>
             </div>
+          )}
+          </div>
+
+          {!sparseMode && !showSplash && !showGridView && !showOutlineView && !showScriptMode && !showPitchMode && (
+            <button
+              type="button"
+              className={`ss-panel-bar ss-btn font-script ${showTopDownStage ? 'ss-btn-active' : ''}`}
+              onClick={() => setShowTopDownStage((v) => !v)}
+              title="Toggle Top-Down Camera & Blocking Map"
+              style={{
+                borderRadius: 10,
+                padding: '10px 14px',
+                fontSize: 12,
+                fontWeight: 700,
+                letterSpacing: '0.06em',
+                flexShrink: 0,
+              }}
+            >
+              MAP
+            </button>
           )}
         </div>
       )}

@@ -1875,25 +1875,7 @@ export const GridView: React.FC<GridViewProps> = ({
           </button>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <label
-            style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: '#d4d4dc' }}
-            title="Number of panels to load before and after the current panel"
-          >
-            ±
-            <input
-              type="range"
-              min={1}
-              max={30}
-              value={neighborRadius}
-              onChange={(e) => onNeighborRadiusChange(Number(e.target.value))}
-              style={{ width: 70 }}
-            />
-            <span className="font-script" style={{ minWidth: 18 }}>
-              {neighborRadius}
-            </span>
-          </label>
-
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginRight: 68 }}>
           <label
             style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: '#a1a1aa' }}
           >
