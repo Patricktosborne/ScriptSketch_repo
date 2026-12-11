@@ -107,6 +107,90 @@ function offsetVectorElement(el: VectorElement, dx: number, dy: number): VectorE
 }
 
 const PAPER_BG = '#808080'; // 50% neutral grey endless stage surface
+const THREE_CHAR_WIDTH = 102; // 3 × 34px character icon width -> switch to 5-control-point editable spline
+
+/** Default 3 interior control points [P1, P2, P3] between start and end for a 5-point spline */
+function defaultInteriorSplinePoints(
+  start: { x: number; y: number },
+  end: { x: number; y: number }
+): { x: number; y: number }[] {
+  return [0.25, 0.5, 0.75].map((t) => ({
+    x: start.x + (end.x - start.x) * t,
+    y: start.y + (end.y - start.y) * t,
+  }));
+}
+
+/** Smooth Catmull-Rom spline sampler through all 5 control points [P0, P1, P2, P3, P4] */
+function sampleCatmullRom(pts: { x: number; y: number }[], stepsPerSeg = 12): { x: number; y: number }[] {
+  if (pts.length <= 2) return pts;
+  const out: { x: number; y: number }[] = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    for (let s = 0; s < stepsPerSeg; s++) {
+      const t = s / stepsPerSeg;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const x =
+        0.5 *
+        (2 * p1.x +
+          (-p0.x + p2.x) * t +
+          (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
+          (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
+      const y =
+        0.5 *
+        (2 * p1.y +
+          (-p0.y + p2.y) * t +
+          (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
+          (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3);
+      out.push({ x, y });
+    }
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
+/** Place occasional directional chevron arrows spaced along a sampled polyline */
+function computePathArrows(
+  sampled: { x: number; y: number }[],
+  spacing = 68
+): { x: number; y: number; angleDeg: number }[] {
+  if (sampled.length < 2) return [];
+  const cumLen: number[] = [0];
+  for (let i = 1; i < sampled.length; i++) {
+    cumLen.push(cumLen[i - 1] + Math.hypot(sampled[i].x - sampled[i - 1].x, sampled[i].y - sampled[i - 1].y));
+  }
+  const totalLen = cumLen[cumLen.length - 1];
+  if (totalLen < 20) return [];
+
+  const targets: number[] = [];
+  if (totalLen < spacing * 1.35) {
+    targets.push(totalLen * 0.55);
+  } else {
+    const count = Math.max(2, Math.floor(totalLen / spacing));
+    for (let k = 1; k <= count; k++) {
+      const d = (k / (count + 0.5)) * totalLen;
+      if (d > 18 && d < totalLen - 18) targets.push(d);
+    }
+  }
+
+  const arrows: { x: number; y: number; angleDeg: number }[] = [];
+  for (const targetD of targets) {
+    let segIdx = 0;
+    while (segIdx < cumLen.length - 2 && cumLen[segIdx + 1] < targetD) segIdx++;
+    const segLen = Math.max(1e-5, cumLen[segIdx + 1] - cumLen[segIdx]);
+    const frac = (targetD - cumLen[segIdx]) / segLen;
+    const a = sampled[segIdx];
+    const b = sampled[segIdx + 1];
+    const x = a.x + (b.x - a.x) * frac;
+    const y = a.y + (b.y - a.y) * frac;
+    const angleDeg = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
+    arrows.push({ x, y, angleDeg });
+  }
+  return arrows;
+}
 
 const LIGHT_COLOR_PRESETS = [
   { label: 'Tungsten', color: '#ffe0a3' },
@@ -393,6 +477,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 500, h: 500 });
 
   const [castShadows, setCastShadows] = useState(true);
+  const [showMotionPaths, setShowMotionPaths] = useState(true);
   const [editingCrop, setEditingCrop] = useState(false);
   const [newCharName, setNewCharName] = useState('');
   const [showAddCharMenu, setShowAddCharMenu] = useState(false);
@@ -751,11 +836,13 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       | 'ref-scale'
       | 'ref-rotate'
       | 'prop-move'
+      | 'path-cp'
       | 'crop-move'
       | 'crop-resize'
       | 'stage-pan'
       | 'stage-rotate';
     charId?: string;
+    pathCpIdx?: number; // 0, 1, or 2 (interior control points P1, P2, P3 of 5-point spline)
     lightId?: string;
     refId?: string;
     propId?: string;
@@ -1636,16 +1723,54 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       }
     }
 
-    // 2. Check selected Reference Image resize/rotate handles
+    // 1f. Character 5-point motion spline interior control points [P1, P2, P3] (when Paths ON & dist > 3 char widths)
+    if (showMotionPaths && prevKeyframe) {
+      const curPaths = stage.keyframes[currentPanel.id]?.characterPaths || {};
+      for (const c of stage.characters) {
+        const pPos = prevKeyframe.characters[c.id];
+        const cPos = keyframe.characters[c.id];
+        if (!pPos || !cPos) continue;
+        const dist = Math.hypot(cPos.x - pPos.x, cPos.y - pPos.y);
+        if (dist <= THREE_CHAR_WIDTH) continue;
+        const interior =
+          curPaths[c.id] && curPaths[c.id].length === 3
+            ? curPaths[c.id]
+            : defaultInteriorSplinePoints(pPos, cPos);
+        for (let cpIdx = 0; cpIdx < 3; cpIdx++) {
+          if (Math.hypot(pt.x - interior[cpIdx].x, pt.y - interior[cpIdx].y) <= 13 * hitScale) {
+            setSelectedRefId(null);
+            setSelectedLightId(null);
+            dragRef.current = {
+              kind: 'path-cp',
+              charId: c.id,
+              pathCpIdx: cpIdx,
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              startPanX: stagePan.x,
+              startPanY: stagePan.y,
+              startRot: stageRotation,
+              offsetX: interior[cpIdx].x - pt.x,
+              offsetY: interior[cpIdx].y - pt.y,
+            };
+            return;
+          }
+        }
+      }
+    }
+
+    // 2. Check selected Reference Image resize, rotate, AND move body (works in any tool once selected!)
     const refs = stage.referenceImages || [];
     if (selectedRefId) {
       const sel = refs.find((r) => r.id === selectedRefId);
       if (sel) {
+        const rOff = keyframe.propOffsets[sel.id] || { dx: 0, dy: 0 };
+        const rx = sel.x + rOff.dx;
+        const ry = sel.y + rOff.dy;
         const rad = (sel.rotation * Math.PI) / 180;
         const cos = Math.cos(rad);
         const sin = Math.sin(rad);
-        const dx = pt.x - sel.x;
-        const dy = pt.y - sel.y;
+        const dx = pt.x - rx;
+        const dy = pt.y - ry;
         const lx = dx * cos + dy * sin;
         const ly = -dx * sin + dy * cos;
         if (Math.hypot(lx, ly - (-sel.height / 2 - 22)) <= 14 * hitScale) {
@@ -1681,7 +1806,23 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             offsetY: 0,
             origW: sel.width,
             origH: sel.height,
-            origDist: Math.max(12, Math.hypot(pt.x - sel.x, pt.y - sel.y)),
+            origDist: Math.max(12, Math.hypot(pt.x - rx, pt.y - ry)),
+          };
+          return;
+        }
+        if (Math.abs(lx) <= sel.width / 2 && Math.abs(ly) <= sel.height / 2) {
+          dragRef.current = {
+            kind: 'ref-move',
+            refId: sel.id,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            startPanX: stagePan.x,
+            startPanY: stagePan.y,
+            startRot: stageRotation,
+            startWorldX: pt.x,
+            startWorldY: pt.y,
+            offsetX: rOff.dx,
+            offsetY: rOff.dy,
           };
           return;
         }
@@ -1907,6 +2048,32 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     }
 
     const pt = clientToWorld(e.clientX, e.clientY);
+
+    if (drag.kind === 'path-cp' && drag.charId && drag.pathCpIdx !== undefined && prevKeyframe) {
+      const pPos = prevKeyframe.characters[drag.charId];
+      const cPos = keyframe.characters[drag.charId];
+      if (!pPos || !cPos) return;
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
+      const existingPaths = stageLatestRef.current.keyframes[currentPanel.id]?.characterPaths || {};
+      const basePts =
+        existingPaths[drag.charId] && existingPaths[drag.charId].length === 3
+          ? existingPaths[drag.charId].map((p) => ({ ...p }))
+          : defaultInteriorSplinePoints(pPos, cPos);
+      basePts[drag.pathCpIdx] = {
+        x: Math.round(pt.x + drag.offsetX),
+        y: Math.round(pt.y + drag.offsetY),
+      };
+      commitTrackPatch({
+        characterPaths: {
+          ...existingPaths,
+          [drag.charId]: basePts,
+        },
+      });
+      return;
+    }
 
     if (drag.kind === 'crop-move' && drag.origCrop && drag.startWorldX !== undefined && drag.startWorldY !== undefined) {
       if (!dragUndoPushedRef.current) {
@@ -2503,7 +2670,42 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             onClick={() => fileInputRef.current?.click()}
             title="Add Reference Image (or Ctrl+V / drag-and-drop image)"
           >
-            <ImagePlus size={11} /> Ref
+            <ImagePlus size={11} /> +Ref
+          </button>
+
+          {(stage.referenceImages?.length || 0) > 0 && (
+            <button
+              type="button"
+              className={`ss-btn ${selectedRefId ? 'ss-btn-active' : ''}`}
+              style={{ fontSize: 10, padding: '2px 7px', color: '#7dd3fc' }}
+              onClick={() => {
+                const refs = stage.referenceImages || [];
+                if (refs.length === 0) return;
+                setSelectedCharId(null);
+                setSelectedLightId(null);
+                setEditingCrop(false);
+                if (!selectedRefId) {
+                  setSelectedRefId(refs[refs.length - 1].id);
+                } else {
+                  const idx = refs.findIndex((r) => r.id === selectedRefId);
+                  if (idx < 0 || idx === refs.length - 1) setSelectedRefId(null);
+                  else setSelectedRefId(refs[idx + 1].id);
+                }
+              }}
+              title="Select Reference Image to move, scale, rotate or fade (click again to cycle/deselect)"
+            >
+              Ref ({stage.referenceImages?.length})
+            </button>
+          )}
+
+          <button
+            type="button"
+            className={`ss-btn ${showMotionPaths ? 'ss-btn-active' : ''}`}
+            style={{ fontSize: 10, padding: '2px 7px' }}
+            onClick={() => setShowMotionPaths((v) => !v)}
+            title="Show/hide dotted arrow motion paths between character keyframes (5-point editable spline for long moves)"
+          >
+            Paths
           </button>
 
           <button
@@ -2879,15 +3081,16 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         </div>
       )}
 
-      {/* Selected Reference Image quick controls */}
+      {/* Selected Reference Image quick controls (Move, Scale, Rotate & Fade) */}
       {selectedRefObj && (
         <div
           style={{
-            padding: '4px 10px',
+            padding: '5px 10px',
             background: '#242424',
-            borderBottom: '1px solid rgba(56,189,248,0.28)',
+            borderBottom: '1px solid rgba(56,189,248,0.35)',
             display: 'flex',
             alignItems: 'center',
+            flexWrap: 'wrap',
             gap: 10,
             fontSize: 10.5,
             color: '#d4d4d4',
@@ -2895,25 +3098,37 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         >
           <span style={{ color: '#38bdf8', fontWeight: 700 }}>Reference</span>
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <span>Opacity {Math.round(selectedRefObj.opacity * 100)}%</span>
+            <span>Fade {Math.round(selectedRefObj.opacity * 100)}%</span>
             <input
               type="range"
-              min={0.15}
+              min={0.05}
               max={1}
               step={0.05}
               value={selectedRefObj.opacity}
+              onPointerDown={() => pushStageUndo()}
               onChange={(e) => updateRefImage(selectedRefObj.id, { opacity: Number(e.target.value) })}
-              style={{ width: 70 }}
+              style={{ width: 84 }}
             />
           </label>
-          <button
-            type="button"
-            className="ss-btn"
-            style={{ marginLeft: 'auto', fontSize: 10, padding: '2px 7px', color: '#f87171' }}
-            onClick={() => deleteRefImage(selectedRefObj.id)}
-          >
-            <Trash2 size={11} /> Remove
-          </button>
+          <span style={{ fontSize: 9.5, color: '#8a8a8a' }}>Drag image to move · Corners to scale</span>
+          <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              className="ss-btn"
+              style={{ fontSize: 10, padding: '2px 7px', color: '#f87171' }}
+              onClick={() => deleteRefImage(selectedRefObj.id)}
+            >
+              <Trash2 size={11} /> Remove
+            </button>
+            <button
+              type="button"
+              className="ss-btn ss-btn-active"
+              style={{ fontSize: 10, padding: '2px 8px' }}
+              onClick={() => setSelectedRefId(null)}
+            >
+              Done
+            </button>
+          </div>
         </div>
       )}
 
@@ -3064,7 +3279,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               />
             ))}
 
-            {/* 4. Previous Panel Ghost Camera & Characters */}
+            {/* 4. Previous Panel Ghost Camera & Character Motion Paths (dotted arrows + 5-pt editable splines!) */}
             {prevKeyframe && (
               <g>
                 {renderCamera(prevKeyframe.camera, true)}
@@ -3073,19 +3288,39 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                   const cPos = keyframe.characters[c.id];
                   if (!pPos) return null;
                   const actorColor = getCharacterColor(c.name, characterColors) || c.color;
+                  const dist = cPos ? Math.hypot(cPos.x - pPos.x, cPos.y - pPos.y) : 0;
+                  const moved = Boolean(cPos && dist > 8);
+                  const isLongSpline = moved && dist > THREE_CHAR_WIDTH;
+
+                  let sampledPath: { x: number; y: number }[] = [];
+                  let interiorPts: { x: number; y: number }[] = [];
+                  if (showMotionPaths && moved && cPos) {
+                    if (isLongSpline) {
+                      const stored = stage.keyframes[currentPanel.id]?.characterPaths?.[c.id];
+                      interiorPts =
+                        stored && stored.length === 3
+                          ? stored
+                          : defaultInteriorSplinePoints(pPos, cPos);
+                      const ctrl5 = [
+                        { x: pPos.x, y: pPos.y },
+                        interiorPts[0],
+                        interiorPts[1],
+                        interiorPts[2],
+                        { x: cPos.x, y: cPos.y },
+                      ];
+                      sampledPath = sampleCatmullRom(ctrl5, 14);
+                    } else {
+                      sampledPath = [
+                        { x: pPos.x, y: pPos.y },
+                        { x: cPos.x, y: cPos.y },
+                      ];
+                    }
+                  }
+                  const arrows = sampledPath.length >= 2 ? computePathArrows(sampledPath, 66) : [];
+
                   return (
-                    <g key={`ghost-${c.id}`} opacity={0.32} style={{ pointerEvents: 'none' }}>
-                      {cPos && Math.hypot(cPos.x - pPos.x, cPos.y - pPos.y) > 8 && (
-                        <line
-                          x1={pPos.x}
-                          y1={pPos.y}
-                          x2={cPos.x}
-                          y2={cPos.y}
-                          stroke={actorColor}
-                          strokeWidth={1.5}
-                          strokeDasharray="4 3"
-                        />
-                      )}
+                    <g key={`ghost-${c.id}`}>
+                      {/* Ghost ring at previous position */}
                       <circle
                         cx={pPos.x}
                         cy={pPos.y}
@@ -3094,7 +3329,56 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                         stroke={actorColor}
                         strokeWidth={1.5}
                         strokeDasharray="3 3"
+                        opacity={0.38}
+                        style={{ pointerEvents: 'none' }}
                       />
+
+                      {/* Dotted arrow motion path (with occasional directional arrowheads!) */}
+                      {showMotionPaths && sampledPath.length >= 2 && (
+                        <g>
+                          <path
+                            d={smoothPathD(sampledPath, false)}
+                            fill="none"
+                            stroke={actorColor}
+                            strokeWidth={2}
+                            strokeDasharray="6 5"
+                            strokeLinecap="round"
+                            opacity={0.88}
+                            style={{ pointerEvents: 'none' }}
+                          />
+                          {arrows.map((ar, idx) => (
+                            <g
+                              key={idx}
+                              transform={`translate(${ar.x}, ${ar.y}) rotate(${ar.angleDeg})`}
+                              style={{ pointerEvents: 'none' }}
+                            >
+                              <polyline
+                                points="-5,-4.5 2.5,0 -5,4.5"
+                                fill="none"
+                                stroke={actorColor}
+                                strokeWidth={2.2}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                opacity={0.95}
+                              />
+                            </g>
+                          ))}
+                          {/* 3 draggable interior control points (P1, P2, P3) of the 5-point spline */}
+                          {isLongSpline &&
+                            interiorPts.map((cp, cpIdx) => (
+                              <g key={cpIdx} style={{ cursor: 'grab' }}>
+                                <circle
+                                  cx={cp.x}
+                                  cy={cp.y}
+                                  r={5.5 / Math.max(0.45, Math.min(1.4, stageZoom))}
+                                  fill="#ffffff"
+                                  stroke={actorColor}
+                                  strokeWidth={2.2 / Math.max(0.45, Math.min(1.4, stageZoom))}
+                                />
+                              </g>
+                            ))}
+                        </g>
+                      )}
                     </g>
                   );
                 })}

@@ -444,6 +444,8 @@ export interface StageKeyframe {
   lights?: Record<string, StageLightPose>;
   /** Prop position offsets keyed on this panel (world dx, dy by element/ref id) */
   propOffsets?: Record<string, { dx: number; dy: number }>;
+  /** Optional 3 interior spline control points [P1, P2, P3] for character motion paths (5-point spline with start & end) */
+  characterPaths?: Record<string, { x: number; y: number }[]>;
 }
 
 export interface StageMapStroke {
