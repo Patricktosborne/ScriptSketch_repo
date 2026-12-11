@@ -5,6 +5,7 @@ import {
   Lightbulb,
   Minus,
   Plus,
+  Redo2,
   RotateCcw,
   RotateCw,
   Sun,
@@ -320,6 +321,9 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
   const [selectedLightId, setSelectedLightId] = useState<string | null>(null);
   const [isPointerInside, setIsPointerInside] = useState(false);
+  const [undoStack, setUndoStack] = useState<SceneStageData[]>([]);
+  const [redoStack, setRedoStack] = useState<SceneStageData[]>([]);
+  const dragUndoPushedRef = useRef(false);
 
   const stageWrapRef = useRef<HTMLDivElement>(null);
   const drawCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -402,7 +406,67 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     setSelectedCharId(null);
     setSelectedLightId(null);
     setSelectedRefId(null);
+    setUndoStack([]);
+    setRedoStack([]);
   }, [sceneId]);
+
+  const cloneStageSnapshot = (s: SceneStageData): SceneStageData =>
+    JSON.parse(JSON.stringify(s)) as SceneStageData;
+
+  const pushStageUndo = () => {
+    const snap = cloneStageSnapshot(stageLatestRef.current);
+    setUndoStack((prev) => [...prev.slice(-59), snap]);
+    setRedoStack([]);
+  };
+
+  const handleStageUndo = () => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const target = prev[prev.length - 1];
+      const currSnap = cloneStageSnapshot(stageLatestRef.current);
+      setRedoStack((r) => [...r.slice(-59), currSnap]);
+      onChangeStageData(sceneId, target);
+      return prev.slice(0, -1);
+    });
+  };
+
+  const handleStageRedo = () => {
+    setRedoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const target = prev[prev.length - 1];
+      const currSnap = cloneStageSnapshot(stageLatestRef.current);
+      setUndoStack((u) => [...u.slice(-59), currSnap]);
+      onChangeStageData(sceneId, target);
+      return prev.slice(0, -1);
+    });
+  };
+
+  // Capture Ctrl+Z / Cmd+Z / Ctrl+Shift+Z / Ctrl+Y when hovering inside the Map view
+  useEffect(() => {
+    const onUndoRedoKey = (e: KeyboardEvent) => {
+      if (!isPointerInside) return;
+      if (
+        document.activeElement?.tagName === 'INPUT' ||
+        document.activeElement?.tagName === 'TEXTAREA'
+      ) {
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleStageUndo();
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        e.preventDefault();
+        e.stopPropagation();
+        handleStageRedo();
+      }
+    };
+    window.addEventListener('keydown', onUndoRedoKey, true);
+    return () => window.removeEventListener('keydown', onUndoRedoKey, true);
+  }, [isPointerInside, sceneId]);
 
   const availableScriptCharacters = useMemo(() => {
     const existing = new Set(stage.characters.map((c) => c.name.trim().toUpperCase()));
@@ -461,6 +525,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         opacity: 0.9,
       };
       const curr = stageLatestRef.current;
+      pushStageUndo();
       onChangeStageData(sceneId, {
         ...curr,
         referenceImages: [...(curr.referenceImages || []), newRef],
@@ -632,6 +697,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   };
 
   const handleClearCurrentKeyframe = () => {
+    pushStageUndo();
     const nextKfs = { ...stage.keyframes };
     delete nextKfs[currentPanel.id];
     onChangeStageData(sceneId, {
@@ -666,6 +732,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         [newChar.id]: { x: Math.round(centerWorld.x), y: Math.round(centerWorld.y), angle: Math.PI / 2 },
       },
     };
+    pushStageUndo();
     onChangeStageData(sceneId, {
       ...stage,
       characters: nextChars,
@@ -682,6 +749,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   };
 
   const handleRemoveCharacter = (charId: string) => {
+    pushStageUndo();
     onChangeStageData(sceneId, {
       ...stage,
       characters: stage.characters.filter((c) => c.id !== charId),
@@ -690,6 +758,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   };
 
   const handleChangeActorColor = (charId: string, charName: string, nextColor: string) => {
+    pushStageUndo();
     onChangeStageData(sceneId, {
       ...stage,
       characters: stage.characters.map((c) => (c.id === charId ? { ...c, color: nextColor } : c)),
@@ -726,6 +795,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       },
     };
 
+    pushStageUndo();
     onChangeStageData(sceneId, {
       ...stage,
       lights: [...(stage.lights || []), newLight],
@@ -740,7 +810,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     setWallMode(false);
   };
 
-  const handleUpdateLight = (lightId: string, patch: Partial<StageLight>) => {
+  const handleUpdateLight = (lightId: string, patch: Partial<StageLight>, recordUndo = false) => {
+    if (recordUndo) pushStageUndo();
     const curr = stageLatestRef.current;
     onChangeStageData(sceneId, {
       ...curr,
@@ -749,6 +820,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   };
 
   const handleRemoveLight = (lightId: string) => {
+    pushStageUndo();
     const curr = stageLatestRef.current;
     onChangeStageData(sceneId, {
       ...curr,
@@ -766,6 +838,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   };
 
   const deleteRefImage = (refId: string) => {
+    pushStageUndo();
     const refs = stage.referenceImages || [];
     onChangeStageData(sceneId, {
       ...stage,
@@ -780,6 +853,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
     const hitWall = (curr.walls || []).find((w) => hitTestWall(w, wx, wy, tol));
     if (hitWall) {
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
       onChangeStageData(sceneId, {
         ...curr,
         walls: (curr.walls || []).filter((w) => w.id !== hitWall.id),
@@ -789,6 +866,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
     const hitElId = hitTestVectorElement(curr.mapElements || [], wx, wy, tol);
     if (hitElId) {
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
       onChangeStageData(sceneId, {
         ...curr,
         mapElements: (curr.mapElements || []).filter((el) => el.id !== hitElId),
@@ -798,6 +879,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
     const hitLegacy = curr.mapStrokes.find((s) => hitTestLegacyStroke(s, wx, wy, tol));
     if (hitLegacy) {
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
       onChangeStageData(sceneId, {
         ...curr,
         mapStrokes: curr.mapStrokes.filter((s) => s.id !== hitLegacy.id),
@@ -805,26 +890,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     }
   };
 
-  const handleUndoStageDrawing = () => {
-    const curr = stageLatestRef.current;
-    if (wallMode && (curr.walls || []).length > 0) {
-      onChangeStageData(sceneId, { ...curr, walls: (curr.walls || []).slice(0, -1) });
-      return;
-    }
-    if ((curr.mapElements || []).length > 0) {
-      onChangeStageData(sceneId, { ...curr, mapElements: (curr.mapElements || []).slice(0, -1) });
-      return;
-    }
-    if ((curr.walls || []).length > 0) {
-      onChangeStageData(sceneId, { ...curr, walls: (curr.walls || []).slice(0, -1) });
-      return;
-    }
-    if (curr.mapStrokes.length > 0) {
-      onChangeStageData(sceneId, { ...curr, mapStrokes: curr.mapStrokes.slice(0, -1) });
-    }
-  };
-
   const handleClearStageDrawings = () => {
+    pushStageUndo();
     const curr = stageLatestRef.current;
     onChangeStageData(sceneId, {
       ...curr,
@@ -836,6 +903,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
+    dragUndoPushedRef.current = false;
 
     // 2-finger touch gesture (pan + pinch zoom + twist rotate)
     if (e.pointerType === 'touch') {
@@ -1351,6 +1419,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     }
 
     if (drag.kind === 'ref-move' && drag.refId) {
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
       updateRefImage(drag.refId, {
         x: Math.round(pt.x + drag.offsetX),
         y: Math.round(pt.y + drag.offsetY),
@@ -1360,6 +1432,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     if (drag.kind === 'ref-scale' && drag.refId && drag.origW && drag.origH && drag.origDist) {
       const refObj = (stage.referenceImages || []).find((r) => r.id === drag.refId);
       if (!refObj) return;
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
       const currDist = Math.max(12, Math.hypot(pt.x - refObj.x, pt.y - refObj.y));
       const factor = Math.max(0.15, Math.min(6, currDist / drag.origDist));
       updateRefImage(drag.refId, {
@@ -1371,12 +1447,20 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     if (drag.kind === 'ref-rotate' && drag.refId) {
       const refObj = (stage.referenceImages || []).find((r) => r.id === drag.refId);
       if (!refObj) return;
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
       const deg = Math.round((Math.atan2(pt.y - refObj.y, pt.x - refObj.x) * 180) / Math.PI + 90);
       updateRefImage(drag.refId, { rotation: deg });
       return;
     }
 
     if (drag.kind === 'light' && drag.lightId) {
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
       const prev = keyframe.lights?.[drag.lightId] || { x: 0, y: -110, angle: Math.PI / 2 };
       commitKeyframe({
         ...keyframe,
@@ -1392,6 +1476,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       return;
     }
     if (drag.kind === 'light-aim' && drag.lightId) {
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
       const prev = keyframe.lights?.[drag.lightId] || { x: 0, y: -110, angle: Math.PI / 2 };
       const angle = Math.atan2(pt.y - prev.y, pt.x - prev.x);
       commitKeyframe({
@@ -1405,6 +1493,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     }
 
     if (drag.kind === 'camera') {
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
       commitKeyframe({
         ...keyframe,
         camera: {
@@ -1416,11 +1508,19 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       return;
     }
     if (drag.kind === 'camera-aim') {
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
       const angle = Math.atan2(pt.y - keyframe.camera.y, pt.x - keyframe.camera.x);
       commitKeyframe({ ...keyframe, camera: { ...keyframe.camera, angle } });
       return;
     }
     if (drag.kind === 'char' && drag.charId) {
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
       const prev = keyframe.characters[drag.charId] || { x: 0, y: 0, angle: Math.PI / 2 };
       commitKeyframe({
         ...keyframe,
@@ -1436,6 +1536,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       return;
     }
     if (drag.kind === 'char-aim' && drag.charId) {
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
       const prev = keyframe.characters[drag.charId] || { x: 0, y: 0, angle: Math.PI / 2 };
       const angle = Math.atan2(pt.y - prev.y, pt.x - prev.x);
       commitKeyframe({
@@ -1463,6 +1567,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         0
       );
       if (pts.length >= 2 && totalLen >= 6) {
+        pushStageUndo();
         const curr = stageLatestRef.current;
         onChangeStageData(sceneId, {
           ...curr,
@@ -1476,6 +1581,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     if ((drag?.kind === 'pen' || drag?.kind === 'lasso') && draftElement) {
       const curr = stageLatestRef.current;
       if (draftElement.kind === 'stroke' && draftElement.points.length >= 2) {
+        pushStageUndo();
         const smoothed =
           smoothing > 0 ? smoothStrokePoints(draftElement.points, smoothing) : draftElement.points;
         const finalized = optimizeVectorElement({ ...draftElement, points: smoothed });
@@ -1484,6 +1590,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           mapElements: [...(curr.mapElements || []), finalized],
         });
       } else if (draftElement.kind === 'fill' && draftElement.points.length >= 3) {
+        pushStageUndo();
         const smoothed =
           smoothing > 0 ? smoothPolygonPoints(draftElement.points, smoothing) : draftElement.points;
         const finalized = optimizeVectorElement({ ...draftElement, points: smoothed });
@@ -1530,7 +1637,6 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     const deg = (cam.angle * 180) / Math.PI;
     const suffix = isGhost ? 'ghost' : 'active';
     const fillGradId = `topdown-fov-fill-${suffix}`;
-    const strokeGradId = `topdown-fov-stroke-${suffix}`;
     const baseColor = isGhost ? '#e5e5e5' : '#38bdf8';
 
     return (
@@ -1548,43 +1654,11 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             <stop offset="70%" stopColor={baseColor} stopOpacity={isGhost ? 0.012 : 0.03} />
             <stop offset="100%" stopColor={baseColor} stopOpacity={0} />
           </radialGradient>
-          <radialGradient
-            id={strokeGradId}
-            cx={cam.x}
-            cy={cam.y}
-            r={fadeRadius}
-            gradientUnits="userSpaceOnUse"
-          >
-            <stop offset="0%" stopColor={baseColor} stopOpacity={isGhost ? 0.36 : 0.78} />
-            <stop offset="45%" stopColor={baseColor} stopOpacity={isGhost ? 0.16 : 0.35} />
-            <stop offset="80%" stopColor={baseColor} stopOpacity={isGhost ? 0.04 : 0.08} />
-            <stop offset="100%" stopColor={baseColor} stopOpacity={0} />
-          </radialGradient>
         </defs>
         <path
           d={`M ${cam.x} ${cam.y} L ${leftX} ${leftY} L ${rightX} ${rightY} Z`}
           fill={`url(#${fillGradId})`}
           stroke="none"
-          style={{ pointerEvents: 'none' }}
-        />
-        <line
-          x1={cam.x}
-          y1={cam.y}
-          x2={leftX}
-          y2={leftY}
-          stroke={`url(#${strokeGradId})`}
-          strokeWidth={1.5}
-          strokeDasharray="6 4"
-          style={{ pointerEvents: 'none' }}
-        />
-        <line
-          x1={cam.x}
-          y1={cam.y}
-          x2={rightX}
-          y2={rightY}
-          stroke={`url(#${strokeGradId})`}
-          strokeWidth={1.5}
-          strokeDasharray="6 4"
           style={{ pointerEvents: 'none' }}
         />
         {!isGhost && (
@@ -1817,11 +1891,22 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             type="button"
             className="ss-btn"
             style={{ fontSize: 10, padding: '2px 5px' }}
-            disabled={!hasDrawingsToUndo}
-            onClick={handleUndoStageDrawing}
-            title="Undo last stage stroke/fill/wall"
+            disabled={undoStack.length === 0}
+            onClick={handleStageUndo}
+            title="Undo Map action (Ctrl+Z while over Map)"
           >
             <Undo2 size={11} />
+          </button>
+
+          <button
+            type="button"
+            className="ss-btn"
+            style={{ fontSize: 10, padding: '2px 5px' }}
+            disabled={redoStack.length === 0}
+            onClick={handleStageRedo}
+            title="Redo Map action (Ctrl+Shift+Z while over Map)"
+          >
+            <Redo2 size={11} />
           </button>
 
           <button
@@ -1843,6 +1928,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               max={105}
               step={5}
               value={fovDegrees}
+              onPointerDown={() => pushStageUndo()}
               onChange={(e) => {
                 const rad = (Number(e.target.value) * Math.PI) / 180;
                 commitKeyframe({ ...keyframe, camera: { ...keyframe.camera, fov: rad } });
@@ -1930,6 +2016,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               max={2.8}
               step={0.05}
               value={selectedLightObj.height}
+              onPointerDown={() => pushStageUndo()}
               onChange={(e) => handleUpdateLight(selectedLightObj.id, { height: Number(e.target.value) })}
               style={{ width: 62 }}
             />
@@ -1943,6 +2030,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               max={1100}
               step={20}
               value={selectedLightObj.radius}
+              onPointerDown={() => pushStageUndo()}
               onChange={(e) => handleUpdateLight(selectedLightObj.id, { radius: Number(e.target.value) })}
               style={{ width: 54 }}
             />
@@ -1957,6 +2045,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                 max={150}
                 step={5}
                 value={Math.round(((selectedLightObj.coneAngle ?? Math.PI / 3) * 180) / Math.PI)}
+                onPointerDown={() => pushStageUndo()}
                 onChange={(e) =>
                   handleUpdateLight(selectedLightObj.id, {
                     coneAngle: (Number(e.target.value) * Math.PI) / 180,
@@ -1975,6 +2064,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               max={1}
               step={0.05}
               value={selectedLightObj.intensity}
+              onPointerDown={() => pushStageUndo()}
               onChange={(e) => handleUpdateLight(selectedLightObj.id, { intensity: Number(e.target.value) })}
               style={{ width: 48 }}
             />
@@ -1986,7 +2076,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                 key={pr.color}
                 type="button"
                 title={pr.label}
-                onClick={() => handleUpdateLight(selectedLightObj.id, { color: pr.color })}
+                onClick={() => handleUpdateLight(selectedLightObj.id, { color: pr.color }, true)}
                 style={{
                   width: 13,
                   height: 13,
@@ -2290,49 +2380,30 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             {/* 2. Legacy stage mapStrokes (backwards compatibility) */}
             {stage.mapStrokes.map((s) => renderLegacyStroke(s))}
 
-            {/* 3. Architectural Shadow-Casting Walls */}
+            {/* 3. Architectural Shadow-Casting Walls (solid dark wall, no centerline) */}
             {(stage.walls || []).map((w) => (
-              <g key={w.id} style={{ pointerEvents: 'none' }}>
-                <path
-                  d={smoothPathD(w.points, false)}
-                  fill="none"
-                  stroke="#181818"
-                  strokeWidth={w.thickness ?? 8}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d={smoothPathD(w.points, false)}
-                  fill="none"
-                  stroke="#cfcfcf"
-                  strokeWidth={1.4}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  opacity={0.75}
-                />
-              </g>
+              <path
+                key={w.id}
+                d={smoothPathD(w.points, false)}
+                fill="none"
+                stroke="#181818"
+                strokeWidth={w.thickness ?? 8}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{ pointerEvents: 'none' }}
+              />
             ))}
             {draftWall && draftWall.points.length >= 2 && (
-              <g style={{ pointerEvents: 'none' }}>
-                <path
-                  d={smoothPathD(draftWall.points, false)}
-                  fill="none"
-                  stroke="#181818"
-                  strokeWidth={draftWall.thickness ?? 8}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  opacity={0.85}
-                />
-                <path
-                  d={smoothPathD(draftWall.points, false)}
-                  fill="none"
-                  stroke="#fde047"
-                  strokeWidth={1.5}
-                  strokeDasharray="5 3"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </g>
+              <path
+                d={smoothPathD(draftWall.points, false)}
+                fill="none"
+                stroke="#181818"
+                strokeWidth={draftWall.thickness ?? 8}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                opacity={0.78}
+                style={{ pointerEvents: 'none' }}
+              />
             )}
 
             {/* 4. Previous Panel Ghost Camera & Characters */}
