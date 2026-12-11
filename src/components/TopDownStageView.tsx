@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import {
   Crop,
@@ -685,6 +685,9 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   } | null>(null);
   const [timelineSelectedIds, setTimelineSelectedIds] = useState<Set<string>>(() => new Set());
   const lastTimelineAnchorIdxRef = useRef<number | null>(null);
+  const timelineScrollRef = useRef<HTMLDivElement | null>(null);
+  const timelineScrollTargetRef = useRef<number | null>(null);
+  const timelineScrollRafRef = useRef<number | null>(null);
   const [isPointerInside, setIsPointerInside] = useState(false);
   const [undoStack, setUndoStack] = useState<SceneStageData[]>([]);
   const [redoStack, setRedoStack] = useState<SceneStageData[]>([]);
@@ -803,6 +806,69 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     setUndoStack([]);
     setRedoStack([]);
   }, [sceneId]);
+
+  const animateTimelineScrollTo = useCallback((targetLeft: number) => {
+    const el = timelineScrollRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const clamped = Math.max(0, Math.min(maxScroll, targetLeft));
+    timelineScrollTargetRef.current = clamped;
+    if (timelineScrollRafRef.current !== null) return;
+
+    const step = () => {
+      const container = timelineScrollRef.current;
+      const target = timelineScrollTargetRef.current;
+      if (!container || target === null) {
+        timelineScrollRafRef.current = null;
+        return;
+      }
+      const diff = target - container.scrollLeft;
+      if (Math.abs(diff) <= 0.6) {
+        container.scrollLeft = target;
+        timelineScrollTargetRef.current = null;
+        timelineScrollRafRef.current = null;
+        return;
+      }
+      container.scrollLeft += diff * 0.22;
+      timelineScrollRafRef.current = window.requestAnimationFrame(step);
+    };
+    timelineScrollRafRef.current = window.requestAnimationFrame(step);
+  }, []);
+
+  // Smooth horizontal wheel scrolling on the Map Mini Timeline
+  useEffect(() => {
+    const el = timelineScrollRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      const maxScroll = el.scrollWidth - el.clientWidth;
+      if (maxScroll <= 1) return;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (Math.abs(delta) < 0.1) return;
+      e.preventDefault();
+      const base = timelineScrollTargetRef.current ?? el.scrollLeft;
+      animateTimelineScrollTo(base + delta * 1.15);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      if (timelineScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(timelineScrollRafRef.current);
+        timelineScrollRafRef.current = null;
+      }
+    };
+  }, [animateTimelineScrollTo]);
+
+  // Auto-smooth-scroll the Map Mini Timeline to keep the current panel centered
+  useEffect(() => {
+    const el = timelineScrollRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    if (maxScroll <= 1) return;
+    const tickEl = el.querySelector<HTMLElement>(`[data-timeline-panel-id="${currentPanel.id}"]`);
+    if (!tickEl) return;
+    const targetLeft = tickEl.offsetLeft - el.clientWidth / 2 + tickEl.clientWidth / 2;
+    animateTimelineScrollTo(targetLeft);
+  }, [currentPanel.id, scenePanels.length, animateTimelineScrollTo]);
 
   const cloneStageSnapshot = (s: SceneStageData): SceneStageData =>
     JSON.parse(JSON.stringify(s)) as SceneStageData;
@@ -4592,6 +4658,15 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
           {/* Scrollable Panel Tick Grid */}
           <div
+            ref={timelineScrollRef}
+            onPointerDown={() => {
+              // Cancel any programmatic scroll ease if the user grabs the scrollbar or touches to scroll
+              timelineScrollTargetRef.current = null;
+              if (timelineScrollRafRef.current !== null) {
+                window.cancelAnimationFrame(timelineScrollRafRef.current);
+                timelineScrollRafRef.current = null;
+              }
+            }}
             style={{
               flex: 1,
               overflowX: 'auto',
@@ -4601,6 +4676,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               borderRadius: 5,
               border: '1px solid rgba(255,255,255,0.07)',
               padding: '2px 4px',
+              WebkitOverflowScrolling: 'touch',
             }}
           >
             {scenePanels.map((sp, localIdx) => {
@@ -4619,6 +4695,13 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               ];
 
               const shotBand = shotBandIndices[localIdx] ?? 0;
+              const prevShotBand = localIdx > 0 ? shotBandIndices[localIdx - 1] ?? 0 : shotBand;
+              const isShotChange = localIdx > 0 && shotBand !== prevShotBand;
+              const isSceneChange =
+                localIdx === 0 ||
+                sp.scriptType === 'slugline' ||
+                (localIdx > 0 && scenePanels[localIdx - 1]?.scriptType === 'transition');
+              const isSceneEnd = localIdx === scenePanels.length - 1;
               const shotBg = shotBand % 2 === 0 ? '#171717' : '#4a4a4a'; // 20% value contrast between alternating shots
               const isMultiSel = timelineSelectedIds.has(sp.id);
 
@@ -4648,6 +4731,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               return (
                 <div
                   key={sp.id}
+                  data-timeline-panel-id={sp.id}
                   onPointerEnter={() => {
                     if (draggingTimelineKey) {
                       setDraggingTimelineKey((d) => (d ? { ...d, hoverPanelId: sp.id } : null));
@@ -4659,7 +4743,14 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
-                    borderRight: '1px solid rgba(255,255,255,0.06)',
+                    borderLeft: isSceneChange
+                      ? '2px solid rgba(255,255,255,0.85)'
+                      : isShotChange
+                      ? '1.5px solid rgba(255,255,255,0.45)'
+                      : 'none',
+                    borderRight: isSceneEnd
+                      ? '2px solid rgba(255,255,255,0.85)'
+                      : '1px solid rgba(255,255,255,0.06)',
                     background: isDropTarget
                       ? 'rgba(255,255,255,0.22)'
                       : isMultiSel
