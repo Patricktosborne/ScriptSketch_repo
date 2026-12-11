@@ -77,7 +77,8 @@ export function computeActorLighting(
     const dy = pose.y - actorPos.y;
     const dist = Math.hypot(dx, dy);
     const radius = Math.max(80, light.radius);
-    if (dist > radius) continue;
+    const effectiveRadius = light.isRimOnly ? radius * 1.5 : radius;
+    if (dist > effectiveRadius) continue;
 
     // Direction FROM actor TOWARD light (world radians)
     const dirToLight = Math.atan2(dy, dx);
@@ -136,8 +137,11 @@ export function computeActorLighting(
       }
     }
 
-    const falloff = Math.pow(Math.max(0, 1 - dist / radius), 1.15);
-    const strength = falloff * light.intensity * angularFactor * (occluded ? 0.08 : 1);
+    const falloff = light.isRimOnly
+      ? Math.pow(Math.max(0, 1 - dist / effectiveRadius), 0.78)
+      : Math.pow(Math.max(0, 1 - dist / effectiveRadius), 1.15);
+    const rawStrength = falloff * light.intensity * angularFactor * (occluded ? 0.08 : 1);
+    const strength = light.isRimOnly ? Math.min(1, rawStrength * 1.45) : rawStrength;
     if (strength > 0.04) {
       if (light.isRimOnly) {
         rimOnlyHits.push({ angleRad: dirToLight, color: light.color, strength });

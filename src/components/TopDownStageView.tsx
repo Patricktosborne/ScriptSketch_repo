@@ -192,8 +192,8 @@ const DP_LIGHT_PRESETS: DpLightPreset[] = [
     subtitle: 'Bright character edge rim only',
     kind: 'cone',
     color: '#bae6fd',
-    intensity: 0.95,
-    radius: 540,
+    intensity: 1.0,
+    radius: 810,
     height: 1.05,
     coneAngle: (42 * Math.PI) / 180,
     sourceSize: 6,
@@ -1746,25 +1746,25 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             const s = Math.max(0, Math.min(1, lighting.rimLight.strength));
             const spanScale = 0.65 + 0.35 * s;
             ctx.lineCap = 'round';
-            // 3-layer tapered Fresnel falloff on head edge (soft outer graze -> mid rim -> peak white specular)
+            // 3-layer tapered Fresnel falloff on head edge (brighter & 50% wider wrap)
             ctx.strokeStyle = lighting.rimLight.color;
-            ctx.globalAlpha = s * 0.26;
-            ctx.lineWidth = 3.0;
+            ctx.globalAlpha = Math.min(1, s * 0.44);
+            ctx.lineWidth = 3.8;
             ctx.beginPath();
-            ctx.arc(1, 0, 7.0, ra - 1.15 * spanScale, ra + 1.15 * spanScale);
+            ctx.arc(1, 0, 7.0, ra - 1.6 * spanScale, ra + 1.6 * spanScale);
             ctx.stroke();
 
-            ctx.globalAlpha = s * 0.65;
-            ctx.lineWidth = 1.9;
+            ctx.globalAlpha = Math.min(1, s * 0.88);
+            ctx.lineWidth = 2.4;
             ctx.beginPath();
-            ctx.arc(1, 0, 7.15, ra - 0.76 * spanScale, ra + 0.76 * spanScale);
+            ctx.arc(1, 0, 7.2, ra - 1.12 * spanScale, ra + 1.12 * spanScale);
             ctx.stroke();
 
             ctx.strokeStyle = '#ffffff';
-            ctx.globalAlpha = s * 0.9;
-            ctx.lineWidth = 1.0;
+            ctx.globalAlpha = Math.min(1, s * 1.0);
+            ctx.lineWidth = 1.45;
             ctx.beginPath();
-            ctx.arc(1, 0, 7.3, ra - 0.42 * spanScale, ra + 0.42 * spanScale);
+            ctx.arc(1, 0, 7.35, ra - 0.65 * spanScale, ra + 0.65 * spanScale);
             ctx.stroke();
           } else {
             const rx = Math.cos(ra) * 8;
@@ -1789,23 +1789,23 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         ctx.lineCap = 'round';
 
         ctx.strokeStyle = lighting.rimLight.color;
-        ctx.globalAlpha = s * 0.24;
-        ctx.lineWidth = 3.2;
+        ctx.globalAlpha = Math.min(1, s * 0.42);
+        ctx.lineWidth = 4.2;
         ctx.beginPath();
-        ctx.ellipse(0, 0, 10.1, 17.1, 0, ra - 1.1 * spanScale, ra + 1.1 * spanScale);
+        ctx.ellipse(0, 0, 10.1, 17.1, 0, ra - 1.55 * spanScale, ra + 1.55 * spanScale);
         ctx.stroke();
 
-        ctx.globalAlpha = s * 0.62;
-        ctx.lineWidth = 2.0;
+        ctx.globalAlpha = Math.min(1, s * 0.86);
+        ctx.lineWidth = 2.6;
         ctx.beginPath();
-        ctx.ellipse(0, 0, 10.2, 17.2, 0, ra - 0.72 * spanScale, ra + 0.72 * spanScale);
+        ctx.ellipse(0, 0, 10.2, 17.2, 0, ra - 1.08 * spanScale, ra + 1.08 * spanScale);
         ctx.stroke();
 
         ctx.strokeStyle = '#ffffff';
-        ctx.globalAlpha = s * 0.85;
-        ctx.lineWidth = 1.05;
+        ctx.globalAlpha = Math.min(1, s * 1.0);
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.ellipse(0, 0, 10.3, 17.3, 0, ra - 0.38 * spanScale, ra + 0.38 * spanScale);
+        ctx.ellipse(0, 0, 10.35, 17.35, 0, ra - 0.6 * spanScale, ra + 0.6 * spanScale);
         ctx.stroke();
         ctx.restore();
       }
@@ -4056,7 +4056,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                       {l.isRimOnly && l.kind === 'cone' && (
                         (() => {
                           const halfC = (l.coneAngle ?? (42 * Math.PI) / 180) * 0.5;
-                          const guideLen = Math.min(l.radius, 340);
+                          const guideLen = Math.min(l.radius * 1.5, 520);
                           const lx1 = pose.x + Math.cos(pose.angle - halfC) * guideLen;
                           const ly1 = pose.y + Math.sin(pose.angle - halfC) * guideLen;
                           const rx1 = pose.x + Math.cos(pose.angle + halfC) * guideLen;
@@ -4313,30 +4313,30 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                               return (
                                 <>
                                   <path
-                                    d={rimArcPath(0, 0, 10.1, 17.1, rimAngleLocal, 1.1 * span)}
+                                    d={rimArcPath(0, 0, 10.1, 17.1, rimAngleLocal, 1.55 * span)}
                                     fill="none"
                                     stroke={lighting.rimLight.color}
-                                    strokeWidth={3.2}
+                                    strokeWidth={4.2}
                                     strokeLinecap="round"
-                                    opacity={s * 0.24}
+                                    opacity={Math.min(1, s * 0.42)}
                                     style={{ pointerEvents: 'none' }}
                                   />
                                   <path
-                                    d={rimArcPath(0, 0, 10.2, 17.2, rimAngleLocal, 0.72 * span)}
+                                    d={rimArcPath(0, 0, 10.2, 17.2, rimAngleLocal, 1.08 * span)}
                                     fill="none"
                                     stroke={lighting.rimLight.color}
-                                    strokeWidth={2.0}
+                                    strokeWidth={2.6}
                                     strokeLinecap="round"
-                                    opacity={s * 0.62}
+                                    opacity={Math.min(1, s * 0.86)}
                                     style={{ pointerEvents: 'none' }}
                                   />
                                   <path
-                                    d={rimArcPath(0, 0, 10.3, 17.3, rimAngleLocal, 0.38 * span)}
+                                    d={rimArcPath(0, 0, 10.35, 17.35, rimAngleLocal, 0.6 * span)}
                                     fill="none"
                                     stroke="#ffffff"
-                                    strokeWidth={1.05}
+                                    strokeWidth={1.5}
                                     strokeLinecap="round"
-                                    opacity={s * 0.88}
+                                    opacity={Math.min(1, s * 1.0)}
                                     style={{ pointerEvents: 'none' }}
                                   />
                                 </>
@@ -4371,30 +4371,30 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                               return (
                                 <>
                                   <path
-                                    d={rimArcPath(1, 0, 7.0, 7.0, rimAngleLocal, 1.15 * span)}
+                                    d={rimArcPath(1, 0, 7.0, 7.0, rimAngleLocal, 1.6 * span)}
                                     fill="none"
                                     stroke={lighting.rimLight.color}
-                                    strokeWidth={3.0}
+                                    strokeWidth={3.8}
                                     strokeLinecap="round"
-                                    opacity={s * 0.26}
+                                    opacity={Math.min(1, s * 0.44)}
                                     style={{ pointerEvents: 'none' }}
                                   />
                                   <path
-                                    d={rimArcPath(1, 0, 7.2, 7.2, rimAngleLocal, 0.76 * span)}
+                                    d={rimArcPath(1, 0, 7.2, 7.2, rimAngleLocal, 1.12 * span)}
                                     fill="none"
                                     stroke={lighting.rimLight.color}
-                                    strokeWidth={1.9}
+                                    strokeWidth={2.4}
                                     strokeLinecap="round"
-                                    opacity={s * 0.65}
+                                    opacity={Math.min(1, s * 0.88)}
                                     style={{ pointerEvents: 'none' }}
                                   />
                                   <path
-                                    d={rimArcPath(1, 0, 7.4, 7.4, rimAngleLocal, 0.42 * span)}
+                                    d={rimArcPath(1, 0, 7.4, 7.4, rimAngleLocal, 0.65 * span)}
                                     fill="none"
                                     stroke="#ffffff"
-                                    strokeWidth={1.0}
+                                    strokeWidth={1.45}
                                     strokeLinecap="round"
-                                    opacity={s * 0.92}
+                                    opacity={Math.min(1, s * 1.0)}
                                     style={{ pointerEvents: 'none' }}
                                   />
                                 </>
