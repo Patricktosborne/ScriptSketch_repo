@@ -415,13 +415,28 @@ export interface StageKeyframe {
 
 export interface StageMapStroke {
   id: string;
-  kind: 'wall' | 'box';
+  kind: 'wall' | 'box' | 'pen' | 'fill';
   points: { x: number; y: number }[];
+  color?: string;
+  size?: number;
+  opacity?: number;
+}
+
+export interface StageReferenceImage {
+  id: string;
+  dataUrl: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number; // degrees
+  opacity: number; // 0.15..1
 }
 
 export interface SceneStageData {
   sceneId: string;
   mapStrokes: StageMapStroke[];
+  referenceImages?: StageReferenceImage[];
   characters: StageCharacter[];
   /** Per-panel keyframes indexed by panel.id */
   keyframes: Record<string, StageKeyframe>;

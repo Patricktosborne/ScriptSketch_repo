@@ -861,6 +861,24 @@ export const App: React.FC = () => {
     };
   }, [sceneMeta, currentIndex, project.panels]);
 
+  const allScriptCharacters = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of project.panels) {
+      if (!p.character) continue;
+      const norm = p.character
+        .replace(/\([^)]*\)/g, '')
+        .replace(/\^$/, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toUpperCase();
+      if (!norm) continue;
+      counts.set(norm, (counts.get(norm) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([name]) => name);
+  }, [project.panels]);
+
   const handleUpdateSceneStage = useCallback((sceneId: string, nextStage: SceneStageData) => {
     setProject((proj) => ({
       ...proj,
@@ -3370,6 +3388,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                   sceneId={currentSceneContext.sceneId}
                   sceneLabel={currentSceneContext.label}
                   scenePanels={currentSceneContext.panels}
+                  allScriptCharacters={allScriptCharacters}
                   currentPanel={currentPanel}
                   currentPanelIndexInProject={safeIndex}
                   characterColors={project.characterColors}
