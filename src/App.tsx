@@ -889,6 +889,55 @@ export const App: React.FC = () => {
     }));
   }, []);
 
+  const handleUpdateCharacterColor = useCallback((characterName: string, nextColor: string) => {
+    const normKey = characterName
+      .trim()
+      .replace(/\([^)]*\)/g, '')
+      .replace(/\^$/, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toUpperCase();
+    if (!normKey) return;
+    setProject((proj) => {
+      const nextColors: Record<string, string> = { ...proj.characterColors };
+      // Update any existing variant keys (e.g. "ALICE (V.O.)") as well as canonical key
+      for (const k of Object.keys(nextColors)) {
+        const kNorm = k
+          .trim()
+          .replace(/\([^)]*\)/g, '')
+          .replace(/\^$/, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .toUpperCase();
+        if (kNorm === normKey) {
+          nextColors[k] = nextColor;
+        }
+      }
+      nextColors[normKey] = nextColor;
+
+      // Also sync stored actor color across all scene stages
+      let nextStages = proj.sceneStages;
+      if (proj.sceneStages) {
+        nextStages = { ...proj.sceneStages };
+        for (const [sid, st] of Object.entries(proj.sceneStages)) {
+          if (st.characters.some((c) => c.name.trim().toUpperCase() === normKey)) {
+            nextStages[sid] = {
+              ...st,
+              characters: st.characters.map((c) =>
+                c.name.trim().toUpperCase() === normKey ? { ...c, color: nextColor } : c
+              ),
+            };
+          }
+        }
+      }
+      return {
+        ...proj,
+        characterColors: nextColors,
+        sceneStages: nextStages,
+      };
+    });
+  }, []);
+
   const aspectPreset = useMemo(
     () => getAspectRatioPreset(project.aspectRatioId),
     [project.aspectRatioId]
@@ -3398,6 +3447,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                   fillOpacity={fillOpacity}
                   stageData={project.sceneStages?.[currentSceneContext.sceneId]}
                   onChangeStageData={handleUpdateSceneStage}
+                  onChangeCharacterColor={handleUpdateCharacterColor}
                   onClose={() => setShowTopDownStage(false)}
                 />
               </div>

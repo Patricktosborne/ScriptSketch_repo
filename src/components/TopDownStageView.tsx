@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  CHARACTER_COLOR_SWATCHES,
   getCharacterColor,
   SceneStageData,
   StageCameraPose,
@@ -36,6 +37,8 @@ interface TopDownStageViewProps {
   fillOpacity: number;
   stageData?: SceneStageData;
   onChangeStageData: (sceneId: string, next: SceneStageData) => void;
+  /** Updates canonical character color project-wide (translates to Script, Draw, Grid, Pitch & all stages) */
+  onChangeCharacterColor?: (characterName: string, nextColor: string) => void;
   onClose: () => void;
 }
 
@@ -224,6 +227,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   fillOpacity,
   stageData,
   onChangeStageData,
+  onChangeCharacterColor,
   onClose,
 }) => {
   // Endless stage camera viewport: pan (screen px), zoom, and rotation (degrees)
@@ -236,6 +240,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const [showAddCharMenu, setShowAddCharMenu] = useState(false);
   const [draftStroke, setDraftStroke] = useState<StageMapStroke | null>(null);
   const [selectedRefId, setSelectedRefId] = useState<string | null>(null);
+  const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
   const [isPointerInside, setIsPointerInside] = useState(false);
 
   const stageWrapRef = useRef<HTMLDivElement>(null);
@@ -496,7 +501,20 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       ...stage,
       characters: stage.characters.filter((c) => c.id !== charId),
     });
+    if (selectedCharId === charId) setSelectedCharId(null);
   };
+
+  const handleChangeActorColor = (charId: string, charName: string, nextColor: string) => {
+    onChangeStageData(sceneId, {
+      ...stage,
+      characters: stage.characters.map((c) => (c.id === charId ? { ...c, color: nextColor } : c)),
+    });
+    onChangeCharacterColor?.(charName, nextColor);
+  };
+
+  useEffect(() => {
+    setSelectedCharId(null);
+  }, [sceneId]);
 
   const updateRefImage = (refId: string, patch: Partial<StageReferenceImage>) => {
     const refs = stage.referenceImages || [];
@@ -593,6 +611,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     const aimY = cam.y + Math.sin(cam.angle) * 72;
     if (Math.hypot(pt.x - aimX, pt.y - aimY) <= 18 * hitScale) {
       setSelectedRefId(null);
+      setSelectedCharId(null);
       dragRef.current = {
         kind: 'camera-aim',
         startClientX: e.clientX,
@@ -607,6 +626,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     }
     if (Math.hypot(pt.x - cam.x, pt.y - cam.y) <= 24 * hitScale) {
       setSelectedRefId(null);
+      setSelectedCharId(null);
       dragRef.current = {
         kind: 'camera',
         startClientX: e.clientX,
@@ -620,28 +640,37 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       return;
     }
 
+    // Rotate handle is ONLY visible & interactive for the currently selected actor
+    if (selectedCharId) {
+      const selChar = stage.characters.find((c) => c.id === selectedCharId);
+      const selPos = selChar ? keyframe.characters[selChar.id] : undefined;
+      if (selChar && selPos) {
+        const cAimX = selPos.x + Math.cos(selPos.angle) * 26;
+        const cAimY = selPos.y + Math.sin(selPos.angle) * 26;
+        if (Math.hypot(pt.x - cAimX, pt.y - cAimY) <= 13 * hitScale) {
+          setSelectedRefId(null);
+          dragRef.current = {
+            kind: 'char-aim',
+            charId: selChar.id,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            startPanX: stagePan.x,
+            startPanY: stagePan.y,
+            startRot: stageRotation,
+            offsetX: 0,
+            offsetY: 0,
+          };
+          return;
+        }
+      }
+    }
+
     for (const c of stage.characters) {
       const pos = keyframe.characters[c.id];
       if (!pos) continue;
-      const cAimX = pos.x + Math.cos(pos.angle) * 26;
-      const cAimY = pos.y + Math.sin(pos.angle) * 26;
-      if (Math.hypot(pt.x - cAimX, pt.y - cAimY) <= 13 * hitScale) {
-        setSelectedRefId(null);
-        dragRef.current = {
-          kind: 'char-aim',
-          charId: c.id,
-          startClientX: e.clientX,
-          startClientY: e.clientY,
-          startPanX: stagePan.x,
-          startPanY: stagePan.y,
-          startRot: stageRotation,
-          offsetX: 0,
-          offsetY: 0,
-        };
-        return;
-      }
       if (Math.hypot(pt.x - pos.x, pt.y - pos.y) <= 20 * hitScale) {
         setSelectedRefId(null);
+        setSelectedCharId(c.id);
         dragRef.current = {
           kind: 'char',
           charId: c.id,
@@ -737,6 +766,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         const ly = -dx * sin + dy * cos;
         if (Math.abs(lx) <= r.width / 2 && Math.abs(ly) <= r.height / 2) {
           setSelectedRefId(r.id);
+          setSelectedCharId(null);
           dragRef.current = {
             kind: 'ref-move',
             refId: r.id,
@@ -752,11 +782,13 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         }
       }
       setSelectedRefId(null);
+      setSelectedCharId(null);
       return;
     }
 
     if (tool === 'eraser') {
       setSelectedRefId(null);
+      setSelectedCharId(null);
       dragRef.current = {
         kind: 'eraser',
         startClientX: e.clientX,
@@ -773,6 +805,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
     if (tool === 'lasso-fill' || tool === 'gradient-lasso') {
       setSelectedRefId(null);
+      setSelectedCharId(null);
       dragRef.current = {
         kind: 'lasso',
         startClientX: e.clientX,
@@ -795,6 +828,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
     // Default: Pen / Charcoal drawing using the main brush color & size!
     setSelectedRefId(null);
+    setSelectedCharId(null);
     dragRef.current = {
       kind: 'pen',
       startClientX: e.clientX,
@@ -990,7 +1024,9 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   };
 
   const renderCamera = (cam: StageCameraPose, isGhost: boolean) => {
-    const frustumLen = 210;
+    // Extend FOV far into the endless stage and fade smoothly to 0 so it never hits a hard stop
+    const fadeRadius = Math.max(520, Math.round(520 / Math.max(0.25, stageZoom)));
+    const frustumLen = fadeRadius * 1.45;
     const halfFov = cam.fov * 0.5;
     const leftX = cam.x + Math.cos(cam.angle - halfFov) * frustumLen;
     const leftY = cam.y + Math.sin(cam.angle - halfFov) * frustumLen;
@@ -999,15 +1035,66 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     const aimX = cam.x + Math.cos(cam.angle) * 72;
     const aimY = cam.y + Math.sin(cam.angle) * 72;
     const deg = (cam.angle * 180) / Math.PI;
+    const suffix = isGhost ? 'ghost' : 'active';
+    const fillGradId = `topdown-fov-fill-${suffix}`;
+    const strokeGradId = `topdown-fov-stroke-${suffix}`;
+    const baseColor = isGhost ? '#1e1e1e' : '#0e7490';
 
     return (
-      <g opacity={isGhost ? 0.28 : 1} style={{ pointerEvents: isGhost ? 'none' : 'auto' }}>
+      <g opacity={isGhost ? 0.34 : 1} style={{ pointerEvents: isGhost ? 'none' : 'auto' }}>
+        <defs>
+          <radialGradient
+            id={fillGradId}
+            cx={cam.x}
+            cy={cam.y}
+            r={fadeRadius}
+            gradientUnits="userSpaceOnUse"
+          >
+            <stop offset="0%" stopColor={baseColor} stopOpacity={isGhost ? 0.08 : 0.22} />
+            <stop offset="32%" stopColor={baseColor} stopOpacity={isGhost ? 0.04 : 0.11} />
+            <stop offset="70%" stopColor={baseColor} stopOpacity={isGhost ? 0.012 : 0.03} />
+            <stop offset="100%" stopColor={baseColor} stopOpacity={0} />
+          </radialGradient>
+          <radialGradient
+            id={strokeGradId}
+            cx={cam.x}
+            cy={cam.y}
+            r={fadeRadius}
+            gradientUnits="userSpaceOnUse"
+          >
+            <stop offset="0%" stopColor={baseColor} stopOpacity={isGhost ? 0.36 : 0.72} />
+            <stop offset="45%" stopColor={baseColor} stopOpacity={isGhost ? 0.16 : 0.32} />
+            <stop offset="80%" stopColor={baseColor} stopOpacity={isGhost ? 0.04 : 0.07} />
+            <stop offset="100%" stopColor={baseColor} stopOpacity={0} />
+          </radialGradient>
+        </defs>
+        {/* Seamless fading FOV cone fill (no closing far-edge line) */}
         <path
           d={`M ${cam.x} ${cam.y} L ${leftX} ${leftY} L ${rightX} ${rightY} Z`}
-          fill={isGhost ? 'rgba(30,30,30,0.05)' : 'rgba(14, 116, 144, 0.12)'}
-          stroke={isGhost ? 'rgba(30,30,30,0.35)' : 'rgba(14, 116, 144, 0.65)'}
+          fill={`url(#${fillGradId})`}
+          stroke="none"
+          style={{ pointerEvents: 'none' }}
+        />
+        {/* Fading left & right FOV boundary rays */}
+        <line
+          x1={cam.x}
+          y1={cam.y}
+          x2={leftX}
+          y2={leftY}
+          stroke={`url(#${strokeGradId})`}
           strokeWidth={1.5}
           strokeDasharray="6 4"
+          style={{ pointerEvents: 'none' }}
+        />
+        <line
+          x1={cam.x}
+          y1={cam.y}
+          x2={rightX}
+          y2={rightY}
+          stroke={`url(#${strokeGradId})`}
+          strokeWidth={1.5}
+          strokeDasharray="6 4"
+          style={{ pointerEvents: 'none' }}
         />
         {!isGhost && (
           <>
@@ -1096,6 +1183,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
   const fovDegrees = Math.round((keyframe.camera.fov * 180) / Math.PI);
   const selectedRefObj = (stage.referenceImages || []).find((r) => r.id === selectedRefId) || null;
+  const selectedCharObj = stage.characters.find((c) => c.id === selectedCharId) || null;
+  const selectedCharColor = selectedCharObj
+    ? getCharacterColor(selectedCharObj.name, characterColors) || selectedCharObj.color
+    : '#38bdf8';
   const mapFills = stage.mapStrokes.filter((s) => s.kind === 'fill');
   const mapLines = stage.mapStrokes.filter((s) => s.kind !== 'fill');
 
@@ -1304,6 +1395,91 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         </div>
       </div>
 
+      {/* Selected Actor quick color picker bar (syncs to Script & all views!) */}
+      {selectedCharObj && (
+        <div
+          style={{
+            padding: '5px 10px',
+            background: '#242424',
+            borderBottom: `1px solid ${selectedCharColor}55`,
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 6,
+            fontSize: 10.5,
+            color: '#d4d4d4',
+          }}
+        >
+          <span className="font-script" style={{ color: selectedCharColor, fontWeight: 800 }}>
+            {selectedCharObj.name}
+          </span>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            {CHARACTER_COLOR_SWATCHES.map((sw) => {
+              const isCurrent = selectedCharColor.toLowerCase() === sw.toLowerCase();
+              return (
+                <button
+                  key={sw}
+                  type="button"
+                  onClick={() => handleChangeActorColor(selectedCharObj.id, selectedCharObj.name, sw)}
+                  title={`Set ${selectedCharObj.name} color (${sw}) — updates script too`}
+                  style={{
+                    width: 14,
+                    height: 14,
+                    borderRadius: '50%',
+                    background: sw,
+                    border: isCurrent ? '2px solid #ffffff' : '1px solid rgba(0,0,0,0.55)',
+                    boxShadow: isCurrent ? '0 0 0 1px rgba(0,0,0,0.85)' : 'none',
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                />
+              );
+            })}
+            <label
+              title="Custom character color (updates script too)"
+              style={{
+                width: 16,
+                height: 16,
+                borderRadius: '50%',
+                border: '1px dashed rgba(255,255,255,0.45)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                overflow: 'hidden',
+                position: 'relative',
+                background: selectedCharColor,
+              }}
+            >
+              <input
+                type="color"
+                value={selectedCharColor}
+                onChange={(e) =>
+                  handleChangeActorColor(selectedCharObj.id, selectedCharObj.name, e.target.value)
+                }
+                style={{
+                  position: 'absolute',
+                  inset: -4,
+                  width: 24,
+                  height: 24,
+                  opacity: 0,
+                  cursor: 'pointer',
+                }}
+              />
+            </label>
+          </div>
+          <button
+            type="button"
+            className="ss-btn"
+            style={{ marginLeft: 'auto', fontSize: 10, padding: '2px 7px', color: '#f87171' }}
+            onClick={() => handleRemoveCharacter(selectedCharObj.id)}
+            title={`Remove ${selectedCharObj.name} from scene map`}
+          >
+            <Trash2 size={11} /> Remove
+          </button>
+        </div>
+      )}
+
       {/* Selected Reference Image quick controls */}
       {selectedRefObj && (
         <div
@@ -1458,6 +1634,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                   const pPos = prevKeyframe.characters[c.id];
                   const cPos = keyframe.characters[c.id];
                   if (!pPos) return null;
+                  const actorColor = getCharacterColor(c.name, characterColors) || c.color;
                   return (
                     <g key={`ghost-${c.id}`} opacity={0.32} style={{ pointerEvents: 'none' }}>
                       {cPos && Math.hypot(cPos.x - pPos.x, cPos.y - pPos.y) > 8 && (
@@ -1466,7 +1643,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                           y1={pPos.y}
                           x2={cPos.x}
                           y2={cPos.y}
-                          stroke={c.color}
+                          stroke={actorColor}
                           strokeWidth={1.5}
                           strokeDasharray="4 3"
                         />
@@ -1476,7 +1653,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                         cy={pPos.y}
                         r={11}
                         fill="none"
-                        stroke={c.color}
+                        stroke={actorColor}
                         strokeWidth={1.5}
                         strokeDasharray="3 3"
                       />
@@ -1489,32 +1666,49 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             {/* 5. Active Camera + FOV Cone */}
             {renderCamera(keyframe.camera, false)}
 
-            {/* 6. Scene Characters (always counter-rotate text labels so names stay upright!) */}
+            {/* 6. Scene Characters (rotate handle hidden unless selected; labels stay upright!) */}
             {stage.characters.map((c) => {
               const pos = keyframe.characters[c.id] || { x: 0, y: 0, angle: Math.PI / 2 };
               const deg = (pos.angle * 180) / Math.PI;
               const aimX = pos.x + Math.cos(pos.angle) * 26;
               const aimY = pos.y + Math.sin(pos.angle) * 26;
+              const isSelected = selectedCharId === c.id;
+              const actorColor = getCharacterColor(c.name, characterColors) || c.color;
               return (
                 <g key={c.id}>
-                  <line
-                    x1={pos.x}
-                    y1={pos.y}
-                    x2={aimX}
-                    y2={aimY}
-                    stroke="#222222"
-                    strokeWidth={1.4}
-                    opacity={0.65}
-                  />
-                  <circle
-                    cx={aimX}
-                    cy={aimY}
-                    r={4.5}
-                    fill="#ffffff"
-                    stroke="#1a1a1a"
-                    strokeWidth={1.6}
-                    style={{ cursor: 'grab' }}
-                  />
+                  {isSelected && (
+                    <>
+                      <circle
+                        cx={pos.x}
+                        cy={pos.y}
+                        r={21}
+                        fill="none"
+                        stroke={actorColor}
+                        strokeWidth={1.4}
+                        strokeDasharray="3 3"
+                        opacity={0.8}
+                        style={{ pointerEvents: 'none' }}
+                      />
+                      <line
+                        x1={pos.x}
+                        y1={pos.y}
+                        x2={aimX}
+                        y2={aimY}
+                        stroke="#222222"
+                        strokeWidth={1.4}
+                        opacity={0.75}
+                      />
+                      <circle
+                        cx={aimX}
+                        cy={aimY}
+                        r={4.8}
+                        fill="#ffffff"
+                        stroke="#1a1a1a"
+                        strokeWidth={1.6}
+                        style={{ cursor: 'grab' }}
+                      />
+                    </>
+                  )}
                   <g transform={`translate(${pos.x}, ${pos.y}) rotate(${deg})`} style={{ cursor: 'grab' }}>
                     <ellipse
                       cx={0}
@@ -1522,11 +1716,11 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                       rx={10}
                       ry={17}
                       fill="#1f1f1f"
-                      stroke={c.color}
+                      stroke={actorColor}
                       strokeWidth={2.4}
                     />
-                    <polygon points="10,-4 17,0 10,4" fill={c.color} />
-                    <circle cx={1} cy={0} r={7.5} fill={c.color} stroke="#141414" strokeWidth={1.5} />
+                    <polygon points="10,-4 17,0 10,4" fill={actorColor} />
+                    <circle cx={1} cy={0} r={7.5} fill={actorColor} stroke="#141414" strokeWidth={1.5} />
                   </g>
                   <g
                     transform={`translate(${pos.x}, ${pos.y}) rotate(${-stageRotation})`}
@@ -1544,7 +1738,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                       x={0}
                       y={31}
                       textAnchor="middle"
-                      fill={c.color}
+                      fill={actorColor}
                       fontSize={10}
                       fontWeight={700}
                       fontFamily="'Courier New', Courier, monospace"
@@ -1575,42 +1769,64 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         <span style={{ fontSize: 9.5, fontWeight: 700, color: '#8f8f8f', textTransform: 'uppercase' }}>
           Cast:
         </span>
-        {stage.characters.map((c) => (
-          <span
-            key={c.id}
-            className="font-script"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 4,
-              fontSize: 10,
-              fontWeight: 700,
-              color: c.color,
-              background: 'rgba(255,255,255,0.06)',
-              border: `1px solid ${c.color}55`,
-              borderRadius: 99,
-              padding: '1px 7px',
-            }}
-          >
-            {c.name}
-            <button
-              type="button"
-              onClick={() => handleRemoveCharacter(c.id)}
-              style={{
-                background: 'none',
-                border: 'none',
-                color: '#888',
-                cursor: 'pointer',
-                padding: 0,
-                fontSize: 11,
-                lineHeight: 1,
+        {stage.characters.map((c) => {
+          const actorColor = getCharacterColor(c.name, characterColors) || c.color;
+          const isSelected = selectedCharId === c.id;
+          return (
+            <span
+              key={c.id}
+              className="font-script"
+              onClick={() => {
+                setSelectedRefId(null);
+                setSelectedCharId(isSelected ? null : c.id);
               }}
-              title={`Remove ${c.name} from scene map`}
+              title={`Click to select ${c.name} (rotate & change color)`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                fontSize: 10,
+                fontWeight: 700,
+                color: actorColor,
+                background: isSelected ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.06)',
+                border: `1px solid ${isSelected ? actorColor : `${actorColor}55`}`,
+                borderRadius: 99,
+                padding: '1px 7px',
+                cursor: 'pointer',
+              }}
             >
-              ×
-            </button>
-          </span>
-        ))}
+              <span
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: '50%',
+                  background: actorColor,
+                  flexShrink: 0,
+                }}
+              />
+              {c.name}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleRemoveCharacter(c.id);
+                }}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#888',
+                  cursor: 'pointer',
+                  padding: 0,
+                  fontSize: 11,
+                  lineHeight: 1,
+                }}
+                title={`Remove ${c.name} from scene map`}
+              >
+                ×
+              </button>
+            </span>
+          );
+        })}
 
         <div ref={addCharWrapRef} style={{ position: 'relative' }}>
           <button
