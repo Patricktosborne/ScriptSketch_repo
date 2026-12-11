@@ -1817,14 +1817,16 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       ctx.stroke();
       ctx.restore();
 
-      const labelW = Math.max(48, c.name.length * 7.2 + 16);
-      ctx.fillStyle = 'rgba(22, 22, 22, 0.88)';
-      ctx.fillRect(pos.x - labelW / 2, pos.y + 20, labelW, 16);
+      ctx.save();
       ctx.fillStyle = col;
       ctx.font = "700 10px 'Courier New', Courier, monospace";
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(c.name, pos.x, pos.y + 28.5);
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+      ctx.shadowBlur = 3;
+      ctx.shadowOffsetY = 1;
+      ctx.fillText(c.name, pos.x, pos.y - 24);
+      ctx.restore();
     }
     ctx.restore();
 
@@ -4405,22 +4407,15 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                       transform={`translate(${pos.x}, ${pos.y}) rotate(${-stageRotation})`}
                       style={{ pointerEvents: 'none' }}
                     >
-                      <rect
-                        x={-Math.max(24, c.name.length * 3.6 + 8)}
-                        y={20}
-                        width={Math.max(48, c.name.length * 7.2 + 16)}
-                        height={16}
-                        rx={4}
-                        fill="rgba(22, 22, 22, 0.88)"
-                      />
                       <text
                         x={0}
-                        y={31}
+                        y={-22}
                         textAnchor="middle"
                         fill={actorColor}
                         fontSize={10}
                         fontWeight={700}
                         fontFamily="'Courier New', Courier, monospace"
+                        style={{ textShadow: '0 1px 2px rgba(0, 0, 0, 0.65)' }}
                       >
                         {c.name}
                       </text>
