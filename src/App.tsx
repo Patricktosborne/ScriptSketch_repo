@@ -62,6 +62,7 @@ import {
   DeletedPanelItem,
   DrawingToolId,
   getAspectRatioPreset,
+  getCharacterColor,
   OnionSkinSettings,
   PdfExportOptions,
   PerspectiveGuide,
@@ -69,6 +70,7 @@ import {
   ProjectNote,
   ProjectPalette,
   ProjectToolSettings,
+  SceneStageData,
   ScrapItem,
   ScriptChangeEntry,
   ScriptChangeKind,
@@ -98,6 +100,7 @@ import {
   ImageSequenceExportOptions,
 } from './exporters/imageSequenceExporter';
 import { VectorCanvas } from './components/VectorCanvas';
+import { TopDownStageView } from './components/TopDownStageView';
 import { ColorSamplerBox } from './components/ColorSamplerBox';
 import { PressureCurveEditor } from './components/PressureCurveEditor';
 import { ScratchPad, ScratchPadRect } from './components/ScratchPad';
@@ -490,6 +493,7 @@ export const App: React.FC = () => {
   const [showOutlineView, setShowOutlineView] = useState(false);
   const [showScriptMode, setShowScriptMode] = useState(false);
   const [showPitchMode, setShowPitchMode] = useState(false);
+  const [showTopDownStage, setShowTopDownStage] = useState(false);
   const [workingSection, setWorkingSection] = useState<WorkingSectionRange | null>(null);
   const [carouselBoundaryBumpTick, setCarouselBoundaryBumpTick] = useState(0);
   const [showScrapBin, setShowScrapBin] = useState(false);
@@ -829,6 +833,43 @@ export const App: React.FC = () => {
     () => project.panels.reduce((acc, p) => acc + (p.durationSeconds || 0), 0),
     [project.panels]
   );
+
+  const sequenceCount = useMemo(() => {
+    const seqs = new Set<string>();
+    for (const p of project.panels) {
+      if (p.sequenceCode) seqs.add(p.sequenceCode);
+    }
+    return seqs.size;
+  }, [project.panels]);
+
+  const currentSceneContext = useMemo(() => {
+    let idx = 0;
+    for (let i = 0; i < sceneMeta.length; i++) {
+      if (sceneMeta[i].startIndex <= currentIndex) idx = i;
+      else break;
+    }
+    const meta = sceneMeta[idx];
+    const startIdx = meta ? meta.startIndex : 0;
+    const endIdx =
+      idx + 1 < sceneMeta.length
+        ? sceneMeta[idx + 1].startIndex - 1
+        : Math.max(0, project.panels.length - 1);
+    return {
+      sceneId: meta?.sceneId || project.panels[0]?.id || 'scene-1',
+      label: meta?.label || 'SCENE 1',
+      panels: project.panels.slice(startIdx, endIdx + 1),
+    };
+  }, [sceneMeta, currentIndex, project.panels]);
+
+  const handleUpdateSceneStage = useCallback((sceneId: string, nextStage: SceneStageData) => {
+    setProject((proj) => ({
+      ...proj,
+      sceneStages: {
+        ...(proj.sceneStages || {}),
+        [sceneId]: nextStage,
+      },
+    }));
+  }, []);
 
   const aspectPreset = useMemo(
     () => getAspectRatioPreset(project.aspectRatioId),
@@ -3222,8 +3263,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
     [editingCanvasBg, editingSwatch, applyPickedColor, setCurrentPanelBgColor]
   );
 
-  const currentCharColor =
-    currentPanel?.character ? project.characterColors[currentPanel.character] : undefined;
+  const currentCharColor = getCharacterColor(currentPanel?.character, project.characterColors);
 
   return (
     <div style={{ position: 'relative', width: '100vw', height: '100vh', overflow: 'hidden' }}>
@@ -3315,78 +3355,103 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         />
       )}
 
-      {/* MAIN VECTOR DRAWING CANVAS */}
+      {/* MAIN VECTOR DRAWING CANVAS (+ optional split-screen Top-Down Camera & Blocking Map prototype) */}
       {currentPanel && (
-        <VectorCanvas
-          panelId={currentPanel.id}
-          elements={currentPanel.elements}
-          prevElements={prevPanel?.elements}
-          nextElements={nextPanel?.elements}
-          aspectRatio={aspectPreset.ratio}
-          tool={tool}
-          color={color}
-          brushSize={brushSize}
-          brushMinSize={brushMinSize}
-          brushMaxSize={brushMaxSize}
-          smoothing={smoothing}
-          fillOpacity={fillOpacity}
-          pressureEnabled={pressureEnabled}
-          pressureCurve={pressureCurve}
-          onionSkin={onionSkin}
-          selectedIds={selectedIds}
-          onSelectedIdsChange={setSelectedIds}
-          onChangeElements={handleUpdateCurrentElements}
-          zoom={zoom}
-          pan={pan}
-          onZoomChange={setZoom}
-          onPanChange={setPan}
-          durationSeconds={currentPanel.durationSeconds}
-          isRecordingTiming={isRecordingTiming}
-          backgroundElements={currentPanel.backgroundElements || []}
-          onChangeBackgroundElements={handleUpdateCurrentBackgroundElements}
-          sketchElements={currentPanel.sketchElements || []}
-          sketchLayerEnabled={Boolean(project.sketchModeEnabled)}
-          sketchLayerOpacity={project.sketchLayerOpacity ?? 0.35}
-          activeLayer={
-            activeDrawLayer === 'sketch' && !project.sketchModeEnabled
-              ? 'character'
-              : activeDrawLayer
-          }
-          onChangeSketchElements={handleUpdateCurrentSketchElements}
-          perspectiveGuide={currentPanel.perspectiveGuide}
-          isEditingPerspective={isEditingPerspective}
-          onChangePerspectiveGuide={handleUpdateCurrentPerspectiveGuide}
-          onUndo={handleUndo}
-          onRedo={handleRedo}
-          isEyedropping={isEyedropping}
-          onEyedropColor={handleEyedropColor}
-          canvasBgColor={currentPanel.bgColor || project.canvasBgColor || DEFAULT_CANVAS_BG}
-          paintBucketGapSensitivity={paintBucketGapSensitivity}
-          panelText={currentPanel.text}
-          panelCharacter={currentPanel.character}
-          panelCharacterColor={currentCharColor}
-          panelScriptType={currentPanel.scriptType}
-          showFrameActions={
+        <div style={{ display: 'flex', width: '100%', height: '100%' }}>
+          {showTopDownStage &&
             !sparseMode &&
             !showSplash &&
             !showGridView &&
             !showOutlineView &&
             !showScriptMode &&
-            !showPitchMode
-          }
-          canUndo={undoStack.length > 0}
-          canRedo={redoStack.length > 0}
-          canPaste={clipboard.length > 0}
-          onCopy={handleCopy}
-          onPaste={handlePaste}
-          onClear={handleClearCurrentPanel}
-          onAddAlt={() => currentPanel && handleAddAltPanel(currentPanel.id)}
-          hasAlts={Boolean(currentPanel.altPanels && currentPanel.altPanels.length > 0)}
-          gradientEndColor={gradientEndColor}
-          activeGradientStop={activeGradientStop}
-          onSelectGradientStop={setActiveGradientStop}
-          onResetGradientEndColor={() => setGradientEndColor(null)}
-        />
+            !showPitchMode && (
+              <div style={{ width: '42%', minWidth: 320, maxWidth: 620, height: '100%', flexShrink: 0 }}>
+                <TopDownStageView
+                  sceneId={currentSceneContext.sceneId}
+                  sceneLabel={currentSceneContext.label}
+                  scenePanels={currentSceneContext.panels}
+                  currentPanel={currentPanel}
+                  currentPanelIndexInProject={safeIndex}
+                  characterColors={project.characterColors}
+                  stageData={project.sceneStages?.[currentSceneContext.sceneId]}
+                  onChangeStageData={handleUpdateSceneStage}
+                  onClose={() => setShowTopDownStage(false)}
+                />
+              </div>
+            )}
+          <div style={{ flex: 1, minWidth: 0, height: '100%', position: 'relative' }}>
+            <VectorCanvas
+              panelId={currentPanel.id}
+              elements={currentPanel.elements}
+              prevElements={prevPanel?.elements}
+              nextElements={nextPanel?.elements}
+              aspectRatio={aspectPreset.ratio}
+              tool={tool}
+              color={color}
+              brushSize={brushSize}
+              brushMinSize={brushMinSize}
+              brushMaxSize={brushMaxSize}
+              smoothing={smoothing}
+              fillOpacity={fillOpacity}
+              pressureEnabled={pressureEnabled}
+              pressureCurve={pressureCurve}
+              onionSkin={onionSkin}
+              selectedIds={selectedIds}
+              onSelectedIdsChange={setSelectedIds}
+              onChangeElements={handleUpdateCurrentElements}
+              zoom={zoom}
+              pan={pan}
+              onZoomChange={setZoom}
+              onPanChange={setPan}
+              durationSeconds={currentPanel.durationSeconds}
+              isRecordingTiming={isRecordingTiming}
+              backgroundElements={currentPanel.backgroundElements || []}
+              onChangeBackgroundElements={handleUpdateCurrentBackgroundElements}
+              sketchElements={currentPanel.sketchElements || []}
+              sketchLayerEnabled={Boolean(project.sketchModeEnabled)}
+              sketchLayerOpacity={project.sketchLayerOpacity ?? 0.35}
+              activeLayer={
+                activeDrawLayer === 'sketch' && !project.sketchModeEnabled
+                  ? 'character'
+                  : activeDrawLayer
+              }
+              onChangeSketchElements={handleUpdateCurrentSketchElements}
+              perspectiveGuide={currentPanel.perspectiveGuide}
+              isEditingPerspective={isEditingPerspective}
+              onChangePerspectiveGuide={handleUpdateCurrentPerspectiveGuide}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              isEyedropping={isEyedropping}
+              onEyedropColor={handleEyedropColor}
+              canvasBgColor={currentPanel.bgColor || project.canvasBgColor || DEFAULT_CANVAS_BG}
+              paintBucketGapSensitivity={paintBucketGapSensitivity}
+              panelText={currentPanel.text}
+              panelCharacter={currentPanel.character}
+              panelCharacterColor={currentCharColor}
+              panelScriptType={currentPanel.scriptType}
+              showFrameActions={
+                !sparseMode &&
+                !showSplash &&
+                !showGridView &&
+                !showOutlineView &&
+                !showScriptMode &&
+                !showPitchMode
+              }
+              canUndo={undoStack.length > 0}
+              canRedo={redoStack.length > 0}
+              canPaste={clipboard.length > 0}
+              onCopy={handleCopy}
+              onPaste={handlePaste}
+              onClear={handleClearCurrentPanel}
+              onAddAlt={() => currentPanel && handleAddAltPanel(currentPanel.id)}
+              hasAlts={Boolean(currentPanel.altPanels && currentPanel.altPanels.length > 0)}
+              gradientEndColor={gradientEndColor}
+              activeGradientStop={activeGradientStop}
+              onSelectGradientStop={setActiveGradientStop}
+              onResetGradientEndColor={() => setGradientEndColor(null)}
+            />
+          </div>
+        </div>
       )}
 
       {/* HIDDEN INPUTS FOR BROWSER FALLBACK & PALETTE SWATCH CUSTOMIZATION */}
@@ -3799,6 +3864,17 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           <button className="ss-btn" onClick={handleVersionUp} title="Version Up Project File">
             Version Up
           </button>
+
+          {/* Optional Prototype: Split-Screen Top-Down Camera & Blocking Map */}
+          {!showGridView && !showOutlineView && !showScriptMode && (
+            <button
+              className={`ss-btn ${showTopDownStage ? 'ss-btn-active' : ''}`}
+              onClick={() => setShowTopDownStage((v) => !v)}
+              title="Toggle Split-Screen Top-Down Camera & Blocking Map (Prototype)"
+            >
+              Top-Down
+            </button>
+          )}
 
           <div style={{ flex: 1 }} />
 
@@ -4824,7 +4900,10 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           className="ss-panel-bar"
           style={{
             position: 'fixed',
-            left: 12,
+            left:
+              showTopDownStage && !showGridView
+                ? 'clamp(332px, calc(42% + 12px), 632px)'
+                : 12,
             top: '50%',
             transform: 'translateY(-50%)',
             zIndex: 47,
@@ -5604,6 +5683,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         <ProgressWidget
           drawnCount={drawnPanelCount}
           totalCount={project.panels.length}
+          sequenceCount={sequenceCount}
           sceneCount={sceneMeta.length}
           shotCount={shotCount}
           totalRuntimeSeconds={totalRuntimeSeconds}

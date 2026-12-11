@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { FileDown, X } from 'lucide-react';
 import {
   DEFAULT_PDF_OPTIONS,
+  getCharacterColor,
   PdfExportOptions,
   PdfOrientation,
   PdfPageFormat,
@@ -302,7 +303,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
                   const nextPanel = previewSlice[slotIdx + 1];
                   const sameShot =
                     nextPanel && Boolean(panel.shotId && panel.shotId === nextPanel.shotId);
-                  const charColor = panel.character ? characterColors[panel.character] : undefined;
+                  const charColor = getCharacterColor(panel.character, characterColors);
 
                   return (
                     <React.Fragment key={panel.id}>

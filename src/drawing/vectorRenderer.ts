@@ -807,13 +807,27 @@ function computePressureStrokeWidth(
 export function drawVectorStroke(
   ctx: CanvasRenderingContext2D,
   stroke: VectorStroke,
-  overrideColor?: string
+  overrideColor?: string,
+  strokeBoost = 0
 ) {
   const pts = stroke.points;
   if (pts.length === 0) return;
 
   if (stroke.brushType === 'charcoal') {
-    drawCharcoalStroke(ctx, stroke, overrideColor);
+    if (strokeBoost > 0) {
+      drawCharcoalStroke(
+        ctx,
+        {
+          ...stroke,
+          size: stroke.size + strokeBoost,
+          minSize: stroke.minSize !== undefined ? stroke.minSize + strokeBoost * 0.6 : undefined,
+          maxSize: stroke.maxSize !== undefined ? stroke.maxSize + strokeBoost : undefined,
+        },
+        overrideColor
+      );
+    } else {
+      drawCharcoalStroke(ctx, stroke, overrideColor);
+    }
     return;
   }
 
@@ -821,9 +835,9 @@ export function drawVectorStroke(
 
   if (pts.length === 1) {
     const p = pts[0];
-    const w = stroke.pressureEnabled
-      ? computePressureStrokeWidth(stroke, p.pressure, 1.6)
-      : stroke.size;
+    const w =
+      (stroke.pressureEnabled ? computePressureStrokeWidth(stroke, p.pressure, 1.6) : stroke.size) +
+      strokeBoost;
     const r = Math.max(0.8, w / 2);
     ctx.fillStyle = color;
     ctx.beginPath();
@@ -835,7 +849,7 @@ export function drawVectorStroke(
   // Uniform width path when pressure is disabled
   if (!stroke.pressureEnabled) {
     ctx.strokeStyle = color;
-    ctx.lineWidth = stroke.size;
+    ctx.lineWidth = stroke.size + strokeBoost;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.beginPath();
@@ -857,7 +871,7 @@ export function drawVectorStroke(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  const getWidth = (pressure: number) => computePressureStrokeWidth(stroke, pressure, 1.6);
+  const getWidth = (pressure: number) => computePressureStrokeWidth(stroke, pressure, 1.6) + strokeBoost;
 
   if (pts.length === 2) {
     const a = pts[0];
@@ -963,6 +977,8 @@ export function drawVectorElements(
     overrideColor?: string;
     alpha?: number;
     selectedIds?: Set<string>;
+    /** Extra logical stroke width (world px) to keep lines legible on dense multi-column thumbnails */
+    strokeBoost?: number;
   }
 ) {
   ctx.save();
@@ -978,9 +994,10 @@ export function drawVectorElements(
   }
 
   // Pass 2: ALL Strokes (always on top of fills)
+  const boost = options?.strokeBoost || 0;
   for (const el of elements) {
     if (el.kind === 'stroke') {
-      drawVectorStroke(ctx, el, options?.overrideColor);
+      drawVectorStroke(ctx, el, options?.overrideColor, boost);
     }
   }
 

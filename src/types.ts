@@ -242,6 +242,45 @@ export const CHARACTER_COLOR_SWATCHES = [
   '#f87171', // red
 ];
 
+/**
+ * Canonical character color lookup used everywhere a character name is displayed
+ * (Draw Mode, Grid Mode, Script Mode, Pitch Mode, Top-Down Map, PDF Export, Recycle Bin).
+ * Normalizes "(V.O.)", "(O.S.)", "(CONT'D)", case, and whitespace so the same character
+ * ALWAYS renders in the exact same color across the entire app.
+ */
+export function getCharacterColor(
+  character: string | undefined,
+  characterColors: Record<string, string>
+): string | undefined {
+  if (!character) return undefined;
+  const trimmed = character.trim();
+  if (!trimmed) return undefined;
+  if (characterColors[trimmed]) return characterColors[trimmed];
+  const norm = trimmed
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\^$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  if (!norm) return undefined;
+  if (characterColors[norm]) return characterColors[norm];
+  for (const [k, v] of Object.entries(characterColors)) {
+    const kNorm = k
+      .replace(/\([^)]*\)/g, '')
+      .replace(/\^$/, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toUpperCase();
+    if (kNorm === norm) return v;
+  }
+  // Deterministic fallback hash into CHARACTER_COLOR_SWATCHES so every character stays consistent
+  let hash = 0;
+  for (let i = 0; i < norm.length; i++) {
+    hash = (hash * 31 + norm.charCodeAt(i)) >>> 0;
+  }
+  return CHARACTER_COLOR_SWATCHES[hash % CHARACTER_COLOR_SWATCHES.length];
+}
+
 export interface OnionSkinSettings {
   enabled: boolean;
   showPrev: boolean;
@@ -355,6 +394,39 @@ export interface ProjectNote {
   completedAt?: string;
 }
 
+/** Self-contained Top-Down Staging / Camera Map prototype data (per scene, optional & removable) */
+export interface StageCharacter {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface StageCameraPose {
+  x: number;
+  y: number;
+  angle: number; // radians, 0 = right (+x), -PI/2 = up (-y)
+  fov: number; // radians (e.g. ~0.85 rad ≈ 50°)
+}
+
+export interface StageKeyframe {
+  camera: StageCameraPose;
+  characters: Record<string, { x: number; y: number; angle: number }>;
+}
+
+export interface StageMapStroke {
+  id: string;
+  kind: 'wall' | 'box';
+  points: { x: number; y: number }[];
+}
+
+export interface SceneStageData {
+  sceneId: string;
+  mapStrokes: StageMapStroke[];
+  characters: StageCharacter[];
+  /** Per-panel keyframes indexed by panel.id */
+  keyframes: Record<string, StageKeyframe>;
+}
+
 export interface ScriptSketchProject {
   schemaVersion: number;
   name: string;
@@ -377,6 +449,8 @@ export interface ScriptSketchProject {
   scratchPadElements: VectorElement[];
   drawingTimeSeconds?: number;
   sceneDrawingTimeSeconds?: Record<string, number>;
+  /** Optional prototype Top-Down Camera & Blocking Map data keyed by sceneId (slugline panel id) */
+  sceneStages?: Record<string, SceneStageData>;
 }
 
 export interface ElectronAPI {

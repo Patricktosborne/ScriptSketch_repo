@@ -1,6 +1,6 @@
 import React from 'react';
 import { RotateCcw, Trash2, X } from 'lucide-react';
-import { DeletedPanelItem } from '../types';
+import { DeletedPanelItem, getCharacterColor } from '../types';
 import { PanelThumbnail } from './PanelThumbnail';
 
 interface RecycleBinModalProps {
@@ -94,7 +94,7 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({
           ) : (
             items.map((item) => {
               const p = item.panel;
-              const charColor = p.character ? characterColors[p.character] : undefined;
+              const charColor = getCharacterColor(p.character, characterColors);
               return (
                 <div
                   key={item.id}

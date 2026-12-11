@@ -14,6 +14,7 @@ export interface SceneTimeSlice {
 interface ProgressWidgetProps {
   drawnCount: number;
   totalCount: number;
+  sequenceCount: number;
   sceneCount: number;
   shotCount: number;
   totalRuntimeSeconds: number;
@@ -65,6 +66,7 @@ function describeWedge(
 export const ProgressWidget: React.FC<ProgressWidgetProps> = ({
   drawnCount,
   totalCount,
+  sequenceCount,
   sceneCount,
   shotCount,
   totalRuntimeSeconds,
@@ -244,11 +246,11 @@ export const ProgressWidget: React.FC<ProgressWidgetProps> = ({
             </div>
           </div>
 
-          {/* Count Tiles: Panels, Scenes, Shots */}
+          {/* Count Tiles: Panels, Sequences, Scenes, Shots */}
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(3, 1fr)',
+              gridTemplateColumns: 'repeat(2, 1fr)',
               gap: 6,
             }}
           >
@@ -266,6 +268,23 @@ export const ProgressWidget: React.FC<ProgressWidgetProps> = ({
               </div>
               <div className="font-script" style={{ fontSize: 13, fontWeight: 700, color: '#f0f0f0', marginTop: 2 }}>
                 {drawnCount}/{totalCount}
+              </div>
+            </div>
+
+            <div
+              style={{
+                background: '#222222',
+                borderRadius: 7,
+                padding: '7px 6px',
+                textAlign: 'center',
+                border: '1px solid rgba(255,255,255,0.07)',
+              }}
+            >
+              <div style={{ fontSize: 10, color: '#999999', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 3 }}>
+                <Film size={10} /> Sequences
+              </div>
+              <div className="font-script" style={{ fontSize: 13, fontWeight: 700, color: '#f0f0f0', marginTop: 2 }}>
+                {sequenceCount}
               </div>
             </div>
 

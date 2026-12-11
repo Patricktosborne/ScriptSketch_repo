@@ -11,6 +11,8 @@ interface PanelThumbnailProps {
   aspectRatio: number;
   width?: number;
   canvasBgColor?: string;
+  /** Extra stroke width boost (world px) when rendering tiny dense grid thumbnails */
+  strokeBoost?: number;
   className?: string;
 }
 
@@ -23,6 +25,7 @@ export const PanelThumbnail: React.FC<PanelThumbnailProps> = ({
   aspectRatio,
   width = 320,
   canvasBgColor = DEFAULT_CANVAS_BG,
+  strokeBoost = 0,
   className = '',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -47,11 +50,11 @@ export const PanelThumbnail: React.FC<PanelThumbnailProps> = ({
     ctx.translate(width / 2, height / 2);
     ctx.scale(scaleX, scaleY);
     if (backgroundElements && backgroundElements.length > 0) {
-      drawVectorElements(ctx, backgroundElements);
+      drawVectorElements(ctx, backgroundElements, { strokeBoost });
     }
-    drawVectorElements(ctx, elements);
+    drawVectorElements(ctx, elements, { strokeBoost });
     if (sketchLayerEnabled && sketchElements && sketchElements.length > 0) {
-      drawVectorElements(ctx, sketchElements, { alpha: sketchLayerOpacity });
+      drawVectorElements(ctx, sketchElements, { alpha: sketchLayerOpacity, strokeBoost });
     }
     ctx.restore();
   }, [
@@ -64,6 +67,7 @@ export const PanelThumbnail: React.FC<PanelThumbnailProps> = ({
     width,
     height,
     canvasBgColor,
+    strokeBoost,
   ]);
 
   return (

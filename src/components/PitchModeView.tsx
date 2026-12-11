@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Circle, Mic, MicOff, Pause, Play, X } from 'lucide-react';
-import { DEFAULT_CANVAS_BG, getFrameBounds, StoryboardPanel } from '../types';
+import { DEFAULT_CANVAS_BG, getCharacterColor, getFrameBounds, StoryboardPanel } from '../types';
 import { drawVectorElements } from '../drawing/vectorRenderer';
 
 interface PitchModeViewProps {
@@ -1002,7 +1002,7 @@ export const PitchModeView: React.FC<PitchModeViewProps> = ({
               ? 0.16
               : 0.12;
 
-            const charColor = block.character ? characterColors[block.character] : undefined;
+            const charColor = getCharacterColor(block.character, characterColors);
             const prevBlock = bIdx > 0 ? teleprompterBlocks[bIdx - 1] : null;
             const showCharHeader =
               block.scriptType === 'dialogue' &&

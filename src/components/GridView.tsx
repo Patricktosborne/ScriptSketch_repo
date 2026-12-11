@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  getCharacterColor,
   getFrameBounds,
   ProjectPalette,
   StoryboardPanel,
@@ -2075,9 +2076,7 @@ export const GridView: React.FC<GridViewProps> = ({
                                 dropSlot?.index === idx &&
                                 dropSlot.side === 'after' &&
                                 dragFromIndex !== null;
-                              const charColor = panel.character
-                                ? characterColors[panel.character]
-                                : undefined;
+                              const charColor = getCharacterColor(panel.character, characterColors);
 
                               // Shot grouping connection flags (within this scene grid):
                               // Panels in the same shot sit closer together on a refined 50% neutral grey backdrop
@@ -2419,6 +2418,7 @@ export const GridView: React.FC<GridViewProps> = ({
                                         sketchLayerOpacity={sketchLayerOpacity}
                                         aspectRatio={aspectRatio}
                                         canvasBgColor={panel.bgColor || canvasBgColor}
+                                        strokeBoost={columns >= 5 ? Math.min(7, (columns - 4) * 1.45) : 0}
                                         width={560}
                                       />
                                     </div>

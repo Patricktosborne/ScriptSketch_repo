@@ -18,7 +18,7 @@ import {
   Unlink2,
   X,
 } from 'lucide-react';
-import { ParsedScriptLine, ScriptChangeEntry, StoryboardPanel } from '../types';
+import { getCharacterColor, ParsedScriptLine, ScriptChangeEntry, StoryboardPanel } from '../types';
 import { formatSequenceCode, parseScreenplay } from '../parsers/screenplayParser';
 import { mergeRevisedScript, panelsToFountain } from '../parsers/scriptDiff';
 import { PanelThumbnail } from './PanelThumbnail';
@@ -1027,7 +1027,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
               const inWorkingSection =
                 block.lastPanelIndex >= activeStart && block.firstPanelIndex <= activeEnd;
               const hasAnyDrawing = block.allPanels.some((ap) => ap.panel.elements.length > 0);
-              const charColor = block.character ? characterColors[block.character] : undefined;
+              const charColor = getCharacterColor(block.character, characterColors);
 
               const showCharHeader =
                 block.scriptType === 'dialogue' &&
