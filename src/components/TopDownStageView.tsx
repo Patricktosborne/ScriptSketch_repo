@@ -735,6 +735,36 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     [stage, scenePanels, currentPanel.id]
   );
 
+  // Camera ONLY gets a motion path if the previous camera key belongs to the exact same shot!
+  const cameraHasSameShotPrevKey = useMemo(() => {
+    if (!currentPanel.shotId || !prevKeyframe) return false;
+    const curIdx = scenePanels.findIndex((p) => p.id === currentPanel.id);
+    if (curIdx <= 0) return false;
+    for (let i = curIdx - 1; i >= 0; i--) {
+      const p = scenePanels[i];
+      if (stage.keyframes[p.id]?.camera) {
+        return Boolean(p.shotId && p.shotId === currentPanel.shotId);
+      }
+    }
+    return false;
+  }, [currentPanel.id, currentPanel.shotId, prevKeyframe, scenePanels, stage.keyframes]);
+
+  // Alternating shot band indices across scenePanels so Mini Timeline alternates bg by +20% value per shot
+  const shotBandIndices = useMemo(() => {
+    const bands: number[] = [];
+    let band = 0;
+    for (let i = 0; i < scenePanels.length; i++) {
+      if (i > 0) {
+        const prevShot = scenePanels[i - 1].shotId;
+        const currShot = scenePanels[i].shotId;
+        const sameShot = Boolean(prevShot && currShot && prevShot === currShot);
+        if (!sameShot) band += 1;
+      }
+      bands.push(band);
+    }
+    return bands;
+  }, [scenePanels]);
+
   useEffect(() => {
     setEditingCrop(false);
     setSelectedCharId(null);
@@ -1964,11 +1994,13 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
     // 1f. Camera & Character 5-point motion spline interior control points [P1, P2, P3] (when Paths ON & dist > 3 char widths)
     if (showMotionPaths && prevKeyframe) {
-      // Check Camera spline control points first
-      const camDist = Math.hypot(
-        keyframe.camera.x - prevKeyframe.camera.x,
-        keyframe.camera.y - prevKeyframe.camera.y
-      );
+      // Check Camera spline control points ONLY when both camera keys are in the same shot
+      const camDist = cameraHasSameShotPrevKey
+        ? Math.hypot(
+            keyframe.camera.x - prevKeyframe.camera.x,
+            keyframe.camera.y - prevKeyframe.camera.y
+          )
+        : 0;
       if (camDist > THREE_CHAR_WIDTH) {
         const storedCam = stage.keyframes[currentPanel.id]?.cameraPath;
         const camInterior =
@@ -3670,8 +3702,9 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               <g>
                 {renderCamera(prevKeyframe.camera, true)}
 
-                {/* Camera Motion Path in neutral grey (#d4d4d4) with fading 5-pt spline control points */}
+                {/* Camera Motion Path in neutral grey (#d4d4d4) — ONLY if both camera keys are in the same shot! */}
                 {showMotionPaths &&
+                  cameraHasSameShotPrevKey &&
                   (() => {
                     const pCam = prevKeyframe.camera;
                     const cCam = keyframe.camera;
@@ -4334,6 +4367,9 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                 { track: 'props', hasKey: hasProp, color: '#4ade80' },
               ];
 
+              const shotBand = shotBandIndices[localIdx] ?? 0;
+              const shotBg = shotBand % 2 === 0 ? '#171717' : '#4a4a4a'; // 20% value contrast between alternating shots
+
               return (
                 <div
                   key={sp.id}
@@ -4348,13 +4384,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
-                    borderRight: '1px solid rgba(255,255,255,0.05)',
-                    background: isDropTarget
-                      ? 'rgba(255,255,255,0.14)'
-                      : isCur
-                      ? 'rgba(56,189,248,0.14)'
-                      : 'transparent',
-                    borderRadius: isCur ? 3 : 0,
+                    borderRight: '1px solid rgba(255,255,255,0.06)',
+                    background: isDropTarget ? 'rgba(255,255,255,0.22)' : shotBg,
+                    boxShadow: isCur ? 'inset 0 2px 0 #38bdf8, inset 0 0 0 1px rgba(56,189,248,0.45)' : 'none',
+                    borderRadius: isCur ? 2 : 0,
                   }}
                 >
                   {/* Panel Tick Header (click to jump to panel) */}
