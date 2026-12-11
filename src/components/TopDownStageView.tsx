@@ -126,14 +126,14 @@ interface DpLightPreset {
 const DP_LIGHT_PRESETS: DpLightPreset[] = [
   {
     id: 'point',
-    label: 'Practical / Bare Bulb',
-    subtitle: '360° hard point source',
+    label: 'Practical / Point',
+    subtitle: '360° soft lamp / practical',
     kind: 'point',
     color: '#ffe0a3',
     intensity: 0.85,
     radius: 380,
     height: 0.85,
-    sourceSize: 4,
+    sourceSize: 24,
   },
   {
     id: 'chinaball',
@@ -389,7 +389,7 @@ function buildDefaultStage(
     lights: {},
   };
 
-  return {
+  const baseStage: SceneStageData = {
     sceneId,
     mapStrokes: [],
     mapElements: [],
@@ -399,6 +399,14 @@ function buildDefaultStage(
     characters,
     keyframes: firstPanelId ? { [firstPanelId]: initialKeyframe } : {},
   };
+  const initPose: ResolvedStagePose = {
+    camera: initialKeyframe.camera!,
+    characters: charPos,
+    lights: {},
+    propOffsets: {},
+  };
+  baseStage.cropBox = computeDefaultSquareCrop(baseStage, initPose);
+  return baseStage;
 }
 
 function resolvePoseAtIndex(
@@ -663,6 +671,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const addCharWrapRef = useRef<HTMLDivElement>(null);
   const lightsMenuWrapRef = useRef<HTMLDivElement>(null);
   const spaceHeldRef = useRef(false);
+  /** Locks each scene's initial default square crop so it never drifts as you move objects */
+  const latchedDefaultCropRef = useRef<
+    Record<string, { x: number; y: number; width: number; height: number }>
+  >({});
 
   // Multi-touch state for iPad 2-finger pan, pinch-zoom & twist-rotate
   const touchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -1125,9 +1137,9 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     setSelectedTimelineKey({ track, panelId: toPanelId });
   };
 
-  // Delete selected timeline key with Delete / Backspace while hovering over Map
+  // Delete selected light, reference image, or timeline key with Delete / Backspace while hovering over Map
   useEffect(() => {
-    if (!selectedTimelineKey) return;
+    if (!selectedLightId && !selectedTimelineKey && !selectedRefId) return;
     const onDelKey = (e: KeyboardEvent) => {
       if (!isPointerInside) return;
       if (
@@ -1139,12 +1151,18 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         e.stopPropagation();
-        handleDeleteTimelineKey(selectedTimelineKey.track, selectedTimelineKey.panelId);
+        if (selectedLightId) {
+          handleRemoveLight(selectedLightId);
+        } else if (selectedTimelineKey) {
+          handleDeleteTimelineKey(selectedTimelineKey.track, selectedTimelineKey.panelId);
+        } else if (selectedRefId) {
+          deleteRefImage(selectedRefId);
+        }
       }
     };
     window.addEventListener('keydown', onDelKey, true);
     return () => window.removeEventListener('keydown', onDelKey, true);
-  }, [selectedTimelineKey, isPointerInside, sceneId]);
+  }, [selectedLightId, selectedTimelineKey, selectedRefId, isPointerInside, sceneId]);
 
   const handleClearCurrentKeyframe = () => {
     pushStageUndo();
@@ -1354,10 +1372,16 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     });
   };
 
-  const effectiveCropBox = useMemo(
-    () => stage.cropBox || computeDefaultSquareCrop(stage, keyframe),
-    [stage, keyframe]
-  );
+  const effectiveCropBox = useMemo(() => {
+    if (stage.cropBox) {
+      latchedDefaultCropRef.current[sceneId] = stage.cropBox;
+      return stage.cropBox;
+    }
+    if (!latchedDefaultCropRef.current[sceneId]) {
+      latchedDefaultCropRef.current[sceneId] = computeDefaultSquareCrop(stage, keyframe);
+    }
+    return latchedDefaultCropRef.current[sceneId];
+  }, [stage.cropBox, sceneId]);
 
   const handleToggleCrop = () => {
     if (editingCrop) {
@@ -1369,7 +1393,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       pushStageUndo();
       onChangeStageData(sceneId, {
         ...curr,
-        cropBox: computeDefaultSquareCrop(curr, keyframe),
+        cropBox: { ...effectiveCropBox },
       });
     }
     setEditingCrop(true);
@@ -1381,17 +1405,18 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const handleClearCrop = () => {
     pushStageUndo();
     const curr = stageLatestRef.current;
+    const fresh = computeDefaultSquareCrop(curr, keyframe);
+    latchedDefaultCropRef.current[sceneId] = fresh;
     onChangeStageData(sceneId, {
       ...curr,
-      cropBox: undefined,
+      cropBox: fresh,
     });
-    setEditingCrop(false);
   };
 
-  /** Export the exact scene Crop Box (defaults to square around all objects) as a crisp 2x PNG image */
+  /** Export the exact scene Crop Box (locked square default or custom crop) as a crisp 2x PNG image */
   const handleExportCroppedMapPng = async () => {
     const curr = stageLatestRef.current;
-    const crop = curr.cropBox || computeDefaultSquareCrop(curr, keyframe);
+    const crop = curr.cropBox || effectiveCropBox;
 
     const scale = 2; // crisp 2x export
     const outW = Math.max(64, Math.min(3840, Math.round(crop.width * scale)));
@@ -3157,10 +3182,11 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             <button
               type="button"
               className="ss-btn"
-              style={{ fontSize: 10, padding: '2px 7px', color: '#f87171' }}
+              style={{ fontSize: 10, padding: '2px 7px', color: '#fde047' }}
               onClick={handleClearCrop}
+              title="Re-fit square crop around all current scene objects"
             >
-              Clear Crop
+              Reset to Fit
             </button>
             <button
               type="button"

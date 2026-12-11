@@ -372,14 +372,14 @@ function getLightEmitterSamples(
     return { pts, softnessPx: Math.min(4.5, barW * 0.018) };
   }
 
-  const size = Math.max(0, light.sourceSize ?? 8);
-  if (size <= 6) {
+  const size = Math.max(0, light.sourceSize ?? 24);
+  if (size <= 2) {
     return { pts: [{ x: pose.x, y: pose.y }], softnessPx: 0 };
   }
 
   const r = size * 0.5;
   const pts: { x: number; y: number }[] = [{ x: pose.x, y: pose.y }];
-  const ringCount = size >= 44 ? 8 : 6;
+  const ringCount = size >= 40 ? 8 : 6;
   for (let i = 0; i < ringCount; i++) {
     const a = (i / ringCount) * Math.PI * 2;
     pts.push({
@@ -387,7 +387,7 @@ function getLightEmitterSamples(
       y: pose.y + Math.sin(a) * r,
     });
   }
-  return { pts, softnessPx: Math.min(3.5, size * 0.035) };
+  return { pts, softnessPx: Math.min(4.0, Math.max(0.8, size * 0.04)) };
 }
 
 /**
