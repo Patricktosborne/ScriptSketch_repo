@@ -88,6 +88,13 @@ import {
 } from './parsers/screenplayParser';
 import { extractScreenplayFromPdfBytes } from './parsers/pdfScreenplayExtractor';
 import { mergeRevisedScript } from './parsers/scriptDiff';
+import {
+  applyScriptComparePlan,
+  buildScriptComparePlan,
+  ReconciliationOverrides,
+  ScriptComparePlan,
+} from './parsers/scriptCompare';
+import { ScriptCompareModal } from './components/ScriptCompareModal';
 import { cloneVectorElements, optimizeProjectVectors } from './drawing/vectorRenderer';
 import { exportMiyazakiPdf } from './exporters/miyazakiPdfExporter';
 import {
@@ -539,6 +546,12 @@ export const App: React.FC = () => {
     }
   });
   const [showPerspectivePopover, setShowPerspectivePopover] = useState(false);
+  const [pendingScriptCompare, setPendingScriptCompare] = useState<{
+    fileName: string;
+    title?: string;
+    lines: ReturnType<typeof parseScreenplay>['lines'];
+    plan: ScriptComparePlan;
+  } | null>(null);
   const [isEditingPerspective, setIsEditingPerspective] = useState(false);
   const [showSketchPopover, setShowSketchPopover] = useState(false);
   const [showPressurePopover, setShowPressurePopover] = useState(false);
@@ -2944,35 +2957,20 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
     }
 
     // Always compare against current script when importing over an existing project/script:
-    // matching lines keep their existing drawings, new scenes & updated lines are marked for subtle blue highlighting,
-    // and orphaned drawings are offloaded to the Scrap Bin (not kept in memory)!
+    // open the interactive Scene-Aware Script Compare & Merge modal so the artist can inspect moved/updated/new/cut scenes,
+    // approve chunks, and drag or re-attach drawn panels before committing!
     const hasExistingDrawings = project.panels.some((p) => p.elements.length > 0);
     const isImportingOverExisting =
       project.panels.length > 0 && (_isRevision || hasExistingDrawings || !showSplash);
     if (isImportingOverExisting) {
-      const diff = mergeRevisedScript(project.panels, parsed.lines, { markRevisions: true });
-      const nextColors = assignCharacterColors(parsed.lines, project.characterColors);
-      const titleFromFile = fileName.replace(/\.(fountain|fdx|txt)$/i, '');
-      setProject((proj) => {
-        pushUndoSnapshot(proj.panels);
-        return {
-          ...proj,
-          name: parsed.title || titleFromFile || proj.name,
-          characterColors: nextColors,
-          panels: diff.panels,
-          scrapBin: [], // kept offloaded on disk, not in live project memory
-        };
+      const plan = buildScriptComparePlan(project.panels, parsed.lines);
+      setPendingScriptCompare({
+        fileName,
+        title: parsed.title,
+        lines: parsed.lines,
+        plan,
       });
-      if (diff.newScrapItems.length > 0) {
-        void appendOffloadedScrap(diff.newScrapItems);
-      }
-      setWorkingSection(null);
-      setCurrentIndex(0);
-      setSelectedIds(new Set());
       setShowSplash(false);
-      showToast(
-        `Imported "${fileName}": ${diff.stats.matched} drawings matched, ${diff.stats.added} new lines, ${diff.stats.movedToScrap} sent to Scrap Bin`
-      );
       return;
     }
 
@@ -6350,6 +6348,57 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             showToast('Recycle Bin emptied');
           }}
           onClose={() => setShowRecycleBin(false)}
+        />
+      )}
+
+      {/* SCENE-AWARE SCRIPT COMPARE & MERGE MODAL */}
+      {pendingScriptCompare && (
+        <ScriptCompareModal
+          fileName={pendingScriptCompare.fileName}
+          plan={pendingScriptCompare.plan}
+          aspectRatio={aspectPreset.ratio}
+          onCancel={() => setPendingScriptCompare(null)}
+          onApply={(overrides: ReconciliationOverrides) => {
+            const pending = pendingScriptCompare;
+            const applied = applyScriptComparePlan(
+              pending.plan,
+              overrides,
+              project.sceneStages || {}
+            );
+            const nextColors = assignCharacterColors(pending.lines, project.characterColors);
+            const titleFromFile = pending.fileName.replace(/\.(fountain|fdx|pdf|txt)$/i, '');
+            const now = new Date().toISOString();
+            setProject((proj) => {
+              pushUndoSnapshot(proj.panels);
+              return {
+                ...proj,
+                name: pending.title || titleFromFile || proj.name,
+                characterColors: nextColors,
+                panels: applied.panels,
+                sceneStages: applied.nextSceneStages,
+                scrapBin: [],
+                scriptChanges: [
+                  ...(proj.scriptChanges || []),
+                  {
+                    id: uuidv4(),
+                    timestamp: now,
+                    kind: 'altered' as const,
+                    summary: `Imported "${pending.fileName}" (${applied.stats.newScenes} new scenes, ${applied.stats.movedScenes} moved, ${applied.stats.updatedLines} updated lines, ${applied.stats.preservedDrawings + applied.stats.reattachedDrawings} boards preserved)`,
+                  },
+                ],
+              };
+            });
+            if (applied.newScrapItems.length > 0) {
+              void appendOffloadedScrap(applied.newScrapItems);
+            }
+            setPendingScriptCompare(null);
+            setWorkingSection(null);
+            setCurrentIndex(0);
+            setSelectedIds(new Set());
+            showToast(
+              `Applied "${pending.fileName}": ${applied.stats.preservedDrawings + applied.stats.reattachedDrawings} boards preserved · ${applied.stats.newScenes} new scenes · ${applied.stats.movedToScrap} sent to Scrap Bin`
+            );
+          }}
         />
       )}
 
