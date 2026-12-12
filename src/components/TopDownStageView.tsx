@@ -2131,18 +2131,20 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     const ly = cam.y + Math.sin(cam.angle - halfFov) * fadeR * 1.4;
     const rx = cam.x + Math.cos(cam.angle + halfFov) * fadeR * 1.4;
     const ry = cam.y + Math.sin(cam.angle + halfFov) * fadeR * 1.4;
-    const fovGrad = ctx.createRadialGradient(cam.x, cam.y, 2, cam.x, cam.y, fadeR);
-    fovGrad.addColorStop(0, 'rgba(56, 189, 248, 0.22)');
-    fovGrad.addColorStop(0.35, 'rgba(56, 189, 248, 0.10)');
-    fovGrad.addColorStop(0.75, 'rgba(56, 189, 248, 0.02)');
-    fovGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-    ctx.fillStyle = fovGrad;
+    const fovStrokeGrad = ctx.createRadialGradient(cam.x, cam.y, 4, cam.x, cam.y, fadeR);
+    fovStrokeGrad.addColorStop(0, 'rgba(255, 255, 255, 0.38)');
+    fovStrokeGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.16)');
+    fovStrokeGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.save();
+    ctx.strokeStyle = fovStrokeGrad;
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash([4, 5]);
     ctx.beginPath();
-    ctx.moveTo(cam.x, cam.y);
-    ctx.lineTo(lx, ly);
+    ctx.moveTo(lx, ly);
+    ctx.lineTo(cam.x, cam.y);
     ctx.lineTo(rx, ry);
-    ctx.closePath();
-    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
 
     // Camera icon
     ctx.save();
@@ -3855,29 +3857,30 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     const aimY = cam.y + Math.sin(cam.angle) * 72;
     const deg = (cam.angle * 180) / Math.PI;
     const suffix = isGhost ? 'ghost' : 'active';
-    const fillGradId = `topdown-fov-fill-${suffix}`;
-    const baseColor = isGhost ? '#e5e5e5' : '#38bdf8';
+    const strokeGradId = `topdown-fov-stroke-${suffix}`;
 
     return (
-      <g opacity={isGhost ? 0.34 : 1} style={{ pointerEvents: isGhost ? 'none' : 'auto' }}>
+      <g opacity={isGhost ? 0.32 : 1} style={{ pointerEvents: isGhost ? 'none' : 'auto' }}>
         <defs>
           <radialGradient
-            id={fillGradId}
+            id={strokeGradId}
             cx={cam.x}
             cy={cam.y}
             r={fadeRadius}
             gradientUnits="userSpaceOnUse"
           >
-            <stop offset="0%" stopColor={baseColor} stopOpacity={isGhost ? 0.08 : 0.22} />
-            <stop offset="32%" stopColor={baseColor} stopOpacity={isGhost ? 0.04 : 0.11} />
-            <stop offset="70%" stopColor={baseColor} stopOpacity={isGhost ? 0.012 : 0.03} />
-            <stop offset="100%" stopColor={baseColor} stopOpacity={0} />
+            <stop offset="0%" stopColor="#ffffff" stopOpacity={isGhost ? 0.22 : 0.4} />
+            <stop offset="50%" stopColor="#ffffff" stopOpacity={isGhost ? 0.1 : 0.16} />
+            <stop offset="100%" stopColor="#ffffff" stopOpacity={0} />
           </radialGradient>
         </defs>
         <path
-          d={`M ${cam.x} ${cam.y} L ${leftX} ${leftY} L ${rightX} ${rightY} Z`}
-          fill={`url(#${fillGradId})`}
-          stroke="none"
+          d={`M ${leftX} ${leftY} L ${cam.x} ${cam.y} L ${rightX} ${rightY}`}
+          fill="none"
+          stroke={`url(#${strokeGradId})`}
+          strokeWidth={1.25}
+          strokeDasharray="4 5"
+          strokeLinecap="round"
           style={{ pointerEvents: 'none' }}
         />
         {!isGhost && (
@@ -3887,16 +3890,17 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               y1={cam.y}
               x2={aimX}
               y2={aimY}
-              stroke="rgba(56, 189, 248, 0.9)"
-              strokeWidth={1.6}
+              stroke="rgba(229, 229, 229, 0.55)"
+              strokeWidth={1.3}
+              strokeDasharray="3 3"
             />
             <circle
               cx={aimX}
               cy={aimY}
-              r={6}
-              fill="#38bdf8"
+              r={5.5}
+              fill="#d4d4d4"
               stroke="#141414"
-              strokeWidth={1.6}
+              strokeWidth={1.5}
               style={{ cursor: 'grab' }}
             />
           </>
