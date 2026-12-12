@@ -632,8 +632,20 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const timelineScrollTargetRef = useRef<number | null>(null);
   const timelineScrollRafRef = useRef<number | null>(null);
   const [isPointerInside, setIsPointerInside] = useState(false);
+  const mapRootRef = useRef<HTMLDivElement>(null);
+  const mapFocusedRef = useRef(false);
   const [undoStack, setUndoStack] = useState<SceneStageData[]>([]);
   const [redoStack, setRedoStack] = useState<SceneStageData[]>([]);
+  const undoStackRef = useRef<SceneStageData[]>([]);
+  const redoStackRef = useRef<SceneStageData[]>([]);
+  undoStackRef.current = undoStack;
+  redoStackRef.current = redoStack;
+  const stageClipboardRef = useRef<
+    | { kind: 'assets'; items: StageAssetInstance[]; pasteCount: number }
+    | { kind: 'light'; light: StageLight; pose: StageLightPose; pasteCount: number }
+    | { kind: 'ref'; ref: StageReferenceImage; pasteCount: number }
+    | null
+  >(null);
   const dragUndoPushedRef = useRef(false);
 
   const stageWrapRef = useRef<HTMLDivElement>(null);
@@ -831,58 +843,216 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
   const pushStageUndo = () => {
     const snap = cloneStageSnapshot(stageLatestRef.current);
-    setUndoStack((prev) => [...prev.slice(-59), snap]);
+    const nextUndo = [...undoStackRef.current.slice(-59), snap];
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = [];
+    setUndoStack(nextUndo);
     setRedoStack([]);
   };
 
   const handleStageUndo = () => {
-    setUndoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const target = prev[prev.length - 1];
-      const currSnap = cloneStageSnapshot(stageLatestRef.current);
-      setRedoStack((r) => [...r.slice(-59), currSnap]);
-      onChangeStageData(sceneId, target);
-      return prev.slice(0, -1);
-    });
+    const stack = undoStackRef.current;
+    if (stack.length === 0) return;
+    const target = stack[stack.length - 1];
+    const currSnap = cloneStageSnapshot(stageLatestRef.current);
+    const nextUndo = stack.slice(0, -1);
+    const nextRedo = [...redoStackRef.current.slice(-59), currSnap];
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = nextRedo;
+    setUndoStack(nextUndo);
+    setRedoStack(nextRedo);
+    onChangeStageData(sceneId, target);
   };
 
   const handleStageRedo = () => {
-    setRedoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const target = prev[prev.length - 1];
-      const currSnap = cloneStageSnapshot(stageLatestRef.current);
-      setUndoStack((u) => [...u.slice(-59), currSnap]);
-      onChangeStageData(sceneId, target);
-      return prev.slice(0, -1);
-    });
+    const stack = redoStackRef.current;
+    if (stack.length === 0) return;
+    const target = stack[stack.length - 1];
+    const currSnap = cloneStageSnapshot(stageLatestRef.current);
+    const nextRedo = stack.slice(0, -1);
+    const nextUndo = [...undoStackRef.current.slice(-59), currSnap];
+    redoStackRef.current = nextRedo;
+    undoStackRef.current = nextUndo;
+    setRedoStack(nextRedo);
+    setUndoStack(nextUndo);
+    onChangeStageData(sceneId, target);
   };
 
-  // Capture Ctrl+Z / Cmd+Z / Ctrl+Shift+Z / Ctrl+Y when hovering inside the Map view
+  // Track whether the user last interacted inside the Map view (works on desktop + iPad touch!)
   useEffect(() => {
-    const onUndoRedoKey = (e: KeyboardEvent) => {
-      if (!isPointerInside) return;
+    const onGlobalPointerDown = (e: PointerEvent) => {
+      const root = mapRootRef.current;
+      if (!root) return;
+      mapFocusedRef.current = root.contains(e.target as Node);
+    };
+    window.addEventListener('pointerdown', onGlobalPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onGlobalPointerDown, true);
+  }, []);
+
+  // Capture Ctrl/Cmd + Z / Shift+Z / Y (Undo/Redo) and Ctrl/Cmd + C / V (Copy/Paste) in Map mode
+  useEffect(() => {
+    const onMapShortcuts = (e: KeyboardEvent) => {
+      const active = document.activeElement as HTMLElement | null;
       if (
-        document.activeElement?.tagName === 'INPUT' ||
-        document.activeElement?.tagName === 'TEXTAREA'
+        active?.tagName === 'INPUT' ||
+        active?.tagName === 'TEXTAREA' ||
+        active?.isContentEditable
       ) {
         return;
       }
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
       const key = e.key.toLowerCase();
+      const mapActive =
+        isPointerInside ||
+        mapFocusedRef.current ||
+        selectedAssetIds.length > 0 ||
+        Boolean(selectedLightId) ||
+        Boolean(selectedRefId);
+      if (!mapActive) return;
+
       if (key === 'z' && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
         handleStageUndo();
-      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        return;
+      }
+      if ((key === 'z' && e.shiftKey) || key === 'y') {
         e.preventDefault();
         e.stopPropagation();
         handleStageRedo();
+        return;
+      }
+      if (key === 'c') {
+        const curr = stageLatestRef.current;
+        if (selectedAssetIds.length > 0 && !assetsLocked) {
+          const picked = (curr.assets || []).filter((a) => selectedAssetIds.includes(a.id));
+          if (picked.length > 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            stageClipboardRef.current = {
+              kind: 'assets',
+              items: JSON.parse(JSON.stringify(picked)) as StageAssetInstance[],
+              pasteCount: 0,
+            };
+          }
+          return;
+        }
+        if (selectedLightId) {
+          const l = (curr.lights || []).find((x) => x.id === selectedLightId);
+          if (l) {
+            e.preventDefault();
+            e.stopPropagation();
+            const pose = keyframe.lights?.[l.id] || { x: 0, y: -110, angle: Math.PI / 2 };
+            stageClipboardRef.current = {
+              kind: 'light',
+              light: JSON.parse(JSON.stringify(l)) as StageLight,
+              pose: { ...pose },
+              pasteCount: 0,
+            };
+          }
+          return;
+        }
+        if (selectedRefId) {
+          const r = (curr.referenceImages || []).find((x) => x.id === selectedRefId);
+          if (r) {
+            e.preventDefault();
+            e.stopPropagation();
+            stageClipboardRef.current = {
+              kind: 'ref',
+              ref: JSON.parse(JSON.stringify(r)) as StageReferenceImage,
+              pasteCount: 0,
+            };
+          }
+        }
+        return;
+      }
+      if (key === 'v' && stageClipboardRef.current) {
+        const clip = stageClipboardRef.current;
+        const curr = stageLatestRef.current;
+        const step = 28 * (clip.pasteCount + 1);
+        if (clip.kind === 'assets' && clip.items.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          pushStageUndo();
+          const copies: StageAssetInstance[] = clip.items.map((src) => ({
+            ...JSON.parse(JSON.stringify(src)),
+            id: uuidv4(),
+            x: Math.round(src.x + step),
+            y: Math.round(src.y + step),
+            openings: src.openings ? src.openings.map((o) => ({ ...o, id: uuidv4() })) : undefined,
+          }));
+          clip.pasteCount += 1;
+          onChangeStageData(sceneId, {
+            ...curr,
+            assets: [...(curr.assets || []), ...copies],
+          });
+          setAssetsLocked(false);
+          setSelectedAssetIds(copies.map((c) => c.id));
+          setSelectedCharId(null);
+          setSelectedLightId(null);
+          setSelectedRefId(null);
+          return;
+        }
+        if (clip.kind === 'light') {
+          e.preventDefault();
+          e.stopPropagation();
+          pushStageUndo();
+          const newLight: StageLight = {
+            ...JSON.parse(JSON.stringify(clip.light)),
+            id: `light-${uuidv4().slice(0, 8)}`,
+          };
+          clip.pasteCount += 1;
+          const nextKf: StageKeyframe = {
+            ...keyframe,
+            lights: {
+              ...(keyframe.lights || {}),
+              [newLight.id]: {
+                ...clip.pose,
+                x: Math.round(clip.pose.x + step),
+                y: Math.round(clip.pose.y + step),
+              },
+            },
+          };
+          onChangeStageData(sceneId, {
+            ...curr,
+            lights: [...(curr.lights || []), newLight],
+            keyframes: {
+              ...curr.keyframes,
+              [currentPanel.id]: nextKf,
+            },
+          });
+          setSelectedLightId(newLight.id);
+          setSelectedAssetId(null);
+          setSelectedCharId(null);
+          setSelectedRefId(null);
+          return;
+        }
+        if (clip.kind === 'ref') {
+          e.preventDefault();
+          e.stopPropagation();
+          pushStageUndo();
+          const newRef: StageReferenceImage = {
+            ...JSON.parse(JSON.stringify(clip.ref)),
+            id: `ref-${uuidv4().slice(0, 8)}`,
+            x: Math.round(clip.ref.x + step),
+            y: Math.round(clip.ref.y + step),
+          };
+          clip.pasteCount += 1;
+          onChangeStageData(sceneId, {
+            ...curr,
+            referenceImages: [...(curr.referenceImages || []), newRef],
+          });
+          setSelectedRefId(newRef.id);
+          setSelectedAssetId(null);
+          setSelectedCharId(null);
+          setSelectedLightId(null);
+        }
       }
     };
-    window.addEventListener('keydown', onUndoRedoKey, true);
-    return () => window.removeEventListener('keydown', onUndoRedoKey, true);
-  }, [isPointerInside, sceneId]);
+    window.addEventListener('keydown', onMapShortcuts, true);
+    return () => window.removeEventListener('keydown', onMapShortcuts, true);
+  }, [isPointerInside, sceneId, selectedAssetIds, selectedLightId, selectedRefId, assetsLocked, keyframe, currentPanel.id]);
 
   const availableScriptCharacters = useMemo(() => {
     const existing = new Set(stage.characters.map((c) => c.name.trim().toUpperCase()));
@@ -1109,6 +1279,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       | 'asset-move'
       | 'asset-rotate'
       | 'asset-resize'
+      | 'opening-move'
+      | 'wall-extrude'
       | 'stage-pan'
       | 'stage-rotate';
     charId?: string;
@@ -1118,6 +1290,11 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     assetId?: string;
     assetGroupStart?: Record<string, { x: number; y: number }>;
     assetHandle?: 'e' | 'w' | 's' | 'se';
+    openingId?: string;
+    openingWidth?: number;
+    extrudeAnchorX?: number;
+    extrudeAnchorY?: number;
+    extrudeParentAngle?: number;
     origAssetX?: number;
     origAssetY?: number;
     origAssetAngle?: number;
@@ -2953,6 +3130,81 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       return;
     }
 
+    if (drag.kind === 'opening-move' && drag.assetId && drag.openingId) {
+      const aObj = (stageLatestRef.current.assets || []).find((a) => a.id === drag.assetId);
+      if (!aObj || !aObj.openings) return;
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
+      const { w } = getAssetDimensions(aObj);
+      const ux = Math.cos(aObj.angle);
+      const uy = Math.sin(aObj.angle);
+      const along = (pt.x - aObj.x) * ux + (pt.y - aObj.y) * uy;
+      const opW = drag.openingWidth ?? 50;
+      const limit = Math.max(0, w * 0.5 - opW * 0.5 - 8);
+      const nextOffset = Math.round(Math.max(-limit, Math.min(limit, along)));
+      handleUpdateAsset(drag.assetId, {
+        openings: aObj.openings.map((o) =>
+          o.id === drag.openingId ? { ...o, offset: nextOffset } : o
+        ),
+      });
+      return;
+    }
+
+    if (
+      drag.kind === 'wall-extrude' &&
+      drag.assetId &&
+      drag.extrudeAnchorX !== undefined &&
+      drag.extrudeAnchorY !== undefined
+    ) {
+      const curr = stageLatestRef.current;
+      const allAssets = curr.assets || [];
+      const aObj = allAssets.find((a) => a.id === drag.assetId);
+      if (!aObj) return;
+      const ax = drag.extrudeAnchorX;
+      const ay = drag.extrudeAnchorY;
+      let dx = pt.x - ax;
+      let dy = pt.y - ay;
+      let len = Math.max(40, Math.round(Math.hypot(dx, dy)));
+      let angle = Math.atan2(dy, dx);
+
+      // Snap cleanly to 90° relative to parent wall (within ±8°) or 15° increments when holding Shift
+      if (e.shiftKey) {
+        const snap = Math.PI / 12;
+        angle = Math.round(angle / snap) * snap;
+      } else if (drag.extrudeParentAngle !== undefined) {
+        const rel = angle - drag.extrudeParentAngle;
+        const nearestRight = Math.round(rel / (Math.PI / 2)) * (Math.PI / 2);
+        if (Math.abs(rel - nearestRight) < (8 * Math.PI) / 180) {
+          angle = drag.extrudeParentAngle + nearestRight;
+        }
+      }
+
+      const bx = ax + Math.cos(angle) * len;
+      const by = ay + Math.sin(angle) * len;
+      const candidate: StageAssetInstance = {
+        ...aObj,
+        x: Math.round((ax + bx) * 0.5),
+        y: Math.round((ay + by) * 0.5),
+        w: len,
+        angle,
+        scale: 1,
+      };
+      const snapped = snapWallToNeighbors(candidate, allAssets, 18, 'a');
+      setSnapIndicator(
+        snapped.snappedPt ? { x: snapped.snappedPt.x, y: snapped.snappedPt.y, kind: 'corner' } : null
+      );
+      handleUpdateAsset(drag.assetId, {
+        x: snapped.x,
+        y: snapped.y,
+        w: snapped.w,
+        angle: snapped.angle,
+        scale: 1,
+      });
+      return;
+    }
+
     if (drag.kind === 'ref-move' && drag.refId && drag.startWorldX !== undefined && drag.startWorldY !== undefined) {
       if (!dragUndoPushedRef.current) {
         pushStageUndo();
@@ -3117,7 +3369,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     setSnapIndicator(null);
 
     // Live wall merging & door/window embedding on release
-    if ((drag?.kind === 'asset-move' || drag?.kind === 'asset-resize') && drag.assetId) {
+    if (
+      (drag?.kind === 'asset-move' || drag?.kind === 'asset-resize' || drag?.kind === 'wall-extrude') &&
+      drag.assetId
+    ) {
       const curr = stageLatestRef.current;
       const allAssets = curr.assets || [];
       const moved = allAssets.find((a) => a.id === drag.assetId);
@@ -3330,6 +3585,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
   return (
     <div
+      ref={mapRootRef}
       onMouseEnter={() => setIsPointerInside(true)}
       onMouseLeave={() => setIsPointerInside(false)}
       onDragOver={(e) => {
@@ -4484,6 +4740,49 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                         };
                       }}
                     />
+                    {/* Draggable embedded doors & windows on straight walls */}
+                    {asset.assetType === 'wall-straight' &&
+                      (asset.openings || []).map((op) => (
+                        <rect
+                          key={op.id}
+                          x={op.offset - op.width * 0.5}
+                          y={-15}
+                          width={op.width}
+                          height={30}
+                          rx={4}
+                          fill="transparent"
+                          stroke={isSel ? 'rgba(56, 189, 248, 0.7)' : 'none'}
+                          strokeWidth={1.1 * invZ}
+                          strokeDasharray={`${3 * invZ} ${2 * invZ}`}
+                          style={{ cursor: 'ew-resize' }}
+                          onPointerDown={(e) => {
+                            if (e.button !== 0 || spaceHeldRef.current) return;
+                            e.stopPropagation();
+                            (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+                            setSelectedAssetId(asset.id);
+                            setSelectedCharId(null);
+                            setSelectedLightId(null);
+                            setSelectedRefId(null);
+                            dragUndoPushedRef.current = false;
+                            dragRef.current = {
+                              kind: 'opening-move',
+                              assetId: asset.id,
+                              openingId: op.id,
+                              openingWidth: op.width,
+                              origAssetAngle: asset.angle,
+                              startClientX: e.clientX,
+                              startClientY: e.clientY,
+                              startPanX: stagePan.x,
+                              startPanY: stagePan.y,
+                              startRot: stageRotation,
+                              offsetX: 0,
+                              offsetY: 0,
+                            };
+                          }}
+                        >
+                          <title>Drag to slide {op.kind} along wall</title>
+                        </rect>
+                      ))}
                     {isSinglePrimary && (
                       <>
                         {/* Rotate handle above top edge (hold Shift for 15° snap) */}
@@ -4546,6 +4845,92 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                           style={{ cursor: 'ew-resize' }}
                           onPointerDown={(e) => startResizeHandle(e, 'w')}
                         />
+                        {/* Extrude new wall directly from either corner of a Straight Wall */}
+                        {asset.assetType === 'wall-straight' &&
+                          (['e', 'w'] as const).map((end) => {
+                            const cxLocal = end === 'e' ? hw + 18 * invZ : -hw - 18 * invZ;
+                            const startExtrude = (e: React.PointerEvent) => {
+                              if (e.button !== 0) return;
+                              e.stopPropagation();
+                              pushStageUndo();
+                              const curr = stageLatestRef.current;
+                              const sign = end === 'e' ? 1 : -1;
+                              const ux = Math.cos(asset.angle);
+                              const uy = Math.sin(asset.angle);
+                              const anchorX = asset.x + ux * hw * sign;
+                              const anchorY = asset.y + uy * hw * sign;
+                              const initAngle = asset.angle + Math.PI / 2;
+                              const initLen = 44;
+                              const newWall: StageAssetInstance = {
+                                id: uuidv4(),
+                                assetType: 'wall-straight',
+                                x: Math.round(anchorX + Math.cos(initAngle) * initLen * 0.5),
+                                y: Math.round(anchorY + Math.sin(initAngle) * initLen * 0.5),
+                                angle: initAngle,
+                                w: initLen,
+                                h: dims.h,
+                                scale: 1,
+                                height: asset.height,
+                                castShadow: asset.castShadow !== false,
+                              };
+                              onChangeStageData(sceneId, {
+                                ...curr,
+                                assets: [...(curr.assets || []), newWall],
+                              });
+                              setSelectedAssetId(newWall.id);
+                              dragUndoPushedRef.current = true;
+                              dragRef.current = {
+                                kind: 'wall-extrude',
+                                assetId: newWall.id,
+                                extrudeAnchorX: anchorX,
+                                extrudeAnchorY: anchorY,
+                                extrudeParentAngle: asset.angle,
+                                startClientX: e.clientX,
+                                startClientY: e.clientY,
+                                startPanX: stagePan.x,
+                                startPanY: stagePan.y,
+                                startRot: stageRotation,
+                                offsetX: 0,
+                                offsetY: 0,
+                              };
+                            };
+                            return (
+                              <g
+                                key={`extrude-${end}`}
+                                transform={`translate(${cxLocal}, 0)`}
+                                style={{ cursor: 'crosshair' }}
+                                onPointerDown={startExtrude}
+                              >
+                                <title>Drag to extrude a new wall from this corner</title>
+                                <circle
+                                  cx={0}
+                                  cy={0}
+                                  r={6.2 * invZ}
+                                  fill="#fde047"
+                                  stroke="#141414"
+                                  strokeWidth={1.2 * invZ}
+                                />
+                                <line
+                                  x1={-2.8 * invZ}
+                                  y1={0}
+                                  x2={2.8 * invZ}
+                                  y2={0}
+                                  stroke="#141414"
+                                  strokeWidth={1.4 * invZ}
+                                  style={{ pointerEvents: 'none' }}
+                                />
+                                <line
+                                  x1={0}
+                                  y1={-2.8 * invZ}
+                                  x2={0}
+                                  y2={2.8 * invZ}
+                                  stroke="#141414"
+                                  strokeWidth={1.4 * invZ}
+                                  style={{ pointerEvents: 'none' }}
+                                />
+                              </g>
+                            );
+                          })}
                         {/* Bottom depth & corner procedural resize handles (for non-wall assets) */}
                         {!def.lockDepth && (
                           <>
