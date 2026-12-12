@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Play } from 'lucide-react';
+import { ChevronDown, ChevronUp, Play } from 'lucide-react';
 import { getCharacterColor, StoryboardPanel } from '../types';
 import { WorkingSectionRange } from './ScriptModeView';
 
@@ -77,6 +77,111 @@ function normalizeCharacterName(raw?: string): string | null {
   return cleaned;
 }
 
+const NON_PROP_UPPERCASE = new Set([
+  'OVER BLACK',
+  'FADE IN',
+  'FADE OUT',
+  'CUT TO',
+  'CUT TO BLACK',
+  'CUT TO TITLES',
+  'SMASH CUT TO',
+  'BACK TO',
+  'JUMP TO',
+  'ZOOM OUT',
+  'ZOOM IN',
+  'WIDEN',
+  'CLOSE ON',
+  'ON',
+  'PAN UP',
+  'PAN DOWN',
+  'RACK FOCUS',
+  'POV',
+  'SFX',
+  'VFX',
+  'VO',
+  'OS',
+  'OC',
+  'CONT',
+  'CHYRON',
+  'NOTE',
+  'QUICK NOTE',
+  'PRE-LAP',
+  'UPCUT',
+  'OUTSIDE',
+  'INSIDE',
+  'MEANWHILE',
+  'LATER',
+  'THEN',
+  'AND THEN',
+  'REVEAL',
+  'FLY IN',
+  'WE HEAR',
+  'WE TRACK WITH',
+  'FLASH TO',
+  'END OF EPISODE',
+  'THE',
+  'AND',
+  'BUT',
+  'ALL',
+  'NOT',
+  'NOW',
+  'ONE',
+  'TWO',
+  'THREE',
+  'FOUR',
+  'FIVE',
+  'SIX',
+  'HERO SHOT REVEAL',
+  'TIME PASSING MONTAGE',
+  'ILLUSION',
+]);
+
+/**
+ * Extracts ALL-CAPS prop/vehicle/FX callouts mentioned in screenplay action lines,
+ * filtering out camera directions, transitions, character names, and location names.
+ */
+function extractMentionedProps(
+  panels: StoryboardPanel[],
+  knownCharacters: Set<string>,
+  knownLocations: Set<string>
+): string[] {
+  const counts = new Map<string, number>();
+  const re = /\b([A-Z][A-Z0-9'’-]*(?:\s+[A-Z][A-Z0-9'’-]*){0,3})\b/g;
+
+  for (const p of panels) {
+    if (p.scriptType !== 'action' || !p.text) continue;
+    let m: RegExpExecArray | null;
+    re.lastIndex = 0;
+    while ((m = re.exec(p.text)) !== null) {
+      const phrase = m[1].replace(/^[-'’]+|[-'’]+$/g, '').trim();
+      if (phrase.length < 3) continue;
+      if (/^\d+$/.test(phrase)) continue;
+      if (NON_PROP_UPPERCASE.has(phrase)) continue;
+      if (knownCharacters.has(phrase)) continue;
+      if (knownLocations.has(phrase)) continue;
+      // Skip if every word is a known character or tiny stopword
+      const words = phrase.split(/\s+/);
+      if (words.every((w) => w.length <= 2 || knownCharacters.has(w) || NON_PROP_UPPERCASE.has(w))) {
+        continue;
+      }
+      // Skip single common sound-effect / action verbs in all caps
+      if (
+        words.length === 1 &&
+        /^(BOOM|CRASH|BANG|SNAP|WHOOSH|WHOMP|WHUMP|CLUNK|CHUNK|POW|SCREAM|SCREAMS|SCREAMING|YELLING|DROPS|JUMPS|LEAPS|SLIDES|GRUNTS|BUMPS|YAWNS|STOPS|ROLLS|HONKS|FLICKERS|FLICKERING|VANISH|EXPLODE|EXPLODES|SHATTERS|SLAMS|SWERVES|SOARS|ROARS|SNARLS|SPARKS|BLINKS|HUMS|GLOW|GLOWS|SHIMMERS|PLANESWALKS|ACCELERATES|CORNERS|ERUPTS|SHOOTS|CHOPS|PEEL|GRABS|GRAB|FLOORS|PULLS|PUSHES|TAKES|WEARING|STANDING|FLOATING|CLOSED|OPEN|DARK|BRIGHT|MASSIVE|HUGE|GIANT|DEAD|ALIVE|SAME|NEXT)$/.test(
+          phrase
+        )
+      ) {
+        continue;
+      }
+      counts.set(phrase, (counts.get(phrase) || 0) + 1);
+    }
+  }
+
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([name]) => name);
+}
+
 export const OutlineStoryGraph: React.FC<OutlineStoryGraphProps> = ({
   panels,
   scenes,
@@ -89,6 +194,8 @@ export const OutlineStoryGraph: React.FC<OutlineStoryGraphProps> = ({
 }) => {
   const [showCharacters, setShowCharacters] = useState(true);
   const [showLocations, setShowLocations] = useState(true);
+  const [showStatsBox, setShowStatsBox] = useState(true);
+  const [showPropsList, setShowPropsList] = useState(false);
   const [animRunId, setAnimRunId] = useState(0);
   const [revealProgress, setRevealProgress] = useState(false);
   const [hoveredInfo, setHoveredInfo] = useState<{
@@ -241,6 +348,61 @@ export const OutlineStoryGraph: React.FC<OutlineStoryGraphProps> = ({
     return { locationLanes: lanes, locationColorMap: colorMap, sceneLocationMap: scLoc };
   }, [scenes]);
 
+  // General Episode Scope / Breakdown metrics for the corner summary box
+  const episodeStats = useMemo(() => {
+    const allSpeakers = new Set<string>();
+    const speakerLines = new Map<string, number>();
+    let dialoguePanels = 0;
+    let actionPanels = 0;
+    let drawnPanels = 0;
+
+    for (const p of panels) {
+      if (p.elements.length > 0) drawnPanels++;
+      if (p.scriptType === 'dialogue') {
+        dialoguePanels++;
+        const ch = normalizeCharacterName(p.character);
+        if (ch) {
+          allSpeakers.add(ch);
+          speakerLines.set(ch, (speakerLines.get(ch) || 0) + 1);
+        }
+      } else if (p.scriptType === 'action') {
+        actionPanels++;
+      }
+    }
+
+    const recurringLocations = Array.from(
+      scenes.reduce((map, sc) => {
+        const loc = sceneLocationMap.get(sc.sceneNumber) || '';
+        if (loc) map.set(loc, (map.get(loc) || 0) + 1);
+        return map;
+      }, new Map<string, number>()).values()
+    ).filter((c) => c >= 2).length;
+
+    const uniqueSequences = new Set(
+      scenes.map((s) => s.sequenceCode).filter((c): c is string => Boolean(c))
+    ).size;
+
+    const knownLocs = new Set<string>(Array.from(locationColorMap.keys()));
+    const mentionedProps = extractMentionedProps(panels, allSpeakers, knownLocs);
+
+    const totalBody = Math.max(1, dialoguePanels + actionPanels);
+    const dialoguePct = Math.round((dialoguePanels / totalBody) * 100);
+    const leadCastCount = Array.from(speakerLines.values()).filter((n) => n >= 3).length;
+
+    return {
+      totalCharacters: allSpeakers.size,
+      leadCastCount,
+      totalLocations: locationColorMap.size,
+      recurringLocations,
+      uniqueSequences,
+      mentionedProps,
+      dialoguePct,
+      actionPct: 100 - dialoguePct,
+      drawnPanels,
+      drawnPct: Math.round((drawnPanels / Math.max(1, panels.length)) * 100),
+    };
+  }, [panels, scenes, locationColorMap, sceneLocationMap]);
+
   const toPct = (panelIdx: number) => `${(panelIdx / totalPanels) * 100}%`;
   const widthPct = (startIdx: number, endIdx: number) =>
     `${Math.max(0.35, ((endIdx - startIdx + 1) / totalPanels) * 100)}%`;
@@ -361,6 +523,15 @@ export const OutlineStoryGraph: React.FC<OutlineStoryGraphProps> = ({
       </div>
 
       {/* Main Light-Grey Horizontal Story Graph */}
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          position: 'relative',
+          display: 'flex',
+          flexDirection: 'column',
+        }}
+      >
       <div
         style={{
           flex: 1,
@@ -876,6 +1047,171 @@ export const OutlineStoryGraph: React.FC<OutlineStoryGraphProps> = ({
             <span>P.{approxPages} (End)</span>
           </div>
         </div>
+      </div>
+
+      {/* Floating Episode Breakdown Corner Box (bottom-right above page axis) */}
+      <div
+        style={{
+          position: 'absolute',
+          right: 12,
+          bottom: 32,
+          zIndex: 25,
+          width: showStatsBox ? 236 : 'auto',
+          background: 'rgba(26, 26, 26, 0.94)',
+          border: '1px solid rgba(255,255,255,0.16)',
+          borderRadius: 9,
+          boxShadow: '0 10px 28px rgba(0, 0, 0, 0.48)',
+          color: '#e5e5e5',
+          overflow: 'hidden',
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setShowStatsBox((v) => !v)}
+          style={{
+            width: '100%',
+            background: '#222222',
+            border: 'none',
+            borderBottom: showStatsBox ? '1px solid rgba(255,255,255,0.09)' : 'none',
+            padding: '6px 10px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            cursor: 'pointer',
+            color: '#e5e5e5',
+          }}
+        >
+          <span className="font-script" style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.05em' }}>
+            EPISODE SCOPE
+          </span>
+          {showStatsBox ? <ChevronDown size={12} color="#9a9a9a" /> : <ChevronUp size={12} color="#9a9a9a" />}
+        </button>
+
+        {showStatsBox && (
+          <div style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 7, fontSize: 10.5 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '5px 10px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                <span style={{ fontSize: 9, color: '#8a8a8a', textTransform: 'uppercase' }}>Characters</span>
+                <span className="font-script" style={{ fontWeight: 700, fontSize: 12, color: '#f0f0f0' }}>
+                  {episodeStats.totalCharacters}{' '}
+                  <span style={{ fontSize: 9.5, fontWeight: 400, color: '#9a9a9a' }}>
+                    ({episodeStats.leadCastCount} lead)
+                  </span>
+                </span>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                <span style={{ fontSize: 9, color: '#8a8a8a', textTransform: 'uppercase' }}>Locations</span>
+                <span className="font-script" style={{ fontWeight: 700, fontSize: 12, color: '#f0f0f0' }}>
+                  {episodeStats.totalLocations}{' '}
+                  <span style={{ fontSize: 9.5, fontWeight: 400, color: '#9a9a9a' }}>
+                    ({episodeStats.recurringLocations} recur)
+                  </span>
+                </span>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                <span style={{ fontSize: 9, color: '#8a8a8a', textTransform: 'uppercase' }}>Scenes / Seq</span>
+                <span className="font-script" style={{ fontWeight: 700, fontSize: 12, color: '#f0f0f0' }}>
+                  {scenes.length}{' '}
+                  <span style={{ fontSize: 9.5, fontWeight: 400, color: '#9a9a9a' }}>
+                    / {episodeStats.uniqueSequences || '—'} seq
+                  </span>
+                </span>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                <span style={{ fontSize: 9, color: '#8a8a8a', textTransform: 'uppercase' }}>Boards Drawn</span>
+                <span className="font-script" style={{ fontWeight: 700, fontSize: 12, color: '#f0f0f0' }}>
+                  {episodeStats.drawnPanels}/{panels.length}{' '}
+                  <span style={{ fontSize: 9.5, fontWeight: 400, color: '#9a9a9a' }}>
+                    ({episodeStats.drawnPct}%)
+                  </span>
+                </span>
+              </div>
+            </div>
+
+            {/* Dialogue vs Action Bar */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 9, color: '#9a9a9a' }}>
+                <span>Dialogue {episodeStats.dialoguePct}%</span>
+                <span>Action {episodeStats.actionPct}%</span>
+              </div>
+              <div
+                style={{
+                  height: 5,
+                  borderRadius: 99,
+                  background: '#3d3d3d',
+                  overflow: 'hidden',
+                  display: 'flex',
+                }}
+              >
+                <div style={{ width: `${episodeStats.dialoguePct}%`, background: '#d4d4d4' }} />
+              </div>
+            </div>
+
+            {/* Props / Callouts Mentioned (clickable to expand list) */}
+            <div style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 6 }}>
+              <button
+                type="button"
+                onClick={() => setShowPropsList((v) => !v)}
+                style={{
+                  width: '100%',
+                  background: 'none',
+                  border: 'none',
+                  padding: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  cursor: 'pointer',
+                  color: '#d4d4d4',
+                  fontSize: 10.5,
+                }}
+              >
+                <span>
+                  Props / Callouts Mentioned:{' '}
+                  <strong className="font-script" style={{ color: '#ffffff' }}>
+                    {episodeStats.mentionedProps.length}
+                  </strong>
+                </span>
+                {showPropsList ? <ChevronUp size={11} color="#9a9a9a" /> : <ChevronDown size={11} color="#9a9a9a" />}
+              </button>
+
+              {showPropsList && (
+                <div
+                  style={{
+                    marginTop: 6,
+                    maxHeight: 120,
+                    overflowY: 'auto',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: 4,
+                  }}
+                >
+                  {episodeStats.mentionedProps.length === 0 ? (
+                    <span style={{ fontSize: 9.5, color: '#7a7a7a' }}>No ALL-CAPS props detected.</span>
+                  ) : (
+                    episodeStats.mentionedProps.slice(0, 60).map((prop) => (
+                      <span
+                        key={prop}
+                        className="font-script"
+                        style={{
+                          fontSize: 9,
+                          padding: '1px 5px',
+                          borderRadius: 4,
+                          background: '#2f2f2f',
+                          border: '1px solid rgba(255,255,255,0.08)',
+                          color: '#d4d4d4',
+                        }}
+                      >
+                        {prop}
+                      </span>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
       </div>
     </div>
   );
