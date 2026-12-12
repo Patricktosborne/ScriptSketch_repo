@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import {
+  ClipboardPaste,
   Copy,
   Crop,
   Download,
   ImagePlus,
+  Lasso,
   LayoutGrid,
   Lightbulb,
   Lock,
@@ -95,6 +97,18 @@ interface TopDownStageViewProps {
 }
 
 type TimelineTrack = 'camera' | 'characters' | 'props';
+
+/** Module-level buffer for copying an entire Scene Set (assets, lights, drawings, refs, crop) across scenes */
+interface CopiedSceneSet {
+  assets: StageAssetInstance[];
+  lights: StageLight[];
+  lightPoses: Record<string, StageLightPose>;
+  mapElements: VectorElement[];
+  walls: StageWall[];
+  referenceImages: StageReferenceImage[];
+  cropBox?: { x: number; y: number; width: number; height: number };
+}
+let copiedSceneSetBuffer: CopiedSceneSet | null = null;
 
 interface ResolvedStagePose {
   camera: StageCameraPose;
@@ -586,6 +600,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const [showLightsMenu, setShowLightsMenu] = useState(false);
   const [hoveredPathCp, setHoveredPathCp] = useState<string | null>(null);
   const [editingCrop, setEditingCrop] = useState(false);
+  const cropHasResizedRef = useRef(false);
+  const [mapSelectLasso, setMapSelectLasso] = useState(false);
+  const [lassoSelectPts, setLassoSelectPts] = useState<{ x: number; y: number }[]>([]);
+  const [hasCopiedSet, setHasCopiedSet] = useState<boolean>(() => Boolean(copiedSceneSetBuffer));
   const [newCharName, setNewCharName] = useState('');
   const [showAddCharMenu, setShowAddCharMenu] = useState(false);
   const [draftElement, setDraftElement] = useState<VectorElement | null>(null);
@@ -692,6 +710,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       if (e.code === 'Space') spaceHeldRef.current = true;
       if (e.key === 'Escape') {
         setEditingCrop(false);
+        setMapSelectLasso(false);
+        setLassoSelectPts([]);
         setSelectedCharId(null);
         setSelectedLightId(null);
         setSelectedRefId(null);
@@ -822,6 +842,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     setSelectedRefId(null);
     setSelectedCharId(null);
     setEditingCrop(false);
+    setMapSelectLasso(false);
+    setLassoSelectPts([]);
     setShowAssetDrawer(false);
     setSnapIndicator(null);
   }, [currentPanel.id]);
@@ -1281,6 +1303,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       | 'asset-resize'
       | 'opening-move'
       | 'wall-extrude'
+      | 'select-lasso'
       | 'stage-pan'
       | 'stage-rotate';
     charId?: string;
@@ -1812,10 +1835,89 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       });
     }
     setEditingCrop(true);
+    cropHasResizedRef.current = false;
+    setMapSelectLasso(false);
     setSelectedCharId(null);
     setSelectedLightId(null);
     setSelectedRefId(null);
     setSelectedAssetId(null);
+  };
+
+  const handleCopySceneSet = () => {
+    const curr = stageLatestRef.current;
+    const lightPoses: Record<string, StageLightPose> = {};
+    for (const l of curr.lights || []) {
+      const p = keyframe.lights?.[l.id] || { x: 0, y: -110, angle: Math.PI / 2 };
+      lightPoses[l.id] = { ...p };
+    }
+    copiedSceneSetBuffer = {
+      assets: JSON.parse(JSON.stringify(curr.assets || [])) as StageAssetInstance[],
+      lights: JSON.parse(JSON.stringify(curr.lights || [])) as StageLight[],
+      lightPoses,
+      mapElements: JSON.parse(JSON.stringify(curr.mapElements || [])) as VectorElement[],
+      walls: JSON.parse(JSON.stringify(curr.walls || [])) as StageWall[],
+      referenceImages: JSON.parse(JSON.stringify(curr.referenceImages || [])) as StageReferenceImage[],
+      cropBox: curr.cropBox ? { ...curr.cropBox } : undefined,
+    };
+    setHasCopiedSet(true);
+    showWallHostHint(
+      `Copied set (${copiedSceneSetBuffer.assets.length} pieces, ${copiedSceneSetBuffer.lights.length} lights)`
+    );
+  };
+
+  const handlePasteSceneSet = () => {
+    if (!copiedSceneSetBuffer) {
+      showWallHostHint('Copy a set first before pasting');
+      return;
+    }
+    pushStageUndo();
+    const curr = stageLatestRef.current;
+    const newAssets: StageAssetInstance[] = copiedSceneSetBuffer.assets.map((a) => ({
+      ...JSON.parse(JSON.stringify(a)),
+      id: uuidv4(),
+      openings: a.openings ? a.openings.map((o) => ({ ...o, id: uuidv4() })) : undefined,
+    }));
+    const newLights: StageLight[] = [];
+    const pastedLightPoses: Record<string, StageLightPose> = { ...(keyframe.lights || {}) };
+    for (const l of copiedSceneSetBuffer.lights) {
+      const newId = `light-${uuidv4().slice(0, 8)}`;
+      newLights.push({ ...JSON.parse(JSON.stringify(l)), id: newId });
+      const origPose = copiedSceneSetBuffer.lightPoses[l.id] || { x: 0, y: -110, angle: Math.PI / 2 };
+      pastedLightPoses[newId] = { ...origPose };
+    }
+    const newMapElements: VectorElement[] = copiedSceneSetBuffer.mapElements.map((el) => ({
+      ...JSON.parse(JSON.stringify(el)),
+      id: uuidv4(),
+    }));
+    const newWalls: StageWall[] = copiedSceneSetBuffer.walls.map((w) => ({
+      ...JSON.parse(JSON.stringify(w)),
+      id: uuidv4(),
+    }));
+    const newRefs: StageReferenceImage[] = copiedSceneSetBuffer.referenceImages.map((r) => ({
+      ...JSON.parse(JSON.stringify(r)),
+      id: `ref-${uuidv4().slice(0, 8)}`,
+    }));
+
+    const nextKf: StageKeyframe = {
+      ...keyframe,
+      lights: pastedLightPoses,
+    };
+
+    onChangeStageData(sceneId, {
+      ...curr,
+      assets: [...(curr.assets || []), ...newAssets],
+      lights: [...(curr.lights || []), ...newLights],
+      mapElements: [...(curr.mapElements || []), ...newMapElements],
+      walls: [...(curr.walls || []), ...newWalls],
+      referenceImages: [...(curr.referenceImages || []), ...newRefs],
+      cropBox: curr.cropBox || (copiedSceneSetBuffer.cropBox ? { ...copiedSceneSetBuffer.cropBox } : undefined),
+      keyframes: {
+        ...curr.keyframes,
+        [currentPanel.id]: nextKf,
+      },
+    });
+    setAssetsLocked(false);
+    showWallHostHint(`Pasted set (${newAssets.length} pieces, ${newLights.length} lights)`);
   };
 
   const handleClearCrop = () => {
@@ -2311,6 +2413,34 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         };
         return;
       }
+      // Clicking outside the crop box dismisses the cropping interface cleanly
+      setEditingCrop(false);
+      cropHasResizedRef.current = false;
+      return;
+    }
+
+    // 0b. Map Select Lasso mode: draw a freehand selection loop around world pieces!
+    if (mapSelectLasso) {
+      setAssetsLocked(false);
+      setSelectedCharId(null);
+      setSelectedLightId(null);
+      setSelectedRefId(null);
+      setSelectedTimelineKey(null);
+      if (!e.shiftKey) setSelectedAssetId(null);
+      setLassoSelectPts([{ x: pt.x, y: pt.y }]);
+      dragRef.current = {
+        kind: 'select-lasso',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPanX: stagePan.x,
+        startPanY: stagePan.y,
+        startRot: stageRotation,
+        startWorldX: pt.x,
+        startWorldY: pt.y,
+        offsetX: 0,
+        offsetY: 0,
+      };
+      return;
     }
 
     // 1. ALWAYS allow grabbing Lights, Camera & Actors FIRST — even when in Pen, Lasso, or Wall tool!
@@ -2617,8 +2747,13 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       }
     }
 
-    // 3. Shared main tool actions on the endless stage (exact drawing plane parity!)
+    // 3. Shared main tool actions on the endless stage (clicking empty space deselects everything!)
     if (tool === 'pan') {
+      setSelectedAssetId(null);
+      setSelectedRefId(null);
+      setSelectedCharId(null);
+      setSelectedLightId(null);
+      setSelectedTimelineKey(null);
       dragRef.current = {
         kind: 'stage-pan',
         startClientX: e.clientX,
@@ -2694,16 +2829,20 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         return;
       }
 
+      setSelectedAssetId(null);
       setSelectedRefId(null);
       setSelectedCharId(null);
       setSelectedLightId(null);
+      setSelectedTimelineKey(null);
       return;
     }
 
     if (tool === 'eraser') {
+      setSelectedAssetId(null);
       setSelectedRefId(null);
       setSelectedCharId(null);
       setSelectedLightId(null);
+      setSelectedTimelineKey(null);
       dragRef.current = {
         kind: 'eraser',
         startClientX: e.clientX,
@@ -2719,9 +2858,11 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     }
 
     if (tool === 'lasso-fill' || tool === 'gradient-lasso') {
+      setSelectedAssetId(null);
       setSelectedRefId(null);
       setSelectedCharId(null);
       setSelectedLightId(null);
+      setSelectedTimelineKey(null);
       dragRef.current = {
         kind: 'lasso',
         startClientX: e.clientX,
@@ -2755,9 +2896,11 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     }
 
     // Default: Pen / Charcoal drawing obeying pressure, pressure curve, min/max size, smoothing & Shift straight lines!
+    setSelectedAssetId(null);
     setSelectedRefId(null);
     setSelectedCharId(null);
     setSelectedLightId(null);
+    setSelectedTimelineKey(null);
     dragRef.current = {
       kind: 'pen',
       startClientX: e.clientX,
@@ -2900,6 +3043,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     }
 
     if (drag.kind === 'crop-resize' && drag.origCrop && drag.cropCorner) {
+      cropHasResizedRef.current = true;
       if (!dragUndoPushedRef.current) {
         pushStageUndo();
         dragUndoPushedRef.current = true;
@@ -2929,6 +3073,18 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           width: right - left,
           height: bottom - top,
         },
+      });
+      return;
+    }
+
+    if (drag.kind === 'select-lasso') {
+      const minStep = 4 / Math.max(0.25, stageZoom);
+      setLassoSelectPts((prev) => {
+        const last = prev[prev.length - 1];
+        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minStep) {
+          return [...prev, { x: pt.x, y: pt.y }];
+        }
+        return prev;
       });
       return;
     }
@@ -3368,6 +3524,36 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     dragRef.current = null;
     setSnapIndicator(null);
 
+    // If user clicked (without dragging) inside the crop box after resizing, dismiss the crop UI
+    if (
+      drag?.kind === 'crop-move' &&
+      cropHasResizedRef.current &&
+      Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) < 5
+    ) {
+      setEditingCrop(false);
+      cropHasResizedRef.current = false;
+    }
+
+    // Finalize Map Select Lasso polygon -> select all enclosed world pieces
+    if (drag?.kind === 'select-lasso') {
+      const poly = lassoSelectPts;
+      setLassoSelectPts([]);
+      if (poly.length >= 3) {
+        const allAssets = stageLatestRef.current.assets || [];
+        const enclosedIds = allAssets
+          .filter((a) => pointInPoly(a.x, a.y, poly))
+          .map((a) => a.id);
+        if (enclosedIds.length > 0) {
+          setSelectedAssetIds((prev) =>
+            e.shiftKey ? Array.from(new Set([...prev, ...enclosedIds])) : enclosedIds
+          );
+        } else if (!e.shiftKey) {
+          setSelectedAssetId(null);
+        }
+      }
+      return;
+    }
+
     // Live wall merging & door/window embedding on release
     if (
       (drag?.kind === 'asset-move' || drag?.kind === 'asset-resize' || drag?.kind === 'wall-extrude') &&
@@ -3777,6 +3963,46 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               </div>
             )}
           </div>
+
+          <button
+            type="button"
+            className={`ss-btn ${mapSelectLasso ? 'ss-btn-active' : ''}`}
+            style={{ fontSize: 10, padding: '2px 7px' }}
+            onClick={() => {
+              setMapSelectLasso((v) => {
+                const next = !v;
+                if (next) {
+                  setAssetsLocked(false);
+                  setEditingCrop(false);
+                }
+                return next;
+              });
+            }}
+            title="Lasso Select world pieces in the Map (hold Shift to add to selection)"
+          >
+            <Lasso size={11} /> Select
+          </button>
+
+          <button
+            type="button"
+            className="ss-btn"
+            style={{ fontSize: 10, padding: '2px 7px' }}
+            onClick={handleCopySceneSet}
+            title="Copy this scene's entire set (walls, furniture, props & lights) to paste into another scene"
+          >
+            <Copy size={11} /> Copy Set
+          </button>
+
+          <button
+            type="button"
+            className={`ss-btn ${hasCopiedSet ? 'ss-btn-active' : ''}`}
+            style={{ fontSize: 10, padding: '2px 7px', opacity: hasCopiedSet ? 1 : 0.45 }}
+            disabled={!hasCopiedSet}
+            onClick={handlePasteSceneSet}
+            title="Paste copied set (including lights) into this scene"
+          >
+            <ClipboardPaste size={11} /> Paste Set
+          </button>
 
           <button
             type="button"
@@ -5302,6 +5528,16 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             {renderCamera(keyframe.camera, false)}
 
             {/* 5b. Live Wall Corner / Door-Window Embed Snap Indicator */}
+            {lassoSelectPts.length >= 2 && (
+              <polygon
+                points={lassoSelectPts.map((p) => `${p.x},${p.y}`).join(' ')}
+                fill="rgba(56, 189, 248, 0.14)"
+                stroke="#38bdf8"
+                strokeWidth={1.6 / Math.max(0.35, stageZoom)}
+                strokeDasharray={`${5 / Math.max(0.35, stageZoom)} ${4 / Math.max(0.35, stageZoom)}`}
+                style={{ pointerEvents: 'none' }}
+              />
+            )}
             {snapIndicator && (
               <g style={{ pointerEvents: 'none' }}>
                 <circle
