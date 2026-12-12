@@ -531,14 +531,18 @@ export const ScriptCompareModal: React.FC<ScriptCompareModalProps> = ({
                         gap: 3,
                         background: isSel
                           ? '#2f2f2f'
-                          : sc.status === 'new'
-                          ? 'rgba(56, 189, 248, 0.08)'
+                          : sc.status === 'new' || sc.status === 'updated'
+                          ? 'rgba(56, 189, 248, 0.18)'
                           : '#202020',
                         border: isSel
                           ? '1px solid rgba(255,255,255,0.4)'
-                          : sc.status === 'new'
-                          ? '1px solid rgba(56, 189, 248, 0.25)'
+                          : sc.status === 'new' || sc.status === 'updated'
+                          ? '1px solid rgba(56, 189, 248, 0.45)'
                           : '1px solid rgba(255,255,255,0.06)',
+                        boxShadow:
+                          sc.status === 'new' || sc.status === 'updated'
+                            ? 'inset 4px 0 0 #38bdf8'
+                            : 'none',
                         opacity: isApproved && !isSel ? 0.58 : 1,
                       }}
                     >
@@ -927,17 +931,18 @@ export const ScriptCompareModal: React.FC<ScriptCompareModalProps> = ({
                             padding: '7px 10px',
                             borderRadius: 6,
                             background: isDropHover
-                              ? 'rgba(56, 189, 248, 0.22)'
+                              ? 'rgba(56, 189, 248, 0.30)'
                               : isBlueLine
-                              ? 'rgba(56, 189, 248, 0.09)'
+                              ? 'rgba(56, 189, 248, 0.18)'
                               : '#222222',
                             border: isDropHover
                               ? '1.5px dashed #38bdf8'
                               : selectedOrphanPanelId
-                              ? '1px dashed rgba(56, 189, 248, 0.35)'
+                              ? '1px dashed rgba(56, 189, 248, 0.45)'
                               : isBlueLine
-                              ? '1px solid rgba(56, 189, 248, 0.26)'
+                              ? '1px solid rgba(56, 189, 248, 0.45)'
                               : '1px solid rgba(255,255,255,0.06)',
+                            boxShadow: isBlueLine ? 'inset 3px 0 0 #38bdf8' : 'none',
                             display: 'flex',
                             alignItems: 'flex-start',
                             justifyContent: 'space-between',

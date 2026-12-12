@@ -44,6 +44,7 @@ interface SceneEntry {
   drawnPanelsInScene: number;
   containsCurrent: boolean;
   isNewScene: boolean;
+  hasSceneUpdates: boolean;
 }
 
 interface OutlineGroup {
@@ -170,6 +171,11 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
           panels[startIdx]?.revisionStatus === 'new' ||
           (endIdx >= startIdx &&
             panels.slice(startIdx, endIdx + 1).every((p) => p.revisionStatus === 'new')),
+        hasSceneUpdates:
+          endIdx >= startIdx &&
+          panels
+            .slice(startIdx, endIdx + 1)
+            .some((p) => p.revisionStatus === 'new' || p.revisionStatus === 'updated'),
       };
     });
   }, [panels, currentIndex]);
@@ -503,11 +509,15 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
           background: isDropTarget
             ? 'rgba(250, 204, 21, 0.16)'
             : isSelected
-            ? 'rgba(56, 189, 248, 0.20)'
+            ? 'rgba(56, 189, 248, 0.28)'
             : scene.isNewScene
             ? scene.containsCurrent
-              ? 'rgba(56, 189, 248, 0.16)'
-              : 'rgba(56, 189, 248, 0.10)'
+              ? 'rgba(56, 189, 248, 0.30)'
+              : 'rgba(56, 189, 248, 0.22)'
+            : scene.hasSceneUpdates
+            ? scene.containsCurrent
+              ? 'rgba(56, 189, 248, 0.22)'
+              : 'rgba(56, 189, 248, 0.15)'
             : scene.containsCurrent
             ? '#2b2b2b'
             : '#1d1d1d',
@@ -516,12 +526,16 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
             : isSelected
             ? '1.5px solid #38bdf8'
             : scene.containsCurrent
-            ? scene.isNewScene
-              ? '1.5px solid rgba(56, 189, 248, 0.55)'
+            ? scene.isNewScene || scene.hasSceneUpdates
+              ? '1.5px solid rgba(56, 189, 248, 0.78)'
               : '1.5px solid rgba(255, 255, 255, 0.42)'
-            : scene.isNewScene
-            ? '1px solid rgba(56, 189, 248, 0.28)'
+            : scene.isNewScene || scene.hasSceneUpdates
+            ? '1px solid rgba(56, 189, 248, 0.45)'
             : '1px solid rgba(255,255,255,0.08)',
+          boxShadow:
+            scene.isNewScene || scene.hasSceneUpdates
+              ? 'inset 4px 0 0 #38bdf8'
+              : 'none',
           textAlign: 'left',
           overflow: 'hidden',
           transition: 'background 120ms ease, border-color 120ms ease, opacity 140ms ease',
@@ -529,14 +543,18 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
         onMouseEnter={(e) => {
           if (!scene.containsCurrent && !isSelected && !isDropTarget) {
             e.currentTarget.style.background = scene.isNewScene
-              ? 'rgba(56, 189, 248, 0.15)'
+              ? 'rgba(56, 189, 248, 0.28)'
+              : scene.hasSceneUpdates
+              ? 'rgba(56, 189, 248, 0.21)'
               : '#252525';
           }
         }}
         onMouseLeave={(e) => {
           if (!scene.containsCurrent && !isSelected && !isDropTarget) {
             e.currentTarget.style.background = scene.isNewScene
-              ? 'rgba(56, 189, 248, 0.10)'
+              ? 'rgba(56, 189, 248, 0.22)'
+              : scene.hasSceneUpdates
+              ? 'rgba(56, 189, 248, 0.15)'
               : '#1d1d1d';
           }
         }}
@@ -825,6 +843,7 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
                 const canMoveUp = firstSceneIdxInAll > 0;
                 const canMoveDown = firstSceneIdxInAll >= 0 && firstSceneIdxInAll < scenes.length - 1;
                 const isRenaming = renamingSeqCode === seqCode;
+                const seqHasChanges = group.scenes.some((s) => s.isNewScene || s.hasSceneUpdates);
 
                 return (
                   <div
@@ -877,9 +896,13 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
                       onClose();
                     }}
                     style={{
+                      position: 'relative',
                       borderRadius: 20,
-                      border: `2px solid ${accent.border}`,
-                      background: accent.bg,
+                      border: seqHasChanges
+                        ? '2px solid rgba(56, 189, 248, 0.65)'
+                        : `2px solid ${accent.border}`,
+                      borderLeft: seqHasChanges ? '6px solid #38bdf8' : `2px solid ${accent.border}`,
+                      background: seqHasChanges ? 'rgba(56, 189, 248, 0.16)' : accent.bg,
                       padding: '10px 12px 12px',
                       display: 'flex',
                       flexDirection: 'column',

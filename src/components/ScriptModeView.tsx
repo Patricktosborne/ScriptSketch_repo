@@ -1149,13 +1149,13 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                             !allBlockUpdated &&
                             (sent.primaryPanel.revisionStatus === 'new' ||
                               sent.primaryPanel.revisionStatus === 'updated')
-                              ? 'rgba(56, 189, 248, 0.14)'
+                              ? 'rgba(56, 189, 248, 0.28)'
                               : undefined,
                           padding:
                             !allBlockUpdated &&
                             (sent.primaryPanel.revisionStatus === 'new' ||
                               sent.primaryPanel.revisionStatus === 'updated')
-                              ? '0 2px'
+                              ? '0 3px'
                               : undefined,
                         }}
                       >
@@ -1179,6 +1179,15 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                 (!prevBlock ||
                   prevBlock.sentences[0].primaryPanel.sequenceCode !== panel.sequenceCode);
               const seqCode = panel.sequenceCode;
+              const seqBannerHasChanges = Boolean(
+                showSequenceBanner &&
+                  seqCode &&
+                  panels.some(
+                    (p) =>
+                      p.sequenceCode === seqCode &&
+                      (p.revisionStatus === 'new' || p.revisionStatus === 'updated')
+                  )
+              );
               const isDropTargetBlock = dropBlockPanelIdx === idx && draggingSeqCode !== null;
               const hasRevisionUpdate = block.allPanels.some(
                 (ap) => ap.panel.revisionStatus === 'new' || ap.panel.revisionStatus === 'updated'
@@ -1219,7 +1228,14 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                         flexDirection: 'column',
                         gap: 6,
                         padding: '10px 44px 4px 18px',
-                        background: inWorkingSection ? '#262626' : '#181818',
+                        background: seqBannerHasChanges
+                          ? inWorkingSection
+                            ? 'rgba(56, 189, 248, 0.22)'
+                            : 'rgba(56, 189, 248, 0.14)'
+                          : inWorkingSection
+                          ? '#262626'
+                          : '#181818',
+                        boxShadow: seqBannerHasChanges ? 'inset 4px 0 0 #38bdf8' : 'none',
                       }}
                       title={`SEQ ${seqCode} — Double-click to set as active Working Area • Hover for move/rename tools`}
                     >
@@ -1444,15 +1460,15 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                     background: isDropTargetBlock
                       ? 'rgba(250, 204, 21, 0.14)'
                       : isBlockSelected
-                      ? 'rgba(56, 189, 248, 0.18)'
+                      ? 'rgba(56, 189, 248, 0.28)'
                       : allBlockUpdated
+                      ? inWorkingSection
+                        ? 'rgba(56, 189, 248, 0.22)'
+                        : 'rgba(56, 189, 248, 0.14)'
+                      : hasRevisionUpdate
                       ? inWorkingSection
                         ? 'rgba(56, 189, 248, 0.10)'
                         : 'rgba(56, 189, 248, 0.06)'
-                      : hasRevisionUpdate
-                      ? inWorkingSection
-                        ? 'rgba(56, 189, 248, 0.04)'
-                        : 'rgba(56, 189, 248, 0.025)'
                       : inWorkingSection
                       ? '#262626'
                       : '#181818',
@@ -1460,7 +1476,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                     boxShadow: isBlockSelected
                       ? 'inset 3px 0 0 #38bdf8'
                       : hasRevisionUpdate
-                      ? 'inset 2px 0 0 rgba(56, 189, 248, 0.45)'
+                      ? 'inset 4px 0 0 #38bdf8'
                       : 'none',
                     opacity: inWorkingSection || isBlockSelected ? 1 : 0.55,
                     transition: 'background 140ms ease, opacity 140ms ease',
