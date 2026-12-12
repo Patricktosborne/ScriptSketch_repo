@@ -487,6 +487,8 @@ export interface StageWallOpening {
   offset: number;
   /** Opening width in world units (e.g. 48 for door, 64 for window) */
   width: number;
+  /** Door swing orientation cycle: 0=left/+Y, 1=right/+Y, 2=left/-Y, 3=right/-Y */
+  flipState?: 0 | 1 | 2 | 3;
 }
 
 export interface StageAssetInstance {

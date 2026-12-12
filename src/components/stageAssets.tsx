@@ -247,20 +247,29 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
           ctx.lineTo(e, 0);
           ctx.stroke();
         } else {
-          // Embedded architectural door leaf + 90° swing arc
+          // Embedded architectural door leaf + 90° swing arc (4-state flipState: 0=L/+Y, 1=R/+Y, 2=L/-Y, 3=R/-Y)
           const leafLen = Math.max(18, ow - 2);
+          const flip = op.flipState ?? 0;
+          const isRight = flip === 1 || flip === 3;
+          const isBack = flip === 2 || flip === 3;
+          const hingeX = isRight ? e : s;
+          const leafEndY = isBack ? -leafLen : leafLen;
+          const arcStart =
+            flip === 0 ? 0 : flip === 1 ? Math.PI / 2 : flip === 2 ? -Math.PI / 2 : Math.PI;
+          const arcEnd = arcStart + Math.PI / 2;
+
           ctx.strokeStyle = STROKE_MAIN;
           ctx.lineWidth = 2.2;
           ctx.beginPath();
-          ctx.moveTo(s, 0);
-          ctx.lineTo(s, leafLen);
+          ctx.moveTo(hingeX, 0);
+          ctx.lineTo(hingeX, leafEndY);
           ctx.stroke();
           ctx.save();
           ctx.strokeStyle = STROKE_DETAIL;
           ctx.lineWidth = 1.1;
           ctx.setLineDash([4, 3]);
           ctx.beginPath();
-          ctx.arc(s, 0, leafLen, Math.PI / 2, 0, true);
+          ctx.arc(hingeX, 0, leafLen, arcStart, arcEnd, false);
           ctx.stroke();
           ctx.restore();
         }

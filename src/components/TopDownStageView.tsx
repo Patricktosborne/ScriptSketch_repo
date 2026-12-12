@@ -4755,6 +4755,17 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                           strokeWidth={1.1 * invZ}
                           strokeDasharray={`${3 * invZ} ${2 * invZ}`}
                           style={{ cursor: 'ew-resize' }}
+                          onDoubleClick={(e) => {
+                            if (op.kind !== 'door') return;
+                            e.stopPropagation();
+                            pushStageUndo();
+                            const nextFlip = (((op.flipState ?? 0) + 1) % 4) as 0 | 1 | 2 | 3;
+                            handleUpdateAsset(asset.id, {
+                              openings: (asset.openings || []).map((o) =>
+                                o.id === op.id ? { ...o, flipState: nextFlip } : o
+                              ),
+                            });
+                          }}
                           onPointerDown={(e) => {
                             if (e.button !== 0 || spaceHeldRef.current) return;
                             e.stopPropagation();
@@ -4780,7 +4791,11 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                             };
                           }}
                         >
-                          <title>Drag to slide {op.kind} along wall</title>
+                          <title>
+                            {op.kind === 'door'
+                              ? 'Drag to slide door along wall · Double-click to flip swing'
+                              : 'Drag to slide window along wall'}
+                          </title>
                         </rect>
                       ))}
                     {isSinglePrimary && (
