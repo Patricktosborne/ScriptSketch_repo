@@ -6116,6 +6116,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           panels={project.panels}
           currentIndex={safeIndex}
           workingSection={workingSection}
+          characterColors={project.characterColors}
           onSetWorkingSection={(range) => {
             setWorkingSection(range);
             if (range) {

@@ -15,11 +15,13 @@ import {
 import { StoryboardPanel } from '../types';
 import { formatSequenceCode } from '../parsers/screenplayParser';
 import { WorkingSectionRange } from './ScriptModeView';
+import { OutlineStoryGraph } from './OutlineStoryGraph';
 
 interface OutlineViewProps {
   panels: StoryboardPanel[];
   currentIndex: number;
   workingSection: WorkingSectionRange | null;
+  characterColors?: Record<string, string>;
   onSetWorkingSection: (range: WorkingSectionRange | null) => void;
   onJumpToPanel: (index: number) => void;
   onAssignSequence: (sceneStartIndices: number[], sequenceCode: string | undefined) => void;
@@ -88,6 +90,7 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
   panels,
   currentIndex,
   workingSection,
+  characterColors = {},
   onSetWorkingSection,
   onJumpToPanel,
   onAssignSequence,
@@ -96,6 +99,7 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
   onClose,
 }) => {
   const [query, setQuery] = useState('');
+  const [outlineSubView, setOutlineSubView] = useState<'list' | 'graph'>('list');
   const [selectedSceneStarts, setSelectedSceneStarts] = useState<Set<number>>(new Set());
   const [lastSelectedIdx, setLastSelectedIdx] = useState<number | null>(null);
   const workAreaAnchorRef = useRef<{ startIndex: number; endIndex: number } | null>(null);
@@ -711,6 +715,27 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
       >
         <div style={{ fontSize: 12, fontWeight: 700, color: '#e5e5e5' }}>Outline Tools</div>
 
+        {/* Sub-view Switcher: Outline List vs Episode Story Graph */}
+        <div style={{ display: 'flex', gap: 4 }}>
+          <button
+            type="button"
+            className={`ss-btn ${outlineSubView === 'list' ? 'ss-btn-active' : ''}`}
+            style={{ flex: 1, justifyContent: 'center', fontSize: 11, padding: '4px 6px' }}
+            onClick={() => setOutlineSubView('list')}
+          >
+            Scenes
+          </button>
+          <button
+            type="button"
+            className={`ss-btn ${outlineSubView === 'graph' ? 'ss-btn-active' : ''}`}
+            style={{ flex: 1, justifyContent: 'center', fontSize: 11, padding: '4px 6px' }}
+            onClick={() => setOutlineSubView('graph')}
+            title="Horizontal episode graph showing characters and recurring locations over time"
+          >
+            Story Graph
+          </button>
+        </div>
+
         <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
           <Search
             size={12}
@@ -808,7 +833,19 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
         </div>
       </div>
 
-      {/* CENTER: Outline Scene & Sequence Bubble List */}
+      {/* CENTER: Outline Scene & Sequence Bubble List OR Horizontal Episode Story Graph */}
+      {outlineSubView === 'graph' ? (
+        <OutlineStoryGraph
+          panels={panels}
+          scenes={scenes}
+          currentIndex={currentIndex}
+          workingSection={workingSection}
+          characterColors={characterColors}
+          onSetWorkingSection={onSetWorkingSection}
+          onJumpToPanel={onJumpToPanel}
+          onClose={onClose}
+        />
+      ) : (
       <div
         style={{
           flex: 1,
@@ -1163,6 +1200,7 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* RIGHT-SIDE RAIL — IDENTICAL IN LOOK AND OPERATION TO SCRIPT MODE!
           Dual-stripe colored bar (Left = Sequences, Right = Scenes), draggable Working Section handles,
