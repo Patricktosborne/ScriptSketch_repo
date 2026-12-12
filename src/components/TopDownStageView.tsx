@@ -34,6 +34,7 @@ import {
   StageMapStroke,
   StageReferenceImage,
   StageWall,
+  StageWallOpening,
   StoryboardPanel,
   ToolType,
   VectorElement,
@@ -52,8 +53,11 @@ import { computeActorLighting, renderStageLighting } from './stageLighting';
 import {
   DP_LIGHT_PRESETS,
   DpLightPreset,
+  findWallEmbedTarget,
   getAssetDimensions,
   getStageAssetDef,
+  mergeCollinearWalls,
+  snapWallToNeighbors,
   StageAssetDef,
 } from './stageAssets';
 import { StageAssetDrawer } from './StageAssetDrawer';
@@ -589,6 +593,11 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const [showAssetDrawer, setShowAssetDrawer] = useState(false);
   const [assetsLocked, setAssetsLocked] = useState(false);
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
+  const [snapIndicator, setSnapIndicator] = useState<{
+    x: number;
+    y: number;
+    kind: 'corner' | 'embed';
+  } | null>(null);
   const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
   const [selectedLightId, setSelectedLightId] = useState<string | null>(null);
   const [selectedTimelineKey, setSelectedTimelineKey] = useState<{
@@ -776,6 +785,17 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       }
     };
   }, [animateTimelineScrollTo]);
+
+  // Auto-clear transient editing UI when flipping through panels so only characters, camera & light points remain
+  useEffect(() => {
+    setSelectedAssetId(null);
+    setSelectedLightId(null);
+    setSelectedRefId(null);
+    setSelectedCharId(null);
+    setEditingCrop(false);
+    setShowAssetDrawer(false);
+    setSnapIndicator(null);
+  }, [currentPanel.id]);
 
   // Auto-smooth-scroll the Map Mini Timeline to keep the current panel centered
   useEffect(() => {
@@ -971,7 +991,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       ctx.save();
       ctx.translate(asset.x, asset.y);
       ctx.rotate(asset.angle);
-      def.renderCanvas(ctx, w, h);
+      def.renderCanvas(ctx, w, h, asset);
       ctx.restore();
     }
 
@@ -1210,7 +1230,36 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     const curr = stageLatestRef.current;
     const cx = worldX ?? Math.round(-stagePan.x / Math.max(0.2, stageZoom));
     const cy = worldY ?? Math.round(-stagePan.y / Math.max(0.2, stageZoom));
-    const newAsset: StageAssetInstance = {
+    const existingAssets = curr.assets || [];
+
+    // Dragging a Door or Window onto an existing Straight Wall embeds it directly into that wall!
+    if ((def.type === 'wall-door' || def.type === 'wall-window') && worldX !== undefined && worldY !== undefined) {
+      const target = findWallEmbedTarget(existingAssets, cx, cy);
+      if (target) {
+        const openingKind: 'door' | 'window' = def.type === 'wall-door' ? 'door' : 'window';
+        const newOpening: StageWallOpening = {
+          id: uuidv4(),
+          kind: openingKind,
+          offset: target.offset,
+          width: openingKind === 'door' ? 50 : 68,
+        };
+        onChangeStageData(sceneId, {
+          ...curr,
+          assets: existingAssets.map((a) =>
+            a.id === target.wall.id ? { ...a, openings: [...(a.openings || []), newOpening] } : a
+          ),
+        });
+        setAssetsLocked(false);
+        setSelectedAssetId(target.wall.id);
+        setSelectedCharId(null);
+        setSelectedLightId(null);
+        setSelectedRefId(null);
+        setEditingCrop(false);
+        return;
+      }
+    }
+
+    let newAsset: StageAssetInstance = {
       id: uuidv4(),
       assetType: def.type,
       x: Math.round(cx),
@@ -1222,12 +1271,25 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       height: def.defaultHeight,
       castShadow: true,
     };
+
+    let nextAssets = [...existingAssets, newAsset];
+    let finalSelId = newAsset.id;
+
+    // Snap & merge newly dropped straight walls against neighbor wall corners
+    if (def.type === 'wall-straight') {
+      const snapped = snapWallToNeighbors(newAsset, existingAssets, 20);
+      newAsset = { ...newAsset, x: snapped.x, y: snapped.y, w: snapped.w, angle: snapped.angle };
+      const merged = mergeCollinearWalls(newAsset.id, [...existingAssets, newAsset]);
+      nextAssets = merged.assets;
+      finalSelId = merged.mergedId;
+    }
+
     onChangeStageData(sceneId, {
       ...curr,
-      assets: [...(curr.assets || []), newAsset],
+      assets: nextAssets,
     });
     setAssetsLocked(false);
-    setSelectedAssetId(newAsset.id);
+    setSelectedAssetId(finalSelId);
     setSelectedCharId(null);
     setSelectedLightId(null);
     setSelectedRefId(null);
@@ -1619,7 +1681,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       ctx.save();
       ctx.translate(asset.x, asset.y);
       ctx.rotate(asset.angle);
-      def.renderCanvas(ctx, w, h);
+      def.renderCanvas(ctx, w, h, asset);
       ctx.restore();
     }
     if (offsetEls.length > 0) drawVectorElements(ctx, offsetEls);
@@ -2725,10 +2787,24 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         pushStageUndo();
         dragUndoPushedRef.current = true;
       }
-      handleUpdateAsset(drag.assetId, {
-        x: Math.round(pt.x - drag.offsetX),
-        y: Math.round(pt.y - drag.offsetY),
-      });
+      const allAssets = stageLatestRef.current.assets || [];
+      const moving = allAssets.find((a) => a.id === drag.assetId);
+      let nextX = Math.round(pt.x - drag.offsetX);
+      let nextY = Math.round(pt.y - drag.offsetY);
+
+      if (moving?.assetType === 'wall-straight') {
+        const snapped = snapWallToNeighbors({ ...moving, x: nextX, y: nextY }, allAssets, 18);
+        nextX = snapped.x;
+        nextY = snapped.y;
+        setSnapIndicator(snapped.snappedPt ? { x: snapped.snappedPt.x, y: snapped.snappedPt.y, kind: 'corner' } : null);
+      } else if (moving?.assetType === 'wall-door' || moving?.assetType === 'wall-window') {
+        const target = findWallEmbedTarget(allAssets, nextX, nextY, moving.id);
+        setSnapIndicator(target ? { x: target.worldSnapX, y: target.worldSnapY, kind: 'embed' } : null);
+      } else {
+        setSnapIndicator(null);
+      }
+
+      handleUpdateAsset(drag.assetId, { x: nextX, y: nextY });
       return;
     }
     if (drag.kind === 'asset-rotate' && drag.assetId) {
@@ -2795,9 +2871,33 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         shiftLocalY = (nextH - drag.origH) * 0.5;
       }
 
-      const nextX = Math.round(drag.origAssetX + shiftLocalX * cos - shiftLocalY * sin);
-      const nextY = Math.round(drag.origAssetY + shiftLocalX * sin + shiftLocalY * cos);
-      handleUpdateAsset(drag.assetId, { w: nextW, h: nextH, x: nextX, y: nextY, scale: 1 });
+      let nextX = Math.round(drag.origAssetX + shiftLocalX * cos - shiftLocalY * sin);
+      let nextY = Math.round(drag.origAssetY + shiftLocalX * sin + shiftLocalY * cos);
+      let nextAngle = drag.origAssetAngle;
+
+      // Live corner / T-junction snapping when extending a straight wall endpoint
+      if (aObj.assetType === 'wall-straight' && (drag.assetHandle === 'e' || drag.assetHandle === 'w')) {
+        const fixedEnd: 'a' | 'b' = drag.assetHandle === 'e' ? 'a' : 'b';
+        const candidate: StageAssetInstance = {
+          ...aObj,
+          w: nextW,
+          h: nextH,
+          x: nextX,
+          y: nextY,
+          angle: nextAngle,
+          scale: 1,
+        };
+        const snapped = snapWallToNeighbors(candidate, stageLatestRef.current.assets || [], 18, fixedEnd);
+        nextX = snapped.x;
+        nextY = snapped.y;
+        nextW = snapped.w;
+        nextAngle = snapped.angle;
+        setSnapIndicator(snapped.snappedPt ? { x: snapped.snappedPt.x, y: snapped.snappedPt.y, kind: 'corner' } : null);
+      } else {
+        setSnapIndicator(null);
+      }
+
+      handleUpdateAsset(drag.assetId, { w: nextW, h: nextH, x: nextX, y: nextY, angle: nextAngle, scale: 1 });
       return;
     }
 
@@ -2962,6 +3062,41 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     }
     const drag = dragRef.current;
     dragRef.current = null;
+    setSnapIndicator(null);
+
+    // Live wall merging & door/window embedding on release
+    if ((drag?.kind === 'asset-move' || drag?.kind === 'asset-resize') && drag.assetId) {
+      const curr = stageLatestRef.current;
+      const allAssets = curr.assets || [];
+      const moved = allAssets.find((a) => a.id === drag.assetId);
+      if (moved?.assetType === 'wall-straight') {
+        const merged = mergeCollinearWalls(moved.id, allAssets);
+        if (merged.didMerge) {
+          onChangeStageData(sceneId, { ...curr, assets: merged.assets });
+          setSelectedAssetId(merged.mergedId);
+        }
+      } else if (moved && (moved.assetType === 'wall-door' || moved.assetType === 'wall-window')) {
+        const target = findWallEmbedTarget(allAssets, moved.x, moved.y, moved.id);
+        if (target) {
+          const openingKind: 'door' | 'window' = moved.assetType === 'wall-door' ? 'door' : 'window';
+          const newOpening: StageWallOpening = {
+            id: uuidv4(),
+            kind: openingKind,
+            offset: target.offset,
+            width: openingKind === 'door' ? 50 : 68,
+          };
+          const nextAssets = allAssets
+            .filter((a) => a.id !== moved.id)
+            .map((a) =>
+              a.id === target.wall.id
+                ? { ...a, openings: [...(a.openings || []), newOpening] }
+                : a
+            );
+          onChangeStageData(sceneId, { ...curr, assets: nextAssets });
+          setSelectedAssetId(target.wall.id);
+        }
+      }
+    }
 
     if ((drag?.kind === 'pen' || drag?.kind === 'lasso') && draftElement) {
       const curr = stageLatestRef.current;
@@ -3962,6 +4097,20 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               >
                 Shadow: {selAsset.castShadow !== false ? 'ON' : 'OFF'}
               </button>
+              {selAsset.openings && selAsset.openings.length > 0 && (
+                <button
+                  type="button"
+                  className="ss-btn"
+                  style={{ fontSize: 10, padding: '2px 7px', color: '#93c5fd' }}
+                  onClick={() => {
+                    pushStageUndo();
+                    handleUpdateAsset(selAsset.id, { openings: undefined });
+                  }}
+                  title="Remove all embedded doors/windows from this wall"
+                >
+                  Clear {selAsset.openings.length} Opening{selAsset.openings.length > 1 ? 's' : ''}
+                </button>
+              )}
               <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
                 <button
                   type="button"
@@ -4146,9 +4295,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                       height={hh * 2 + 8}
                       rx={4}
                       fill="transparent"
-                      stroke={isSel ? '#38bdf8' : 'rgba(255,255,255,0.18)'}
-                      strokeWidth={(isSel ? 1.6 : 0.9) * invZ}
-                      strokeDasharray={isSel ? 'none' : `${4 * invZ} ${3 * invZ}`}
+                      stroke={isSel ? '#38bdf8' : 'none'}
+                      strokeWidth={1.6 * invZ}
                       style={{ cursor: 'move' }}
                       onPointerDown={(e) => {
                         if (e.button !== 0 || spaceHeldRef.current) return;
@@ -4289,17 +4437,19 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                     opacity={r.opacity}
                     preserveAspectRatio="none"
                   />
-                  {/* Subtle center grab indicator (click center of ref image anytime to move it) */}
-                  <circle
-                    cx={0}
-                    cy={0}
-                    r={(isSel ? 6 : 4) / Math.max(0.35, stageZoom)}
-                    fill={isSel ? '#38bdf8' : 'rgba(255,255,255,0.45)'}
-                    stroke="#141414"
-                    strokeWidth={1.2 / Math.max(0.35, stageZoom)}
-                    opacity={isSel ? 0.95 : 0.4}
-                    style={{ cursor: 'move' }}
-                  />
+                  {/* Subtle center grab indicator only when selected (click center of ref image anytime to move it) */}
+                  {isSel && (
+                    <circle
+                      cx={0}
+                      cy={0}
+                      r={6 / Math.max(0.35, stageZoom)}
+                      fill="#38bdf8"
+                      stroke="#141414"
+                      strokeWidth={1.2 / Math.max(0.35, stageZoom)}
+                      opacity={0.95}
+                      style={{ cursor: 'move' }}
+                    />
+                  )}
                   {isSel && (
                     <>
                       <rect
@@ -4588,7 +4738,27 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             {/* 5. Active Camera + Fading Infinite FOV Cone */}
             {renderCamera(keyframe.camera, false)}
 
-            {/* 6. Scene Lights (Point, Cone & Flat Area — always draggable, aim handle when selected) */}
+            {/* 5b. Live Wall Corner / Door-Window Embed Snap Indicator */}
+            {snapIndicator && (
+              <g style={{ pointerEvents: 'none' }}>
+                <circle
+                  cx={snapIndicator.x}
+                  cy={snapIndicator.y}
+                  r={11 / Math.max(0.35, stageZoom)}
+                  fill={snapIndicator.kind === 'embed' ? 'rgba(56, 189, 248, 0.25)' : 'rgba(250, 204, 21, 0.28)'}
+                  stroke={snapIndicator.kind === 'embed' ? '#38bdf8' : '#fde047'}
+                  strokeWidth={1.8 / Math.max(0.35, stageZoom)}
+                />
+                <circle
+                  cx={snapIndicator.x}
+                  cy={snapIndicator.y}
+                  r={3.5 / Math.max(0.35, stageZoom)}
+                  fill={snapIndicator.kind === 'embed' ? '#38bdf8' : '#fde047'}
+                />
+              </g>
+            )}
+
+            {/* 6. Scene Lights (minimal glowing point when unselected; full fixture icon + aim handle when selected) */}
             {(stage.lights || []).map((l) => {
               const pose = keyframe.lights?.[l.id] || { x: 0, y: -110, angle: Math.PI / 2 };
               const isSel = selectedLightId === l.id;
@@ -4596,6 +4766,18 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               const aimX = pose.x + Math.cos(pose.angle) * 56;
               const aimY = pose.y + Math.sin(pose.angle) * 56;
               const areaHalfW = Math.max(5, (l.width ?? 140) * 0.5);
+              if (!isSel) {
+                return (
+                  <g
+                    key={l.id}
+                    transform={`translate(${pose.x}, ${pose.y})`}
+                    style={{ cursor: 'grab' }}
+                  >
+                    <circle r={9} fill={l.color} fillOpacity={0.22} />
+                    <circle r={5.5} fill={l.color} stroke="#141414" strokeWidth={1.3} />
+                  </g>
+                );
+              }
               return (
                 <g key={l.id}>
                   {isSel && (l.kind === 'cone' || l.kind === 'area') && (

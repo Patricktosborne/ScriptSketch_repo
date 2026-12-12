@@ -1,5 +1,5 @@
 import React from 'react';
-import { StageAssetInstance } from '../types';
+import { StageAssetInstance, StageWallOpening } from '../types';
 
 export type StageAssetCategory = 'architecture' | 'furniture' | 'vehicles';
 
@@ -33,14 +33,23 @@ export interface StageAssetDef {
   /** Lock aspect or height? e.g. straight wall only extends width */
   lockDepth?: boolean;
   /** Procedural shadow primitives for exact (w, h) */
-  getShadows: (w: number, h: number) => {
+  getShadows: (
+    w: number,
+    h: number,
+    asset?: StageAssetInstance
+  ) => {
     edges?: StageAssetShadowEdge[];
     circles?: StageAssetShadowCircle[];
   };
   /** Render crisp iconic architectural SVG centered at (0,0) for exact (w, h) at constant stroke weight */
   renderSvg: (w?: number, h?: number) => React.ReactNode;
   /** Render matching Canvas 2D version centered at (0,0) for exact (w, h) at constant stroke weight */
-  renderCanvas: (ctx: CanvasRenderingContext2D, w: number, h: number) => void;
+  renderCanvas: (
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    asset?: StageAssetInstance
+  ) => void;
 }
 
 const FILL_ARCH = '#4a4a4a';
@@ -86,27 +95,52 @@ function drawRoundedRectCanvas(
   ctx.closePath();
 }
 
+/** Compute solid wall intervals along [-w/2, +w/2] after subtracting embedded doors & windows */
+function computeWallSolidSegments(
+  w: number,
+  openings?: StageWallOpening[]
+): { start: number; end: number }[] {
+  const hw = w / 2;
+  if (!openings || openings.length === 0) return [{ start: -hw, end: hw }];
+  const sorted = [...openings]
+    .map((o) => ({
+      s: Math.max(-hw + 6, o.offset - o.width / 2),
+      e: Math.min(hw - 6, o.offset + o.width / 2),
+    }))
+    .filter((o) => o.e > o.s + 4)
+    .sort((a, b) => a.s - b.s);
+
+  const segs: { start: number; end: number }[] = [];
+  let cursor = -hw;
+  for (const op of sorted) {
+    if (op.s > cursor + 1) segs.push({ start: cursor, end: op.s });
+    cursor = Math.max(cursor, op.e);
+  }
+  if (hw > cursor + 1) segs.push({ start: cursor, end: hw });
+  return segs;
+}
+
 /** Shared procedural sofa renderer: dynamically adds cushions as width increases while keeping constant line weight */
 function renderProceduralSofaSvg(w: number, h: number): React.ReactNode {
   const hw = w / 2;
   const hh = h / 2;
-  const armW = Math.min(8, w * 0.18);
-  const backH = Math.min(10, h * 0.28);
-  const innerW = Math.max(12, w - armW * 2);
-  const cushionCount = Math.max(1, Math.round(innerW / 32));
+  const armW = Math.min(10, w * 0.17);
+  const backH = Math.min(13, h * 0.27);
+  const innerW = Math.max(16, w - armW * 2);
+  const cushionCount = Math.max(1, Math.round(innerW / 42));
   const dividers: number[] = [];
   for (let i = 1; i < cushionCount; i++) {
     dividers.push(-hw + armW + (innerW * i) / cushionCount);
   }
   return (
     <g>
-      <rect x={-hw} y={-hh} width={w} height={h} rx={5} fill={FILL_FURN} stroke={STROKE_MAIN} strokeWidth={1.5} />
+      <rect x={-hw} y={-hh} width={w} height={h} rx={6} fill={FILL_FURN} stroke={STROKE_MAIN} strokeWidth={1.6} />
       {dividers.map((x, idx) => (
-        <line key={idx} x1={x} y1={-hh + backH} x2={x} y2={hh} stroke={STROKE_DETAIL} strokeWidth={1.15} />
+        <line key={idx} x1={x} y1={-hh + backH} x2={x} y2={hh} stroke={STROKE_DETAIL} strokeWidth={1.2} />
       ))}
-      <rect x={-hw} y={-hh} width={w} height={backH} rx={3} fill={FILL_FURN_DARK} stroke={STROKE_MAIN} strokeWidth={1.2} />
-      <rect x={-hw} y={-hh + backH - 2} width={armW} height={h - backH + 2} rx={3} fill={FILL_FURN_DARK} stroke={STROKE_MAIN} strokeWidth={1.2} />
-      <rect x={hw - armW} y={-hh + backH - 2} width={armW} height={h - backH + 2} rx={3} fill={FILL_FURN_DARK} stroke={STROKE_MAIN} strokeWidth={1.2} />
+      <rect x={-hw} y={-hh} width={w} height={backH} rx={3.5} fill={FILL_FURN_DARK} stroke={STROKE_MAIN} strokeWidth={1.25} />
+      <rect x={-hw} y={-hh + backH - 2} width={armW} height={h - backH + 2} rx={3.5} fill={FILL_FURN_DARK} stroke={STROKE_MAIN} strokeWidth={1.25} />
+      <rect x={hw - armW} y={-hh + backH - 2} width={armW} height={h - backH + 2} rx={3.5} fill={FILL_FURN_DARK} stroke={STROKE_MAIN} strokeWidth={1.25} />
     </g>
   );
 }
@@ -114,21 +148,21 @@ function renderProceduralSofaSvg(w: number, h: number): React.ReactNode {
 function renderProceduralSofaCanvas(ctx: CanvasRenderingContext2D, w: number, h: number) {
   const hw = w / 2;
   const hh = h / 2;
-  const armW = Math.min(8, w * 0.18);
-  const backH = Math.min(10, h * 0.28);
-  const innerW = Math.max(12, w - armW * 2);
-  const cushionCount = Math.max(1, Math.round(innerW / 32));
+  const armW = Math.min(10, w * 0.17);
+  const backH = Math.min(13, h * 0.27);
+  const innerW = Math.max(16, w - armW * 2);
+  const cushionCount = Math.max(1, Math.round(innerW / 42));
 
   ctx.fillStyle = FILL_FURN;
   ctx.strokeStyle = STROKE_MAIN;
-  ctx.lineWidth = 1.5;
-  drawRoundedRectCanvas(ctx, -hw, -hh, w, h, 5);
+  ctx.lineWidth = 1.6;
+  drawRoundedRectCanvas(ctx, -hw, -hh, w, h, 6);
   ctx.fill();
   ctx.stroke();
 
   // Procedural cushion seams
   ctx.strokeStyle = STROKE_DETAIL;
-  ctx.lineWidth = 1.15;
+  ctx.lineWidth = 1.2;
   for (let i = 1; i < cushionCount; i++) {
     const x = -hw + armW + (innerW * i) / cushionCount;
     ctx.beginPath();
@@ -140,14 +174,14 @@ function renderProceduralSofaCanvas(ctx: CanvasRenderingContext2D, w: number, h:
   // Constant-thickness backrest & armrests
   ctx.fillStyle = FILL_FURN_DARK;
   ctx.strokeStyle = STROKE_MAIN;
-  ctx.lineWidth = 1.2;
-  drawRoundedRectCanvas(ctx, -hw, -hh, w, backH, 3);
+  ctx.lineWidth = 1.25;
+  drawRoundedRectCanvas(ctx, -hw, -hh, w, backH, 3.5);
   ctx.fill();
   ctx.stroke();
-  drawRoundedRectCanvas(ctx, -hw, -hh + backH - 2, armW, h - backH + 2, 3);
+  drawRoundedRectCanvas(ctx, -hw, -hh + backH - 2, armW, h - backH + 2, 3.5);
   ctx.fill();
   ctx.stroke();
-  drawRoundedRectCanvas(ctx, hw - armW, -hh + backH - 2, armW, h - backH + 2, 3);
+  drawRoundedRectCanvas(ctx, hw - armW, -hh + backH - 2, armW, h - backH + 2, 3.5);
   ctx.fill();
   ctx.stroke();
 }
@@ -159,25 +193,74 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
     label: 'Wall',
     category: 'architecture',
     defaultHeight: 0.92,
-    width: 140,
+    width: 180,
     height: 12,
     minWidth: 28,
     minHeight: 10,
     lockDepth: true,
-    getShadows: (w) => ({
-      edges: [{ ax: -w / 2, ay: 0, bx: w / 2, by: 0 }],
+    getShadows: (w, _h, asset) => ({
+      edges: computeWallSolidSegments(w, asset?.openings).map((s) => ({
+        ax: s.start,
+        ay: 0,
+        bx: s.end,
+        by: 0,
+      })),
     }),
-    renderSvg: (w = 140) => (
+    renderSvg: (w = 180) => (
       <g>
         <rect x={-w / 2} y={-5} width={w} height={10} fill={FILL_ARCH} stroke={STROKE_MAIN} strokeWidth={1.6} />
       </g>
     ),
-    renderCanvas: (ctx, w) => {
+    renderCanvas: (ctx, w, _h, asset) => {
+      const segs = computeWallSolidSegments(w, asset?.openings);
       ctx.fillStyle = FILL_ARCH;
       ctx.strokeStyle = STROKE_MAIN;
       ctx.lineWidth = 1.6;
-      ctx.fillRect(-w / 2, -5, w, 10);
-      ctx.strokeRect(-w / 2, -5, w, 10);
+      for (const s of segs) {
+        ctx.fillRect(s.start, -5, s.end - s.start, 10);
+        ctx.strokeRect(s.start, -5, s.end - s.start, 10);
+      }
+      // Corner cap squares at both ends so snapped walls form seamless clean architectural joints!
+      const hw = w / 2;
+      ctx.fillStyle = FILL_ARCH;
+      ctx.fillRect(-hw - 5, -5, 10, 10);
+      ctx.fillRect(hw - 5, -5, 10, 10);
+
+      // Render embedded doors & windows cleanly inside the wall!
+      for (const op of asset?.openings || []) {
+        const s = Math.max(-hw + 6, op.offset - op.width / 2);
+        const e = Math.min(hw - 6, op.offset + op.width / 2);
+        const ow = e - s;
+        if (ow <= 6) continue;
+        if (op.kind === 'window') {
+          ctx.fillStyle = 'rgba(186, 230, 253, 0.35)';
+          ctx.fillRect(s, -3, ow, 6);
+          ctx.strokeStyle = STROKE_MAIN;
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(s, -3, ow, 6);
+          ctx.beginPath();
+          ctx.moveTo(s, 0);
+          ctx.lineTo(e, 0);
+          ctx.stroke();
+        } else {
+          // Embedded architectural door leaf + 90° swing arc
+          const leafLen = Math.max(18, ow - 2);
+          ctx.strokeStyle = STROKE_MAIN;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.moveTo(s, 0);
+          ctx.lineTo(s, leafLen);
+          ctx.stroke();
+          ctx.save();
+          ctx.strokeStyle = STROKE_DETAIL;
+          ctx.lineWidth = 1.1;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.arc(s, 0, leafLen, Math.PI / 2, 0, true);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
     },
   },
   {
@@ -438,18 +521,18 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
     },
   },
 
-  // ==================== FURNITURE (PROCEDURAL HALF-HEIGHT) ====================
+  // ==================== FURNITURE (PROCEDURAL HALF-HEIGHT, CHARACTER-SCALED) ====================
   {
     type: 'sofa-1',
     label: '1-Seat Chair',
     category: 'furniture',
     defaultHeight: 0.4,
-    width: 44,
-    height: 40,
-    minWidth: 32,
-    minHeight: 30,
+    width: 62,
+    height: 54,
+    minWidth: 42,
+    minHeight: 40,
     getShadows: (w, h) => ({ edges: boxShadowEdges(w, h) }),
-    renderSvg: (w = 44, h = 40) => renderProceduralSofaSvg(w, h),
+    renderSvg: (w = 62, h = 54) => renderProceduralSofaSvg(w, h),
     renderCanvas: (ctx, w, h) => renderProceduralSofaCanvas(ctx, w, h),
   },
   {
@@ -457,12 +540,12 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
     label: '2-Seat Sofa',
     category: 'furniture',
     defaultHeight: 0.4,
-    width: 78,
-    height: 40,
-    minWidth: 40,
-    minHeight: 30,
+    width: 106,
+    height: 54,
+    minWidth: 54,
+    minHeight: 40,
     getShadows: (w, h) => ({ edges: boxShadowEdges(w, h) }),
-    renderSvg: (w = 78, h = 40) => renderProceduralSofaSvg(w, h),
+    renderSvg: (w = 106, h = 54) => renderProceduralSofaSvg(w, h),
     renderCanvas: (ctx, w, h) => renderProceduralSofaCanvas(ctx, w, h),
   },
   {
@@ -470,12 +553,12 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
     label: '3-Seat Sofa',
     category: 'furniture',
     defaultHeight: 0.4,
-    width: 112,
-    height: 40,
-    minWidth: 40,
-    minHeight: 30,
+    width: 150,
+    height: 54,
+    minWidth: 54,
+    minHeight: 40,
     getShadows: (w, h) => ({ edges: boxShadowEdges(w, h) }),
-    renderSvg: (w = 112, h = 40) => renderProceduralSofaSvg(w, h),
+    renderSvg: (w = 150, h = 54) => renderProceduralSofaSvg(w, h),
     renderCanvas: (ctx, w, h) => renderProceduralSofaCanvas(ctx, w, h),
   },
   {
@@ -483,14 +566,14 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
     label: 'L-Sectional',
     category: 'furniture',
     defaultHeight: 0.4,
-    width: 116,
-    height: 92,
-    minWidth: 72,
-    minHeight: 68,
+    width: 156,
+    height: 124,
+    minWidth: 96,
+    minHeight: 90,
     getShadows: (w, h) => {
       const hw = w / 2;
       const hh = h / 2;
-      const armDepth = Math.min(40, Math.min(w, h) * 0.48);
+      const armDepth = Math.min(54, Math.min(w, h) * 0.48);
       return {
         edges: [
           { ax: -hw, ay: -hh, bx: hw, by: -hh, nx: 0, ny: -1 },
@@ -502,15 +585,15 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
         ],
       };
     },
-    renderSvg: (w = 116, h = 92) => {
+    renderSvg: (w = 156, h = 124) => {
       const hw = w / 2;
       const hh = h / 2;
-      const d = Math.min(40, Math.min(w, h) * 0.48);
-      const back = 10;
-      const horizLen = Math.max(10, w - d);
-      const vertLen = Math.max(10, h - d);
-      const hCushions = Math.max(1, Math.round(horizLen / 32));
-      const vCushions = Math.max(1, Math.round(vertLen / 32));
+      const d = Math.min(54, Math.min(w, h) * 0.48);
+      const back = 13;
+      const horizLen = Math.max(14, w - d);
+      const vertLen = Math.max(14, h - d);
+      const hCushions = Math.max(1, Math.round(horizLen / 42));
+      const vCushions = Math.max(1, Math.round(vertLen / 42));
       return (
         <g>
           <path
@@ -544,12 +627,12 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
     renderCanvas: (ctx, w, h) => {
       const hw = w / 2;
       const hh = h / 2;
-      const d = Math.min(40, Math.min(w, h) * 0.48);
-      const back = 10;
-      const horizLen = Math.max(10, w - d);
-      const vertLen = Math.max(10, h - d);
-      const hCushions = Math.max(1, Math.round(horizLen / 32));
-      const vCushions = Math.max(1, Math.round(vertLen / 32));
+      const d = Math.min(54, Math.min(w, h) * 0.48);
+      const back = 13;
+      const horizLen = Math.max(14, w - d);
+      const vertLen = Math.max(14, h - d);
+      const hCushions = Math.max(1, Math.round(horizLen / 42));
+      const vCushions = Math.max(1, Math.round(vertLen / 42));
 
       ctx.fillStyle = FILL_FURN;
       ctx.strokeStyle = STROKE_MAIN;
@@ -603,34 +686,34 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
     label: 'TV / Console',
     category: 'furniture',
     defaultHeight: 0.48,
-    width: 90,
-    height: 24,
-    minWidth: 44,
-    minHeight: 16,
+    width: 118,
+    height: 32,
+    minWidth: 56,
+    minHeight: 20,
     getShadows: (w, h) => ({ edges: boxShadowEdges(w, h) }),
-    renderSvg: (w = 90, h = 24) => {
+    renderSvg: (w = 118, h = 32) => {
       const hw = w / 2;
       const hh = h / 2;
-      const tvW = Math.max(24, w * 0.76);
+      const tvW = Math.max(30, w * 0.76);
       return (
         <g>
-          <rect x={-hw} y={-hh} width={w} height={h} rx={2} fill={FILL_FURN_DARK} stroke={STROKE_MAIN} strokeWidth={1.4} />
-          <rect x={-tvW / 2} y={-3} width={tvW} height={6} rx={1.5} fill="#181818" stroke="#0d0d0d" strokeWidth={1} />
-          <rect x={-10} y={3} width={20} height={3.5} fill="#2e2e2e" />
+          <rect x={-hw} y={-hh} width={w} height={h} rx={2.5} fill={FILL_FURN_DARK} stroke={STROKE_MAIN} strokeWidth={1.5} />
+          <rect x={-tvW / 2} y={-3.5} width={tvW} height={7} rx={1.5} fill="#181818" stroke="#0d0d0d" strokeWidth={1} />
+          <rect x={-12} y={3.5} width={24} height={4} fill="#2e2e2e" />
         </g>
       );
     },
     renderCanvas: (ctx, w, h) => {
       const hw = w / 2;
       const hh = h / 2;
-      const tvW = Math.max(24, w * 0.76);
+      const tvW = Math.max(30, w * 0.76);
       ctx.fillStyle = FILL_FURN_DARK;
       ctx.strokeStyle = STROKE_MAIN;
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.5;
       ctx.fillRect(-hw, -hh, w, h);
       ctx.strokeRect(-hw, -hh, w, h);
       ctx.fillStyle = '#181818';
-      ctx.fillRect(-tvW / 2, -3, tvW, 6);
+      ctx.fillRect(-tvW / 2, -3.5, tvW, 7);
     },
   },
   {
@@ -638,58 +721,58 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
     label: 'Table + Seats',
     category: 'furniture',
     defaultHeight: 0.36,
-    width: 112,
-    height: 76,
-    minWidth: 64,
-    minHeight: 54,
+    width: 150,
+    height: 104,
+    minWidth: 86,
+    minHeight: 74,
     getShadows: (w, h) => ({
-      edges: boxShadowEdges(Math.max(36, w - 26), Math.max(28, h - 28)),
+      edges: boxShadowEdges(Math.max(48, w - 34), Math.max(38, h - 38)),
     }),
-    renderSvg: (w = 112, h = 76) => {
-      const tableW = Math.max(36, w - 26);
-      const tableH = Math.max(28, h - 28);
+    renderSvg: (w = 150, h = 104) => {
+      const tableW = Math.max(48, w - 34);
+      const tableH = Math.max(38, h - 38);
       const thw = tableW / 2;
       const thh = tableH / 2;
-      const sideSeats = Math.max(1, Math.round(tableW / 36));
+      const sideSeats = Math.max(1, Math.round(tableW / 48));
       const xs = Array.from({ length: sideSeats }, (_, i) => -thw + (tableW * (i + 0.5)) / sideSeats);
       return (
         <g>
           {xs.map((x, idx) => (
             <React.Fragment key={idx}>
-              <rect x={x - 10} y={-thh - 13} width={20} height={12} rx={3} fill={FILL_FURN_DARK} stroke={STROKE_MAIN} strokeWidth={1.2} />
-              <rect x={x - 10} y={thh + 1} width={20} height={12} rx={3} fill={FILL_FURN_DARK} stroke={STROKE_MAIN} strokeWidth={1.2} />
+              <rect x={x - 13} y={-thh - 17} width={26} height={16} rx={4} fill={FILL_FURN_DARK} stroke={STROKE_MAIN} strokeWidth={1.25} />
+              <rect x={x - 13} y={thh + 1} width={26} height={16} rx={4} fill={FILL_FURN_DARK} stroke={STROKE_MAIN} strokeWidth={1.25} />
             </React.Fragment>
           ))}
-          <rect x={-thw - 13} y={-10} width={12} height={20} rx={3} fill={FILL_FURN_DARK} stroke={STROKE_MAIN} strokeWidth={1.2} />
-          <rect x={-thw} y={-thh} width={tableW} height={tableH} rx={4} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.6} />
+          <rect x={-thw - 17} y={-13} width={16} height={26} rx={4} fill={FILL_FURN_DARK} stroke={STROKE_MAIN} strokeWidth={1.25} />
+          <rect x={-thw} y={-thh} width={tableW} height={tableH} rx={5} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.6} />
         </g>
       );
     },
     renderCanvas: (ctx, w, h) => {
-      const tableW = Math.max(36, w - 26);
-      const tableH = Math.max(28, h - 28);
+      const tableW = Math.max(48, w - 34);
+      const tableH = Math.max(38, h - 38);
       const thw = tableW / 2;
       const thh = tableH / 2;
-      const sideSeats = Math.max(1, Math.round(tableW / 36));
+      const sideSeats = Math.max(1, Math.round(tableW / 48));
 
       ctx.fillStyle = FILL_FURN_DARK;
       ctx.strokeStyle = STROKE_MAIN;
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.25;
       for (let i = 0; i < sideSeats; i++) {
         const x = -thw + (tableW * (i + 0.5)) / sideSeats;
-        drawRoundedRectCanvas(ctx, x - 10, -thh - 13, 20, 12, 3);
+        drawRoundedRectCanvas(ctx, x - 13, -thh - 17, 26, 16, 4);
         ctx.fill();
         ctx.stroke();
-        drawRoundedRectCanvas(ctx, x - 10, thh + 1, 20, 12, 3);
+        drawRoundedRectCanvas(ctx, x - 13, thh + 1, 26, 16, 4);
         ctx.fill();
         ctx.stroke();
       }
-      drawRoundedRectCanvas(ctx, -thw - 13, -10, 12, 20, 3);
+      drawRoundedRectCanvas(ctx, -thw - 17, -13, 16, 26, 4);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = FILL_FURN_LIGHT;
       ctx.lineWidth = 1.6;
-      drawRoundedRectCanvas(ctx, -thw, -thh, tableW, tableH, 4);
+      drawRoundedRectCanvas(ctx, -thw, -thh, tableW, tableH, 5);
       ctx.fill();
       ctx.stroke();
     },
@@ -699,30 +782,30 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
     label: 'Round Table',
     category: 'furniture',
     defaultHeight: 0.36,
-    width: 72,
-    height: 72,
-    minWidth: 44,
-    minHeight: 44,
+    width: 98,
+    height: 98,
+    minWidth: 60,
+    minHeight: 60,
     getShadows: (w, h) => ({
-      circles: [{ cx: 0, cy: 0, r: Math.max(12, Math.min(w, h) / 2 - 14) }],
+      circles: [{ cx: 0, cy: 0, r: Math.max(16, Math.min(w, h) / 2 - 18) }],
     }),
-    renderSvg: (w = 72, h = 72) => {
-      const r = Math.max(12, Math.min(w, h) / 2 - 14);
-      const seats = Math.max(4, Math.min(8, Math.round((2 * Math.PI * r) / 34)));
+    renderSvg: (w = 98, h = 98) => {
+      const r = Math.max(16, Math.min(w, h) / 2 - 18);
+      const seats = Math.max(4, Math.min(8, Math.round((2 * Math.PI * r) / 44)));
       return (
         <g>
           {Array.from({ length: seats }, (_, i) => (i * 360) / seats).map((deg) => (
             <rect
               key={deg}
-              x={-9}
-              y={-r - 12}
-              width={18}
-              height={11}
-              rx={3}
+              x={-12}
+              y={-r - 16}
+              width={24}
+              height={15}
+              rx={4}
               transform={`rotate(${deg})`}
               fill={FILL_FURN_DARK}
               stroke={STROKE_MAIN}
-              strokeWidth={1.2}
+              strokeWidth={1.25}
             />
           ))}
           <circle cx={0} cy={0} r={r} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.6} />
@@ -730,15 +813,15 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
       );
     },
     renderCanvas: (ctx, w, h) => {
-      const r = Math.max(12, Math.min(w, h) / 2 - 14);
-      const seats = Math.max(4, Math.min(8, Math.round((2 * Math.PI * r) / 34)));
+      const r = Math.max(16, Math.min(w, h) / 2 - 18);
+      const seats = Math.max(4, Math.min(8, Math.round((2 * Math.PI * r) / 44)));
       ctx.fillStyle = FILL_FURN_DARK;
       ctx.strokeStyle = STROKE_MAIN;
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.25;
       for (let i = 0; i < seats; i++) {
         ctx.save();
         ctx.rotate((i * Math.PI * 2) / seats);
-        drawRoundedRectCanvas(ctx, -9, -r - 12, 18, 11, 3);
+        drawRoundedRectCanvas(ctx, -12, -r - 16, 24, 15, 4);
         ctx.fill();
         ctx.stroke();
         ctx.restore();
@@ -756,21 +839,21 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
     label: 'Coffee Table',
     category: 'furniture',
     defaultHeight: 0.25,
-    width: 64,
-    height: 34,
-    minWidth: 26,
-    minHeight: 20,
+    width: 86,
+    height: 46,
+    minWidth: 36,
+    minHeight: 26,
     getShadows: (w, h) => ({ edges: boxShadowEdges(w, h) }),
-    renderSvg: (w = 64, h = 34) => (
+    renderSvg: (w = 86, h = 46) => (
       <g>
-        <rect x={-w / 2} y={-h / 2} width={w} height={h} rx={3} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.4} />
+        <rect x={-w / 2} y={-h / 2} width={w} height={h} rx={4} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.4} />
       </g>
     ),
     renderCanvas: (ctx, w, h) => {
       ctx.fillStyle = FILL_FURN_LIGHT;
       ctx.strokeStyle = STROKE_MAIN;
       ctx.lineWidth = 1.4;
-      drawRoundedRectCanvas(ctx, -w / 2, -h / 2, w, h, 3);
+      drawRoundedRectCanvas(ctx, -w / 2, -h / 2, w, h, 4);
       ctx.fill();
       ctx.stroke();
     },
@@ -780,84 +863,84 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
     label: 'Bed',
     category: 'furniture',
     defaultHeight: 0.32,
-    width: 78,
-    height: 98,
-    minWidth: 46,
-    minHeight: 64,
+    width: 106,
+    height: 132,
+    minWidth: 62,
+    minHeight: 84,
     getShadows: (w, h) => ({ edges: boxShadowEdges(w, h) }),
-    renderSvg: (w = 78, h = 98) => {
+    renderSvg: (w = 106, h = 132) => {
       const hw = w / 2;
       const hh = h / 2;
-      const pillowW = Math.max(14, (w - 18) / 2);
+      const pillowW = Math.max(18, (w - 22) / 2);
       return (
         <g>
-          <rect x={-hw} y={-hh} width={w} height={h} rx={4} fill={FILL_FURN} stroke={STROKE_MAIN} strokeWidth={1.5} />
-          <rect x={-hw + 6} y={-hh + 6} width={pillowW} height={17} rx={4} fill={FILL_FURN_LIGHT} stroke={STROKE_DETAIL} strokeWidth={1.1} />
-          <rect x={hw - 6 - pillowW} y={-hh + 6} width={pillowW} height={17} rx={4} fill={FILL_FURN_LIGHT} stroke={STROKE_DETAIL} strokeWidth={1.1} />
-          <line x1={-hw} y1={-hh + 32} x2={hw} y2={-hh + 32} stroke={STROKE_DETAIL} strokeWidth={1.2} />
+          <rect x={-hw} y={-hh} width={w} height={h} rx={5} fill={FILL_FURN} stroke={STROKE_MAIN} strokeWidth={1.5} />
+          <rect x={-hw + 7} y={-hh + 7} width={pillowW} height={22} rx={5} fill={FILL_FURN_LIGHT} stroke={STROKE_DETAIL} strokeWidth={1.15} />
+          <rect x={hw - 7 - pillowW} y={-hh + 7} width={pillowW} height={22} rx={5} fill={FILL_FURN_LIGHT} stroke={STROKE_DETAIL} strokeWidth={1.15} />
+          <line x1={-hw} y1={-hh + 40} x2={hw} y2={-hh + 40} stroke={STROKE_DETAIL} strokeWidth={1.2} />
         </g>
       );
     },
     renderCanvas: (ctx, w, h) => {
       const hw = w / 2;
       const hh = h / 2;
-      const pillowW = Math.max(14, (w - 18) / 2);
+      const pillowW = Math.max(18, (w - 22) / 2);
       ctx.fillStyle = FILL_FURN;
       ctx.strokeStyle = STROKE_MAIN;
       ctx.lineWidth = 1.5;
-      drawRoundedRectCanvas(ctx, -hw, -hh, w, h, 4);
+      drawRoundedRectCanvas(ctx, -hw, -hh, w, h, 5);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = FILL_FURN_LIGHT;
-      ctx.lineWidth = 1.1;
-      drawRoundedRectCanvas(ctx, -hw + 6, -hh + 6, pillowW, 17, 4);
+      ctx.lineWidth = 1.15;
+      drawRoundedRectCanvas(ctx, -hw + 7, -hh + 7, pillowW, 22, 5);
       ctx.fill();
       ctx.stroke();
-      drawRoundedRectCanvas(ctx, hw - 6 - pillowW, -hh + 6, pillowW, 17, 4);
+      drawRoundedRectCanvas(ctx, hw - 7 - pillowW, -hh + 7, pillowW, 22, 5);
       ctx.fill();
       ctx.stroke();
       ctx.beginPath();
-      ctx.moveTo(-hw, -hh + 32);
-      ctx.lineTo(hw, -hh + 32);
+      ctx.moveTo(-hw, -hh + 40);
+      ctx.lineTo(hw, -hh + 40);
       ctx.stroke();
     },
   },
 
-  // ==================== VEHICLES (TOP-DOWN + INTERIOR) ====================
+  // ==================== VEHICLES (TOP-DOWN + INTERIOR, CHARACTER-SCALED) ====================
   {
     type: 'vehicle-car',
     label: 'Car',
     category: 'vehicles',
     defaultHeight: 0.6,
-    width: 118,
-    height: 54,
-    minWidth: 74,
-    minHeight: 38,
+    width: 158,
+    height: 74,
+    minWidth: 96,
+    minHeight: 50,
     getShadows: (w, h) => ({ edges: boxShadowEdges(w - 2, h - 2) }),
-    renderSvg: (w = 118, h = 54) => {
+    renderSvg: (w = 158, h = 74) => {
       const hw = w / 2;
       const hh = h / 2;
       const cabL = -hw * 0.42;
       const cabR = hw * 0.24;
-      const cabH = Math.max(16, h - 16);
+      const cabH = Math.max(22, h - 20);
       return (
         <g>
-          <rect x={-hw} y={-hh} width={w} height={h} rx={14} fill={FILL_VEHICLE} stroke={STROKE_MAIN} strokeWidth={1.8} />
+          <rect x={-hw} y={-hh} width={w} height={h} rx={18} fill={FILL_VEHICLE} stroke={STROKE_MAIN} strokeWidth={1.8} />
           <path
-            d={`M ${cabR} ${-cabH / 2 - 1} L ${cabR + Math.min(16, w * 0.14)} ${-cabH / 2 + 2} L ${cabR + Math.min(16, w * 0.14)} ${cabH / 2 - 2} L ${cabR} ${cabH / 2 + 1} Z`}
+            d={`M ${cabR} ${-cabH / 2 - 1} L ${cabR + Math.min(20, w * 0.14)} ${-cabH / 2 + 2} L ${cabR + Math.min(20, w * 0.14)} ${cabH / 2 - 2} L ${cabR} ${cabH / 2 + 1} Z`}
             fill={FILL_GLASS}
             stroke={STROKE_MAIN}
             strokeWidth={1.2}
           />
           <path
-            d={`M ${cabL - Math.min(12, w * 0.11)} ${-cabH / 2 + 1} L ${cabL} ${-cabH / 2 - 1} L ${cabL} ${cabH / 2 + 1} L ${cabL - Math.min(12, w * 0.11)} ${cabH / 2 - 1} Z`}
+            d={`M ${cabL - Math.min(16, w * 0.11)} ${-cabH / 2 + 1} L ${cabL} ${-cabH / 2 - 1} L ${cabL} ${cabH / 2 + 1} L ${cabL - Math.min(16, w * 0.11)} ${cabH / 2 - 1} Z`}
             fill={FILL_GLASS}
             stroke={STROKE_MAIN}
             strokeWidth={1.2}
           />
-          <rect x={cabL} y={-cabH / 2} width={cabR - cabL} height={cabH} rx={4} fill={FILL_FURN_LIGHT} stroke={STROKE_DETAIL} strokeWidth={1.1} />
-          <rect x={hw - 5} y={-hh + 6} width={4} height={9} rx={1} fill="#e5e5e5" />
-          <rect x={hw - 5} y={hh - 15} width={4} height={9} rx={1} fill="#e5e5e5" />
+          <rect x={cabL} y={-cabH / 2} width={cabR - cabL} height={cabH} rx={5} fill={FILL_FURN_LIGHT} stroke={STROKE_DETAIL} strokeWidth={1.1} />
+          <rect x={hw - 6} y={-hh + 8} width={5} height={11} rx={1.5} fill="#e5e5e5" />
+          <rect x={hw - 6} y={hh - 19} width={5} height={11} rx={1.5} fill="#e5e5e5" />
         </g>
       );
     },
@@ -866,19 +949,19 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
       const hh = h / 2;
       const cabL = -hw * 0.42;
       const cabR = hw * 0.24;
-      const cabH = Math.max(16, h - 16);
+      const cabH = Math.max(22, h - 20);
       ctx.fillStyle = FILL_VEHICLE;
       ctx.strokeStyle = STROKE_MAIN;
       ctx.lineWidth = 1.8;
-      drawRoundedRectCanvas(ctx, -hw, -hh, w, h, 14);
+      drawRoundedRectCanvas(ctx, -hw, -hh, w, h, 18);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = FILL_GLASS;
-      ctx.fillRect(cabR, -cabH / 2, Math.min(16, w * 0.14), cabH);
-      ctx.fillRect(cabL - Math.min(12, w * 0.11), -cabH / 2 + 1, Math.min(12, w * 0.11), cabH - 2);
+      ctx.fillRect(cabR, -cabH / 2, Math.min(20, w * 0.14), cabH);
+      ctx.fillRect(cabL - Math.min(16, w * 0.11), -cabH / 2 + 1, Math.min(16, w * 0.11), cabH - 2);
       ctx.fillStyle = FILL_FURN_LIGHT;
       ctx.lineWidth = 1.1;
-      drawRoundedRectCanvas(ctx, cabL, -cabH / 2, cabR - cabL, cabH, 4);
+      drawRoundedRectCanvas(ctx, cabL, -cabH / 2, cabR - cabL, cabH, 5);
       ctx.fill();
       ctx.stroke();
     },
@@ -888,122 +971,121 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
     label: 'Car (Interior)',
     category: 'vehicles',
     defaultHeight: 0.45,
-    width: 132,
-    height: 62,
-    minWidth: 96,
-    minHeight: 48,
+    width: 178,
+    height: 86,
+    minWidth: 124,
+    minHeight: 66,
     getShadows: (w, h) => ({ edges: boxShadowEdges(w - 2, h - 2) }),
-    renderSvg: (w = 132, h = 62) => {
+    renderSvg: (w = 178, h = 86) => {
       const hw = w / 2;
       const hh = h / 2;
-      const cabinL = -hw + 18;
-      const cabinR = hw - 26;
-      const cabinW = Math.max(46, cabinR - cabinL);
-      const cabinH = Math.max(30, h - 12);
-      const seatH = Math.max(11, cabinH * 0.38);
-      const hasThirdRow = cabinW >= 118;
-      const frontX = cabinR - 28;
-      const rearX = cabinL + 6;
+      const cabinL = -hw + 22;
+      const cabinR = hw - 32;
+      const cabinW = Math.max(64, cabinR - cabinL);
+      const cabinH = Math.max(44, h - 14);
+      const seatH = Math.max(18, cabinH * 0.39);
+      const seatW = 24;
+      const hasThirdRow = cabinW >= 156;
+      const frontX = cabinR - 38;
+      const rearX = cabinL + 8;
       const midX = (frontX + rearX) / 2 - 4;
       return (
         <g>
-          {/* Outer car shell */}
-          <rect x={-hw} y={-hh} width={w} height={h} rx={15} fill={FILL_VEHICLE} stroke={STROKE_MAIN} strokeWidth={1.8} />
-          {/* Open roof cutaway showing interior cabin */}
-          <rect x={cabinL} y={-cabinH / 2} width={cabinW} height={cabinH} rx={6} fill={FILL_INTERIOR} stroke={STROKE_MAIN} strokeWidth={1.4} />
-          {/* Dashboard & steering wheel (driver on top-left in +X forward car) */}
-          <rect x={cabinR - 9} y={-cabinH / 2 + 2} width={8} height={cabinH - 4} rx={2} fill="#363636" stroke={STROKE_MAIN} strokeWidth={1.1} />
-          <circle cx={cabinR - 12} cy={-cabinH * 0.25} r={5} fill="none" stroke="#d4d4d4" strokeWidth={1.6} />
+          <rect x={-hw} y={-hh} width={w} height={h} rx={19} fill={FILL_VEHICLE} stroke={STROKE_MAIN} strokeWidth={1.8} />
+          <rect x={cabinL} y={-cabinH / 2} width={cabinW} height={cabinH} rx={7} fill={FILL_INTERIOR} stroke={STROKE_MAIN} strokeWidth={1.4} />
+          {/* Dashboard & steering wheel */}
+          <rect x={cabinR - 11} y={-cabinH / 2 + 3} width={10} height={cabinH - 6} rx={2.5} fill="#363636" stroke={STROKE_MAIN} strokeWidth={1.1} />
+          <circle cx={cabinR - 16} cy={-cabinH * 0.26} r={7} fill="none" stroke="#d4d4d4" strokeWidth={1.8} />
           {/* Front bucket seats */}
-          <rect x={frontX} y={-cabinH / 2 + 3} width={16} height={seatH} rx={4} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.2} />
-          <rect x={frontX} y={cabinH / 2 - 3 - seatH} width={16} height={seatH} rx={4} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.2} />
+          <rect x={frontX} y={-cabinH / 2 + 4} width={seatW} height={seatH} rx={5} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.3} />
+          <rect x={frontX} y={cabinH / 2 - 4 - seatH} width={seatW} height={seatH} rx={5} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.3} />
           {/* Center console */}
-          <rect x={frontX + 2} y={-3} width={14} height={6} rx={2} fill="#3a3a3a" stroke={STROKE_MAIN} strokeWidth={1} />
-          {/* Optional procedural middle row when extended into SUV/Van */}
+          <rect x={frontX + 3} y={-4} width={18} height={8} rx={2.5} fill="#3a3a3a" stroke={STROKE_MAIN} strokeWidth={1} />
           {hasThirdRow && (
             <>
-              <rect x={midX} y={-cabinH / 2 + 3} width={15} height={seatH} rx={3} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.2} />
-              <rect x={midX} y={cabinH / 2 - 3 - seatH} width={15} height={seatH} rx={3} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.2} />
+              <rect x={midX} y={-cabinH / 2 + 4} width={22} height={seatH} rx={4} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.3} />
+              <rect x={midX} y={cabinH / 2 - 4 - seatH} width={22} height={seatH} rx={4} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.3} />
             </>
           )}
           {/* Rear bench seat (3 cushions) */}
-          <rect x={rearX} y={-cabinH / 2 + 3} width={16} height={cabinH - 6} rx={4} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.2} />
-          <line x1={rearX} y1={-cabinH / 6} x2={rearX + 16} y2={-cabinH / 6} stroke={STROKE_DETAIL} strokeWidth={1} />
-          <line x1={rearX} y1={cabinH / 6} x2={rearX + 16} y2={cabinH / 6} stroke={STROKE_DETAIL} strokeWidth={1} />
+          <rect x={rearX} y={-cabinH / 2 + 4} width={seatW} height={cabinH - 8} rx={5} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.3} />
+          <line x1={rearX} y1={-cabinH / 6} x2={rearX + seatW} y2={-cabinH / 6} stroke={STROKE_DETAIL} strokeWidth={1.1} />
+          <line x1={rearX} y1={cabinH / 6} x2={rearX + seatW} y2={cabinH / 6} stroke={STROKE_DETAIL} strokeWidth={1.1} />
           {/* Headlights */}
-          <rect x={hw - 5} y={-hh + 7} width={4} height={9} rx={1} fill="#e5e5e5" />
-          <rect x={hw - 5} y={hh - 16} width={4} height={9} rx={1} fill="#e5e5e5" />
+          <rect x={hw - 6} y={-hh + 9} width={5} height={11} rx={1.5} fill="#e5e5e5" />
+          <rect x={hw - 6} y={hh - 20} width={5} height={11} rx={1.5} fill="#e5e5e5" />
         </g>
       );
     },
     renderCanvas: (ctx, w, h) => {
       const hw = w / 2;
       const hh = h / 2;
-      const cabinL = -hw + 18;
-      const cabinR = hw - 26;
-      const cabinW = Math.max(46, cabinR - cabinL);
-      const cabinH = Math.max(30, h - 12);
-      const seatH = Math.max(11, cabinH * 0.38);
-      const hasThirdRow = cabinW >= 118;
-      const frontX = cabinR - 28;
-      const rearX = cabinL + 6;
+      const cabinL = -hw + 22;
+      const cabinR = hw - 32;
+      const cabinW = Math.max(64, cabinR - cabinL);
+      const cabinH = Math.max(44, h - 14);
+      const seatH = Math.max(18, cabinH * 0.39);
+      const seatW = 24;
+      const hasThirdRow = cabinW >= 156;
+      const frontX = cabinR - 38;
+      const rearX = cabinL + 8;
       const midX = (frontX + rearX) / 2 - 4;
 
       ctx.fillStyle = FILL_VEHICLE;
       ctx.strokeStyle = STROKE_MAIN;
       ctx.lineWidth = 1.8;
-      drawRoundedRectCanvas(ctx, -hw, -hh, w, h, 15);
+      drawRoundedRectCanvas(ctx, -hw, -hh, w, h, 19);
       ctx.fill();
       ctx.stroke();
 
       ctx.fillStyle = FILL_INTERIOR;
       ctx.lineWidth = 1.4;
-      drawRoundedRectCanvas(ctx, cabinL, -cabinH / 2, cabinW, cabinH, 6);
+      drawRoundedRectCanvas(ctx, cabinL, -cabinH / 2, cabinW, cabinH, 7);
       ctx.fill();
       ctx.stroke();
 
       // Dashboard & steering wheel
       ctx.fillStyle = '#363636';
       ctx.lineWidth = 1.1;
-      ctx.fillRect(cabinR - 9, -cabinH / 2 + 2, 8, cabinH - 4);
-      ctx.strokeRect(cabinR - 9, -cabinH / 2 + 2, 8, cabinH - 4);
+      ctx.fillRect(cabinR - 11, -cabinH / 2 + 3, 10, cabinH - 6);
+      ctx.strokeRect(cabinR - 11, -cabinH / 2 + 3, 10, cabinH - 6);
       ctx.strokeStyle = '#d4d4d4';
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.arc(cabinR - 12, -cabinH * 0.25, 5, 0, Math.PI * 2);
+      ctx.arc(cabinR - 16, -cabinH * 0.26, 7, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Front seats
+      // Front bucket seats
       ctx.fillStyle = FILL_FURN_LIGHT;
       ctx.strokeStyle = STROKE_MAIN;
-      ctx.lineWidth = 1.2;
-      drawRoundedRectCanvas(ctx, frontX, -cabinH / 2 + 3, 16, seatH, 4);
+      ctx.lineWidth = 1.3;
+      drawRoundedRectCanvas(ctx, frontX, -cabinH / 2 + 4, seatW, seatH, 5);
       ctx.fill();
       ctx.stroke();
-      drawRoundedRectCanvas(ctx, frontX, cabinH / 2 - 3 - seatH, 16, seatH, 4);
+      drawRoundedRectCanvas(ctx, frontX, cabinH / 2 - 4 - seatH, seatW, seatH, 5);
       ctx.fill();
       ctx.stroke();
 
       if (hasThirdRow) {
-        drawRoundedRectCanvas(ctx, midX, -cabinH / 2 + 3, 15, seatH, 3);
+        drawRoundedRectCanvas(ctx, midX, -cabinH / 2 + 4, 22, seatH, 4);
         ctx.fill();
         ctx.stroke();
-        drawRoundedRectCanvas(ctx, midX, cabinH / 2 - 3 - seatH, 15, seatH, 3);
+        drawRoundedRectCanvas(ctx, midX, cabinH / 2 - 4 - seatH, 22, seatH, 4);
         ctx.fill();
         ctx.stroke();
       }
 
       // Rear bench
-      drawRoundedRectCanvas(ctx, rearX, -cabinH / 2 + 3, 16, cabinH - 6, 4);
+      drawRoundedRectCanvas(ctx, rearX, -cabinH / 2 + 4, seatW, cabinH - 8, 5);
       ctx.fill();
       ctx.stroke();
       ctx.strokeStyle = STROKE_DETAIL;
-      ctx.lineWidth = 1;
+      ctx.lineWidth = 1.1;
       ctx.beginPath();
       ctx.moveTo(rearX, -cabinH / 6);
-      ctx.lineTo(rearX + 16, -cabinH / 6);
+      ctx.lineTo(rearX + seatW, -cabinH / 6);
       ctx.moveTo(rearX, cabinH / 6);
-      ctx.lineTo(rearX + 16, cabinH / 6);
+      ctx.lineTo(rearX + seatW, cabinH / 6);
       ctx.stroke();
     },
   },
@@ -1012,41 +1094,41 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
     label: 'Truck',
     category: 'vehicles',
     defaultHeight: 0.78,
-    width: 162,
-    height: 64,
-    minWidth: 104,
-    minHeight: 44,
+    width: 214,
+    height: 86,
+    minWidth: 136,
+    minHeight: 58,
     getShadows: (w, h) => ({ edges: boxShadowEdges(w - 2, h - 2) }),
-    renderSvg: (w = 162, h = 64) => {
+    renderSvg: (w = 214, h = 86) => {
       const hw = w / 2;
       const hh = h / 2;
-      const cabW = Math.min(46, w * 0.3);
-      const cargoW = Math.max(40, w - cabW - 4);
+      const cabW = Math.min(60, w * 0.3);
+      const cargoW = Math.max(54, w - cabW - 4);
       return (
         <g>
-          <rect x={-hw} y={-hh} width={cargoW} height={h} rx={3} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.8} />
-          <rect x={-hw + cargoW + 2} y={-hh + 3} width={cabW} height={h - 6} rx={7} fill={FILL_VEHICLE} stroke={STROKE_MAIN} strokeWidth={1.8} />
-          <rect x={hw - 16} y={-hh + 8} width={11} height={h - 16} rx={2} fill={FILL_GLASS} stroke={STROKE_MAIN} strokeWidth={1.2} />
+          <rect x={-hw} y={-hh} width={cargoW} height={h} rx={4} fill={FILL_FURN_LIGHT} stroke={STROKE_MAIN} strokeWidth={1.8} />
+          <rect x={-hw + cargoW + 2} y={-hh + 4} width={cabW} height={h - 8} rx={9} fill={FILL_VEHICLE} stroke={STROKE_MAIN} strokeWidth={1.8} />
+          <rect x={hw - 20} y={-hh + 10} width={14} height={h - 20} rx={2.5} fill={FILL_GLASS} stroke={STROKE_MAIN} strokeWidth={1.2} />
         </g>
       );
     },
     renderCanvas: (ctx, w, h) => {
       const hw = w / 2;
       const hh = h / 2;
-      const cabW = Math.min(46, w * 0.3);
-      const cargoW = Math.max(40, w - cabW - 4);
+      const cabW = Math.min(60, w * 0.3);
+      const cargoW = Math.max(54, w - cabW - 4);
       ctx.fillStyle = FILL_FURN_LIGHT;
       ctx.strokeStyle = STROKE_MAIN;
       ctx.lineWidth = 1.8;
-      drawRoundedRectCanvas(ctx, -hw, -hh, cargoW, h, 3);
+      drawRoundedRectCanvas(ctx, -hw, -hh, cargoW, h, 4);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = FILL_VEHICLE;
-      drawRoundedRectCanvas(ctx, -hw + cargoW + 2, -hh + 3, cabW, h - 6, 7);
+      drawRoundedRectCanvas(ctx, -hw + cargoW + 2, -hh + 4, cabW, h - 8, 9);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = FILL_GLASS;
-      ctx.fillRect(hw - 16, -hh + 8, 11, h - 16);
+      ctx.fillRect(hw - 20, -hh + 10, 14, h - 20);
     },
   },
   {
@@ -1054,20 +1136,20 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
     label: 'Bus',
     category: 'vehicles',
     defaultHeight: 0.85,
-    width: 224,
-    height: 66,
-    minWidth: 130,
-    minHeight: 46,
+    width: 296,
+    height: 88,
+    minWidth: 170,
+    minHeight: 62,
     getShadows: (w, h) => ({ edges: boxShadowEdges(w - 2, h - 2) }),
-    renderSvg: (w = 224, h = 66) => {
+    renderSvg: (w = 296, h = 88) => {
       const hw = w / 2;
       const hh = h / 2;
       return (
         <g>
-          <rect x={-hw} y={-hh} width={w} height={h} rx={9} fill={FILL_VEHICLE} stroke={STROKE_MAIN} strokeWidth={1.8} />
-          <rect x={hw - 16} y={-hh + 6} width={11} height={h - 12} rx={2} fill={FILL_GLASS} stroke={STROKE_MAIN} strokeWidth={1.2} />
-          <rect x={-hw * 0.62} y={-hh * 0.48} width={34} height={h * 0.48} rx={3} fill={FILL_FURN_LIGHT} stroke={STROKE_DETAIL} strokeWidth={1.1} />
-          <rect x={hw * 0.12} y={-hh * 0.48} width={34} height={h * 0.48} rx={3} fill={FILL_FURN_LIGHT} stroke={STROKE_DETAIL} strokeWidth={1.1} />
+          <rect x={-hw} y={-hh} width={w} height={h} rx={11} fill={FILL_VEHICLE} stroke={STROKE_MAIN} strokeWidth={1.8} />
+          <rect x={hw - 20} y={-hh + 8} width={14} height={h - 16} rx={2.5} fill={FILL_GLASS} stroke={STROKE_MAIN} strokeWidth={1.2} />
+          <rect x={-hw * 0.62} y={-hh * 0.48} width={44} height={h * 0.48} rx={4} fill={FILL_FURN_LIGHT} stroke={STROKE_DETAIL} strokeWidth={1.1} />
+          <rect x={hw * 0.12} y={-hh * 0.48} width={44} height={h * 0.48} rx={4} fill={FILL_FURN_LIGHT} stroke={STROKE_DETAIL} strokeWidth={1.1} />
         </g>
       );
     },
@@ -1077,14 +1159,14 @@ export const STAGE_ASSET_CATALOG: StageAssetDef[] = [
       ctx.fillStyle = FILL_VEHICLE;
       ctx.strokeStyle = STROKE_MAIN;
       ctx.lineWidth = 1.8;
-      drawRoundedRectCanvas(ctx, -hw, -hh, w, h, 9);
+      drawRoundedRectCanvas(ctx, -hw, -hh, w, h, 11);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = FILL_GLASS;
-      ctx.fillRect(hw - 16, -hh + 6, 11, h - 12);
+      ctx.fillRect(hw - 20, -hh + 8, 14, h - 16);
       ctx.fillStyle = FILL_FURN_LIGHT;
-      ctx.fillRect(-hw * 0.62, -hh * 0.48, 34, h * 0.48);
-      ctx.fillRect(hw * 0.12, -hh * 0.48, 34, h * 0.48);
+      ctx.fillRect(-hw * 0.62, -hh * 0.48, 44, h * 0.48);
+      ctx.fillRect(hw * 0.12, -hh * 0.48, 44, h * 0.48);
     },
   },
 ];
@@ -1303,7 +1385,7 @@ export function getWorldAssetShadows(asset: StageAssetInstance): {
     return { height: asset.height, edges: [], circles: [] };
   }
   const { w, h } = getAssetDimensions(asset, def);
-  const local = def.getShadows(w, h);
+  const local = def.getShadows(w, h, asset);
   const cos = Math.cos(asset.angle);
   const sin = Math.sin(asset.angle);
 
@@ -1335,4 +1417,243 @@ export function getWorldAssetShadows(asset: StageAssetInstance): {
     edges,
     circles,
   };
+}
+
+// ==================== LIVE ARCHITECTURAL WALL SNAP, MERGE & DOOR/WINDOW EMBEDDING ====================
+
+export function getWallEndpoints(wall: StageAssetInstance): {
+  a: { x: number; y: number };
+  b: { x: number; y: number };
+  ux: number;
+  uy: number;
+  w: number;
+} {
+  const { w } = getAssetDimensions(wall);
+  const ux = Math.cos(wall.angle);
+  const uy = Math.sin(wall.angle);
+  const hw = w * 0.5;
+  return {
+    a: { x: wall.x - ux * hw, y: wall.y - uy * hw },
+    b: { x: wall.x + ux * hw, y: wall.y + uy * hw },
+    ux,
+    uy,
+    w,
+  };
+}
+
+/**
+ * Find the closest `wall-straight` that a dragged door/window at (worldX, worldY) can embed into.
+ */
+export function findWallEmbedTarget(
+  assets: StageAssetInstance[],
+  worldX: number,
+  worldY: number,
+  excludeId?: string,
+  maxPerpDist = 30
+): { wall: StageAssetInstance; offset: number; worldSnapX: number; worldSnapY: number } | null {
+  let best: { wall: StageAssetInstance; offset: number; worldSnapX: number; worldSnapY: number; dist: number } | null = null;
+  for (const a of assets) {
+    if (a.assetType !== 'wall-straight' || a.id === excludeId) continue;
+    const { ux, uy, w } = getWallEndpoints(a);
+    const dx = worldX - a.x;
+    const dy = worldY - a.y;
+    const along = dx * ux + dy * uy;
+    const perp = Math.abs(-dx * uy + dy * ux);
+    const margin = Math.min(20, w * 0.25);
+    if (perp <= maxPerpDist && along >= -w * 0.5 + margin && along <= w * 0.5 - margin) {
+      if (!best || perp < best.dist) {
+        best = {
+          wall: a,
+          offset: Math.round(along),
+          worldSnapX: a.x + ux * along,
+          worldSnapY: a.y + uy * along,
+          dist: perp,
+        };
+      }
+    }
+  }
+  return best ? { wall: best.wall, offset: best.offset, worldSnapX: best.worldSnapX, worldSnapY: best.worldSnapY } : null;
+}
+
+/**
+ * Live corner & T-junction snapping when moving or extending a `wall-straight`.
+ * - If `fixedEnd` is omitted: translates the whole wall so either endpoint snaps to a neighbor wall corner/edge.
+ * - If `fixedEnd` is `'a'` or `'b'`: keeps that endpoint anchored while snapping the moving endpoint (adjusting length & angle).
+ */
+export function snapWallToNeighbors(
+  movingWall: StageAssetInstance,
+  allAssets: StageAssetInstance[],
+  snapDist = 18,
+  fixedEnd?: 'a' | 'b'
+): {
+  x: number;
+  y: number;
+  w: number;
+  angle: number;
+  snappedPt: { x: number; y: number } | null;
+} {
+  const { a, b, w } = getWallEndpoints(movingWall);
+  const others = allAssets.filter((other) => other.assetType === 'wall-straight' && other.id !== movingWall.id);
+  if (others.length === 0) {
+    return { x: movingWall.x, y: movingWall.y, w, angle: movingWall.angle, snappedPt: null };
+  }
+
+  // Collect candidate snap points (endpoints of all other walls)
+  const findNearestTarget = (px: number, py: number): { x: number; y: number; d: number } | null => {
+    let best: { x: number; y: number; d: number } | null = null;
+    for (const o of others) {
+      const ep = getWallEndpoints(o);
+      // Endpoint A & B (highest priority — give tiny bonus so corners prefer endpoints over mid-wall)
+      for (const cand of [ep.a, ep.b]) {
+        const d = Math.hypot(cand.x - px, cand.y - py);
+        if (d <= snapDist && (!best || d < best.d)) {
+          best = { x: cand.x, y: cand.y, d };
+        }
+      }
+      // T-junction projection onto other wall segment
+      const dx = px - o.x;
+      const dy = py - o.y;
+      const along = Math.max(-ep.w * 0.5, Math.min(ep.w * 0.5, dx * ep.ux + dy * ep.uy));
+      const projX = o.x + ep.ux * along;
+      const projY = o.y + ep.uy * along;
+      const dSeg = Math.hypot(projX - px, projY - py);
+      if (dSeg <= snapDist * 0.8 && (!best || dSeg + 3 < best.d)) {
+        best = { x: projX, y: projY, d: dSeg + 3 };
+      }
+    }
+    return best;
+  };
+
+  if (fixedEnd === 'a' || fixedEnd === 'b') {
+    const anchor = fixedEnd === 'a' ? a : b;
+    const moving = fixedEnd === 'a' ? b : a;
+    const hit = findNearestTarget(moving.x, moving.y);
+    if (!hit) {
+      return { x: movingWall.x, y: movingWall.y, w, angle: movingWall.angle, snappedPt: null };
+    }
+    const newA = fixedEnd === 'a' ? anchor : { x: hit.x, y: hit.y };
+    const newB = fixedEnd === 'a' ? { x: hit.x, y: hit.y } : anchor;
+    const newW = Math.max(40, Math.round(Math.hypot(newB.x - newA.x, newB.y - newA.y)));
+    const newAngle = Math.atan2(newB.y - newA.y, newB.x - newA.x);
+    return {
+      x: Math.round((newA.x + newB.x) * 0.5),
+      y: Math.round((newA.y + newB.y) * 0.5),
+      w: newW,
+      angle: newAngle,
+      snappedPt: { x: hit.x, y: hit.y },
+    };
+  }
+
+  // Whole-wall move: snap whichever endpoint is closer to a neighbor corner
+  const hitA = findNearestTarget(a.x, a.y);
+  const hitB = findNearestTarget(b.x, b.y);
+  const chosen =
+    hitA && (!hitB || hitA.d <= hitB.d)
+      ? { src: a, dst: hitA }
+      : hitB
+      ? { src: b, dst: hitB }
+      : null;
+
+  if (!chosen) {
+    return { x: movingWall.x, y: movingWall.y, w, angle: movingWall.angle, snappedPt: null };
+  }
+
+  const dx = chosen.dst.x - chosen.src.x;
+  const dy = chosen.dst.y - chosen.src.y;
+  return {
+    x: Math.round(movingWall.x + dx),
+    y: Math.round(movingWall.y + dy),
+    w,
+    angle: movingWall.angle,
+    snappedPt: { x: chosen.dst.x, y: chosen.dst.y },
+  };
+}
+
+/**
+ * When two collinear `wall-straight` segments meet end-to-end (within 20px and 12°),
+ * merge them into a single continuous wall while preserving all embedded doors & windows.
+ */
+export function mergeCollinearWalls(
+  wallId: string,
+  allAssets: StageAssetInstance[],
+  maxGap = 20,
+  maxAngleDeg = 12
+): { assets: StageAssetInstance[]; mergedId: string; didMerge: boolean } {
+  let list = [...allAssets];
+  let currentId = wallId;
+  let didMerge = false;
+  const minAbsDot = Math.cos((maxAngleDeg * Math.PI) / 180);
+
+  let keepChecking = true;
+  while (keepChecking) {
+    keepChecking = false;
+    const cur = list.find((a) => a.id === currentId);
+    if (!cur || cur.assetType !== 'wall-straight') break;
+    const ep1 = getWallEndpoints(cur);
+
+    for (const other of list) {
+      if (other.id === cur.id || other.assetType !== 'wall-straight') continue;
+      const ep2 = getWallEndpoints(other);
+      const dot = Math.abs(ep1.ux * ep2.ux + ep1.uy * ep2.uy);
+      if (dot < minAbsDot) continue;
+
+      // Check if any pair of endpoints meet within maxGap
+      const pairs = [
+        Math.hypot(ep1.a.x - ep2.a.x, ep1.a.y - ep2.a.y),
+        Math.hypot(ep1.a.x - ep2.b.x, ep1.a.y - ep2.b.y),
+        Math.hypot(ep1.b.x - ep2.a.x, ep1.b.y - ep2.a.y),
+        Math.hypot(ep1.b.x - ep2.b.x, ep1.b.y - ep2.b.y),
+      ];
+      if (Math.min(...pairs) > maxGap) continue;
+
+      // Project all 4 endpoints onto cur's axis to find the combined span
+      const pts = [ep1.a, ep1.b, ep2.a, ep2.b];
+      let minT = Infinity;
+      let maxT = -Infinity;
+      for (const p of pts) {
+        const t = (p.x - cur.x) * ep1.ux + (p.y - cur.y) * ep1.uy;
+        if (t < minT) minT = t;
+        if (t > maxT) maxT = t;
+      }
+      const midT = (minT + maxT) * 0.5;
+      const newX = Math.round(cur.x + ep1.ux * midT);
+      const newY = Math.round(cur.y + ep1.uy * midT);
+      const newW = Math.max(40, Math.round(maxT - minT));
+
+      // Re-project openings from both walls onto the new merged wall center
+      const combinedOpenings = [
+        ...(cur.openings || []).map((op) => {
+          const wx = cur.x + ep1.ux * op.offset;
+          const wy = cur.y + ep1.uy * op.offset;
+          return {
+            ...op,
+            offset: Math.round((wx - newX) * ep1.ux + (wy - newY) * ep1.uy),
+          };
+        }),
+        ...(other.openings || []).map((op) => {
+          const wx = other.x + ep2.ux * op.offset;
+          const wy = other.y + ep2.uy * op.offset;
+          return {
+            ...op,
+            offset: Math.round((wx - newX) * ep1.ux + (wy - newY) * ep1.uy),
+          };
+        }),
+      ];
+
+      const merged: StageAssetInstance = {
+        ...cur,
+        x: newX,
+        y: newY,
+        w: newW,
+        scale: 1,
+        openings: combinedOpenings.length > 0 ? combinedOpenings : undefined,
+      };
+      list = list.filter((a) => a.id !== other.id).map((a) => (a.id === cur.id ? merged : a));
+      didMerge = true;
+      keepChecking = true;
+      break;
+    }
+  }
+
+  return { assets: list, mergedId: currentId, didMerge };
 }

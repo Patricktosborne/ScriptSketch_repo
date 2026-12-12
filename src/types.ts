@@ -480,6 +480,15 @@ export interface StageReferenceImage {
   opacity: number; // 0.15..1
 }
 
+export interface StageWallOpening {
+  id: string;
+  kind: 'door' | 'window';
+  /** Offset along wall local X axis from wall center */
+  offset: number;
+  /** Opening width in world units (e.g. 48 for door, 64 for window) */
+  width: number;
+}
+
 export interface StageAssetInstance {
   id: string;
   assetType: string;
@@ -497,6 +506,8 @@ export interface StageAssetInstance {
   height: number;
   /** Whether this piece casts shadows onto the stage floor */
   castShadow?: boolean;
+  /** Embedded doors & windows merged directly into a straight wall */
+  openings?: StageWallOpening[];
 }
 
 export interface SceneStageData {
