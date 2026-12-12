@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import {
+  Copy,
   Crop,
   Download,
   ImagePlus,
+  LayoutGrid,
   Lightbulb,
+  Lock,
   Plus,
   Redo2,
   RotateCcw,
@@ -12,6 +15,7 @@ import {
   Sun,
   Trash2,
   Undo2,
+  Unlock,
   X,
 } from 'lucide-react';
 import {
@@ -21,6 +25,7 @@ import {
   getCharacterColor,
   PressureCurve,
   SceneStageData,
+  StageAssetInstance,
   StageCameraPose,
   StageCharacter,
   StageKeyframe,
@@ -44,6 +49,8 @@ import {
   smoothStrokePoints,
 } from '../drawing/vectorRenderer';
 import { computeActorLighting, renderStageLighting } from './stageLighting';
+import { getStageAssetDef, StageAssetDef } from './stageAssets';
+import { StageAssetDrawer } from './StageAssetDrawer';
 
 interface TopDownStageViewProps {
   sceneId: string;
@@ -672,6 +679,9 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const [showAddCharMenu, setShowAddCharMenu] = useState(false);
   const [draftElement, setDraftElement] = useState<VectorElement | null>(null);
   const [selectedRefId, setSelectedRefId] = useState<string | null>(null);
+  const [showAssetDrawer, setShowAssetDrawer] = useState(false);
+  const [assetsLocked, setAssetsLocked] = useState(false);
+  const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
   const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
   const [selectedLightId, setSelectedLightId] = useState<string | null>(null);
   const [selectedTimelineKey, setSelectedTimelineKey] = useState<{
@@ -740,6 +750,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         setSelectedCharId(null);
         setSelectedLightId(null);
         setSelectedRefId(null);
+        setSelectedAssetId(null);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -801,6 +812,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     setSelectedCharId(null);
     setSelectedLightId(null);
     setSelectedRefId(null);
+    setSelectedAssetId(null);
     setTimelineSelectedIds(new Set());
     lastTimelineAnchorIdxRef.current = null;
     setUndoStack([]);
@@ -1044,6 +1056,18 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     ctx.rotate((stageRotation * Math.PI) / 180);
     ctx.scale(stageZoom, stageZoom);
 
+    // 0. Placed Set Assets (rendered behind drawn lines, lighting & characters!)
+    for (const asset of stage.assets || []) {
+      const def = getStageAssetDef(asset.assetType);
+      if (!def) continue;
+      ctx.save();
+      ctx.translate(asset.x, asset.y);
+      ctx.rotate(asset.angle);
+      ctx.scale(asset.scale || 1, asset.scale || 1);
+      def.renderCanvas(ctx);
+      ctx.restore();
+    }
+
     const elements: VectorElement[] = (stage.mapElements || []).map((el) => {
       const off = keyframe.propOffsets[el.id];
       return off ? offsetVectorElement(el, off.dx, off.dy) : el;
@@ -1053,7 +1077,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       drawVectorElements(ctx, elements);
     }
     ctx.restore();
-  }, [stage.mapElements, draftElement, keyframe.propOffsets, viewportSize, stagePan, stageZoom, stageRotation]);
+  }, [stage.assets, stage.mapElements, draftElement, keyframe.propOffsets, viewportSize, stagePan, stageZoom, stageRotation]);
 
   // Render HiDPI Real-Time 2D Ray-Cast Lighting & Shadows Canvas
   useEffect(() => {
@@ -1103,10 +1127,12 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       walls: activeWalls,
       actors: shadowActors,
       props: shadowProps,
+      assets: stage.assets || [],
     });
   }, [
     stage.lights,
     stage.walls,
+    stage.assets,
     stage.characters,
     stage.mapElements,
     draftElement,
@@ -1136,12 +1162,17 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       | 'path-cp'
       | 'crop-move'
       | 'crop-resize'
+      | 'asset-move'
+      | 'asset-rotate'
+      | 'asset-scale'
       | 'stage-pan'
       | 'stage-rotate';
     charId?: string;
     pathCpIdx?: number; // 0, 1, or 2 (interior control points P1, P2, P3 of 5-point spline)
     lightId?: string;
     refId?: string;
+    assetId?: string;
+    origScale?: number;
     propId?: string;
     cropCorner?: 'nw' | 'ne' | 'se' | 'sw';
     origCrop?: { x: number; y: number; width: number; height: number };
@@ -1263,9 +1294,72 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     setSelectedTimelineKey({ track, panelId: toPanelId });
   };
 
-  // Delete selected light, reference image, or timeline key with Delete / Backspace while hovering over Map
+  const handleAddAsset = (def: StageAssetDef, worldX?: number, worldY?: number) => {
+    pushStageUndo();
+    const curr = stageLatestRef.current;
+    const cx = worldX ?? Math.round(-stagePan.x / Math.max(0.2, stageZoom));
+    const cy = worldY ?? Math.round(-stagePan.y / Math.max(0.2, stageZoom));
+    const newAsset: StageAssetInstance = {
+      id: uuidv4(),
+      assetType: def.type,
+      x: Math.round(cx),
+      y: Math.round(cy),
+      angle: 0,
+      scale: 1,
+      height: def.defaultHeight,
+      castShadow: true,
+    };
+    onChangeStageData(sceneId, {
+      ...curr,
+      assets: [...(curr.assets || []), newAsset],
+    });
+    setAssetsLocked(false);
+    setSelectedAssetId(newAsset.id);
+    setSelectedCharId(null);
+    setSelectedLightId(null);
+    setSelectedRefId(null);
+    setEditingCrop(false);
+  };
+
+  const handleUpdateAsset = (assetId: string, patch: Partial<StageAssetInstance>) => {
+    const curr = stageLatestRef.current;
+    onChangeStageData(sceneId, {
+      ...curr,
+      assets: (curr.assets || []).map((a) => (a.id === assetId ? { ...a, ...patch } : a)),
+    });
+  };
+
+  const handleDuplicateAsset = (assetId: string) => {
+    const curr = stageLatestRef.current;
+    const src = (curr.assets || []).find((a) => a.id === assetId);
+    if (!src) return;
+    pushStageUndo();
+    const copy: StageAssetInstance = {
+      ...src,
+      id: uuidv4(),
+      x: Math.round(src.x + 28),
+      y: Math.round(src.y + 28),
+    };
+    onChangeStageData(sceneId, {
+      ...curr,
+      assets: [...(curr.assets || []), copy],
+    });
+    setSelectedAssetId(copy.id);
+  };
+
+  const handleRemoveAsset = (assetId: string) => {
+    pushStageUndo();
+    const curr = stageLatestRef.current;
+    onChangeStageData(sceneId, {
+      ...curr,
+      assets: (curr.assets || []).filter((a) => a.id !== assetId),
+    });
+    if (selectedAssetId === assetId) setSelectedAssetId(null);
+  };
+
+  // Delete selected light, reference image, set asset, or timeline key with Delete / Backspace while hovering over Map
   useEffect(() => {
-    if (!selectedLightId && !selectedTimelineKey && !selectedRefId) return;
+    if (!selectedLightId && !selectedTimelineKey && !selectedRefId && !selectedAssetId) return;
     const onDelKey = (e: KeyboardEvent) => {
       if (!isPointerInside) return;
       if (
@@ -1277,7 +1371,9 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         e.stopPropagation();
-        if (selectedLightId) {
+        if (selectedAssetId && !assetsLocked) {
+          handleRemoveAsset(selectedAssetId);
+        } else if (selectedLightId) {
           handleRemoveLight(selectedLightId);
         } else if (selectedTimelineKey) {
           handleDeleteTimelineKey(selectedTimelineKey.track, selectedTimelineKey.panelId);
@@ -1288,7 +1384,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     };
     window.addEventListener('keydown', onDelKey, true);
     return () => window.removeEventListener('keydown', onDelKey, true);
-  }, [selectedLightId, selectedTimelineKey, selectedRefId, isPointerInside, sceneId]);
+  }, [selectedLightId, selectedTimelineKey, selectedRefId, selectedAssetId, assetsLocked, isPointerInside, sceneId]);
 
   const handleClearCurrentKeyframe = () => {
     pushStageUndo();
@@ -1338,6 +1434,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     setSelectedCharId(newChar.id);
     setSelectedLightId(null);
     setSelectedRefId(null);
+    setSelectedAssetId(null);
     setNewCharName('');
     setShowAddCharMenu(false);
   };
@@ -1527,6 +1624,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     setSelectedCharId(null);
     setSelectedLightId(null);
     setSelectedRefId(null);
+    setSelectedAssetId(null);
   };
 
   const handleClearCrop = () => {
@@ -1583,7 +1681,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       }
     }
 
-    // 3. Vector drawings (with keyed propOffsets)
+    // 3. Placed Set Assets + Vector drawings (with keyed propOffsets)
     const offsetEls: VectorElement[] = (curr.mapElements || []).map((el) => {
       const off = keyframe.propOffsets[el.id];
       return off ? offsetVectorElement(el, off.dx, off.dy) : el;
@@ -1591,6 +1689,16 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     ctx.save();
     ctx.scale(sx, sy);
     ctx.translate(-crop.x, -crop.y);
+    for (const asset of curr.assets || []) {
+      const def = getStageAssetDef(asset.assetType);
+      if (!def) continue;
+      ctx.save();
+      ctx.translate(asset.x, asset.y);
+      ctx.rotate(asset.angle);
+      ctx.scale(asset.scale || 1, asset.scale || 1);
+      def.renderCanvas(ctx);
+      ctx.restore();
+    }
     if (offsetEls.length > 0) drawVectorElements(ctx, offsetEls);
 
     // Legacy walls
@@ -1636,6 +1744,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           walls: curr.walls || [],
           actors: shadowActors,
           props: offsetEls,
+          assets: curr.assets || [],
         });
         ctx.drawImage(lightLayer, 0, 0);
       }
@@ -1737,7 +1846,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     for (const c of curr.characters) {
       const pos = keyframe.characters[c.id] || { x: 0, y: 0, angle: Math.PI / 2 };
       const col = getCharacterColor(c.name, characterColors) || c.color;
-      const lighting = computeActorLighting(pos, activeLights, curr.walls || [], offsetEls);
+      const lighting = computeActorLighting(pos, activeLights, curr.walls || [], offsetEls, curr.assets || []);
 
       ctx.save();
       ctx.translate(pos.x, pos.y);
@@ -2688,6 +2797,45 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       return;
     }
 
+    if (drag.kind === 'asset-move' && drag.assetId) {
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
+      handleUpdateAsset(drag.assetId, {
+        x: Math.round(pt.x - drag.offsetX),
+        y: Math.round(pt.y - drag.offsetY),
+      });
+      return;
+    }
+    if (drag.kind === 'asset-rotate' && drag.assetId) {
+      const aObj = (stageLatestRef.current.assets || []).find((a) => a.id === drag.assetId);
+      if (!aObj) return;
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
+      let nextAngle = Math.atan2(pt.y - aObj.y, pt.x - aObj.x) + Math.PI / 2;
+      if (e.shiftKey) {
+        const snap = Math.PI / 12; // 15° snap
+        nextAngle = Math.round(nextAngle / snap) * snap;
+      }
+      handleUpdateAsset(drag.assetId, { angle: nextAngle });
+      return;
+    }
+    if (drag.kind === 'asset-scale' && drag.assetId && drag.origScale && drag.origDist) {
+      const aObj = (stageLatestRef.current.assets || []).find((a) => a.id === drag.assetId);
+      if (!aObj) return;
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
+      const currDist = Math.max(10, Math.hypot(pt.x - aObj.x, pt.y - aObj.y));
+      const nextScale = Math.max(0.35, Math.min(3.5, drag.origScale * (currDist / drag.origDist)));
+      handleUpdateAsset(drag.assetId, { scale: Number(nextScale.toFixed(2)) });
+      return;
+    }
+
     if (drag.kind === 'ref-move' && drag.refId && drag.startWorldX !== undefined && drag.startWorldY !== undefined) {
       if (!dragUndoPushedRef.current) {
         pushStageUndo();
@@ -3224,6 +3372,42 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
 
           <button
             type="button"
+            className={`ss-btn ${showAssetDrawer ? 'ss-btn-active' : ''}`}
+            style={{ fontSize: 10, padding: '2px 7px' }}
+            onClick={() => setShowAssetDrawer((v) => !v)}
+            title="Open Set Assets Drawer (modular walls, furniture, vehicles)"
+          >
+            <LayoutGrid size={11} /> Assets
+          </button>
+
+          {(stage.assets?.length || 0) > 0 && (
+            <button
+              type="button"
+              className={`ss-btn ${assetsLocked ? 'ss-btn-active' : ''}`}
+              style={{
+                fontSize: 10,
+                padding: '2px 6px',
+                color: assetsLocked ? '#fde047' : '#bdbdbd',
+              }}
+              onClick={() => {
+                setAssetsLocked((prev) => {
+                  const next = !prev;
+                  if (next) setSelectedAssetId(null);
+                  return next;
+                });
+              }}
+              title={
+                assetsLocked
+                  ? 'Set Assets are locked in background (click to unlock and rearrange)'
+                  : 'Lock Set Assets into background so they are click-through while moving characters & lights'
+              }
+            >
+              {assetsLocked ? <Lock size={11} /> : <Unlock size={11} />}
+            </button>
+          )}
+
+          <button
+            type="button"
             className="ss-btn"
             style={{ fontSize: 10, padding: '2px 7px' }}
             onClick={() => fileInputRef.current?.click()}
@@ -3735,12 +3919,140 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         </div>
       )}
 
+      {/* Selected Set Asset Inspector Strip */}
+      {!assetsLocked &&
+        selectedAssetId &&
+        (() => {
+          const selAsset = (stage.assets || []).find((a) => a.id === selectedAssetId);
+          if (!selAsset) return null;
+          const def = getStageAssetDef(selAsset.assetType);
+          return (
+            <div
+              style={{
+                background: '#252525',
+                borderBottom: '1px solid rgba(255,255,255,0.1)',
+                padding: '5px 10px',
+                display: 'flex',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 10,
+                fontSize: 10.5,
+                color: '#d4d4d4',
+              }}
+            >
+              <span style={{ color: '#e5e5e5', fontWeight: 700 }}>{def?.label || 'Set Piece'}</span>
+              <label
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                title="Object height (0.35 = half-height furniture lit on top by high lights; 0.92 = full-height wall)"
+              >
+                <span>Height {selAsset.height.toFixed(2)}</span>
+                <input
+                  type="range"
+                  min={0.15}
+                  max={1.2}
+                  step={0.05}
+                  value={selAsset.height}
+                  onPointerDown={() => pushStageUndo()}
+                  onChange={(e) => handleUpdateAsset(selAsset.id, { height: Number(e.target.value) })}
+                  style={{ width: 68 }}
+                />
+              </label>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <span>Size {Math.round((selAsset.scale || 1) * 100)}%</span>
+                <input
+                  type="range"
+                  min={0.4}
+                  max={2.5}
+                  step={0.05}
+                  value={selAsset.scale || 1}
+                  onPointerDown={() => pushStageUndo()}
+                  onChange={(e) => handleUpdateAsset(selAsset.id, { scale: Number(e.target.value) })}
+                  style={{ width: 68 }}
+                />
+              </label>
+              <button
+                type="button"
+                className={`ss-btn ${selAsset.castShadow !== false ? 'ss-btn-active' : ''}`}
+                style={{ fontSize: 10, padding: '2px 7px' }}
+                onClick={() => {
+                  pushStageUndo();
+                  handleUpdateAsset(selAsset.id, { castShadow: selAsset.castShadow === false });
+                }}
+              >
+                Shadow: {selAsset.castShadow !== false ? 'ON' : 'OFF'}
+              </button>
+              <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className="ss-btn"
+                  style={{ fontSize: 10, padding: '2px 7px' }}
+                  onClick={() => handleDuplicateAsset(selAsset.id)}
+                  title="Duplicate set piece"
+                >
+                  <Copy size={11} /> Dup
+                </button>
+                <button
+                  type="button"
+                  className="ss-btn"
+                  style={{ fontSize: 10, padding: '2px 7px', color: '#f87171' }}
+                  onClick={() => handleRemoveAsset(selAsset.id)}
+                  title="Delete set piece (Delete)"
+                >
+                  <Trash2 size={11} /> Delete
+                </button>
+                <button
+                  type="button"
+                  className="ss-btn"
+                  style={{ fontSize: 10, padding: '2px 7px', color: '#fde047' }}
+                  onClick={() => {
+                    setAssetsLocked(true);
+                    setSelectedAssetId(null);
+                  }}
+                  title="Lock all set pieces into background so they won't be clicked while moving characters"
+                >
+                  <Lock size={11} /> Lock Set
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
       {/* Endless 50% Neutral Grey Paper Surface: Vector Canvas + Ray-Cast Lighting Canvas + Interactive SVG */}
       <div
         ref={stageWrapRef}
         style={{ flex: 1, position: 'relative', overflow: 'hidden', background: PAPER_BG }}
         onContextMenu={(e) => e.preventDefault()}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('application/x-scriptsketch-asset')) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+          }
+        }}
+        onDrop={(e) => {
+          const assetType = e.dataTransfer.getData('application/x-scriptsketch-asset');
+          if (!assetType) return;
+          e.preventDefault();
+          const def = getStageAssetDef(assetType);
+          if (!def) return;
+          const pt = clientToWorld(e.clientX, e.clientY);
+          handleAddAsset(def, pt.x, pt.y);
+        }}
       >
+        {/* Pull-out Modular Set Assets Drawer */}
+        <StageAssetDrawer
+          open={showAssetDrawer}
+          assetsLocked={assetsLocked}
+          placedCount={stage.assets?.length || 0}
+          onToggleLock={() => {
+            setAssetsLocked((prev) => {
+              const next = !prev;
+              if (next) setSelectedAssetId(null);
+              return next;
+            });
+          }}
+          onAddAssetAtCenter={(def) => handleAddAsset(def)}
+          onClose={() => setShowAssetDrawer(false)}
+        />
         {/* Layer 1: HiDPI Vector Drawing Canvas (exact pen/charcoal/pressure/gradient engine!) */}
         <canvas
           ref={drawCanvasRef}
@@ -3789,6 +4101,130 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           }}
         >
           <g transform={worldTransform}>
+            {/* 0b. Unlocked Set Asset Interactive Hitboxes & Transform Handles (click-through when assetsLocked!) */}
+            {!assetsLocked &&
+              (stage.assets || []).map((asset) => {
+                const def = getStageAssetDef(asset.assetType);
+                if (!def) return null;
+                const isSel = selectedAssetId === asset.id;
+                const sc = asset.scale || 1;
+                const hw = (def.width * sc) / 2;
+                const hh = (def.height * sc) / 2;
+                const deg = (asset.angle * 180) / Math.PI;
+                const invZ = 1 / Math.max(0.35, stageZoom);
+                return (
+                  <g
+                    key={`asset-hit-${asset.id}`}
+                    transform={`translate(${asset.x}, ${asset.y}) rotate(${deg})`}
+                  >
+                    <rect
+                      x={-hw - 4}
+                      y={-hh - 4}
+                      width={hw * 2 + 8}
+                      height={hh * 2 + 8}
+                      rx={4}
+                      fill="transparent"
+                      stroke={isSel ? '#38bdf8' : 'rgba(255,255,255,0.18)'}
+                      strokeWidth={(isSel ? 1.6 : 0.9) * invZ}
+                      strokeDasharray={isSel ? 'none' : `${4 * invZ} ${3 * invZ}`}
+                      style={{ cursor: 'move' }}
+                      onPointerDown={(e) => {
+                        if (e.button !== 0 || spaceHeldRef.current) return;
+                        e.stopPropagation();
+                        (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+                        const pt = clientToWorld(e.clientX, e.clientY);
+                        setSelectedAssetId(asset.id);
+                        setSelectedCharId(null);
+                        setSelectedLightId(null);
+                        setSelectedRefId(null);
+                        dragUndoPushedRef.current = false;
+                        dragRef.current = {
+                          kind: 'asset-move',
+                          assetId: asset.id,
+                          startClientX: e.clientX,
+                          startClientY: e.clientY,
+                          startPanX: stagePan.x,
+                          startPanY: stagePan.y,
+                          startRot: stageRotation,
+                          offsetX: pt.x - asset.x,
+                          offsetY: pt.y - asset.y,
+                        };
+                      }}
+                    />
+                    {isSel && (
+                      <>
+                        {/* Rotate handle above top edge (hold Shift for 15° snap) */}
+                        <line
+                          x1={0}
+                          y1={-hh - 4}
+                          x2={0}
+                          y2={-hh - 20 * invZ}
+                          stroke="#38bdf8"
+                          strokeWidth={1.3 * invZ}
+                          style={{ pointerEvents: 'none' }}
+                        />
+                        <circle
+                          cx={0}
+                          cy={-hh - 22 * invZ}
+                          r={5.5 * invZ}
+                          fill="#38bdf8"
+                          stroke="#141414"
+                          strokeWidth={1.2 * invZ}
+                          style={{ cursor: 'grab' }}
+                          onPointerDown={(e) => {
+                            if (e.button !== 0) return;
+                            e.stopPropagation();
+                            dragUndoPushedRef.current = false;
+                            dragRef.current = {
+                              kind: 'asset-rotate',
+                              assetId: asset.id,
+                              startClientX: e.clientX,
+                              startClientY: e.clientY,
+                              startPanX: stagePan.x,
+                              startPanY: stagePan.y,
+                              startRot: stageRotation,
+                              offsetX: 0,
+                              offsetY: 0,
+                            };
+                          }}
+                        />
+                        {/* Scale handle at bottom-right corner */}
+                        <rect
+                          x={hw - 4 * invZ}
+                          y={hh - 4 * invZ}
+                          width={9 * invZ}
+                          height={9 * invZ}
+                          rx={2 * invZ}
+                          fill="#ffffff"
+                          stroke="#141414"
+                          strokeWidth={1.2 * invZ}
+                          style={{ cursor: 'nwse-resize' }}
+                          onPointerDown={(e) => {
+                            if (e.button !== 0) return;
+                            e.stopPropagation();
+                            const pt = clientToWorld(e.clientX, e.clientY);
+                            dragUndoPushedRef.current = false;
+                            dragRef.current = {
+                              kind: 'asset-scale',
+                              assetId: asset.id,
+                              origScale: sc,
+                              origDist: Math.max(10, Math.hypot(pt.x - asset.x, pt.y - asset.y)),
+                              startClientX: e.clientX,
+                              startClientY: e.clientY,
+                              startPanX: stagePan.x,
+                              startPanY: stagePan.y,
+                              startRot: stageRotation,
+                              offsetX: 0,
+                              offsetY: 0,
+                            };
+                          }}
+                        />
+                      </>
+                    )}
+                  </g>
+                );
+              })}
+
             {/* 1. Reference Images (with keyed propOffsets applied) */}
             {(stage.referenceImages || []).map((r) => {
               const isSel = selectedRefId === r.id;
@@ -4250,7 +4686,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                   pos,
                   activeLightEntries,
                   stage.walls || [],
-                  offsetShadowProps
+                  offsetShadowProps,
+                  stage.assets || []
                 );
                 const keyGradId = `actor-key-${c.id}`;
                 const rimGradId = `actor-rim-${c.id}`;

@@ -1,4 +1,5 @@
-import { StageLight, StageLightPose, StageWall, VectorElement } from '../types';
+import { StageAssetInstance, StageLight, StageLightPose, StageWall, VectorElement } from '../types';
+import { getWorldAssetShadows } from './stageAssets';
 
 export interface StageShadowActor {
   x: number;
@@ -49,7 +50,8 @@ export function computeActorLighting(
   actorPos: { x: number; y: number },
   lights: { light: StageLight; pose: StageLightPose }[],
   walls: StageWall[],
-  props: VectorElement[]
+  props: VectorElement[],
+  assets: StageAssetInstance[] = []
 ): ActorLightingResult {
   if (lights.length === 0) {
     return { hasLights: false, totalLight: 1 };
@@ -65,6 +67,13 @@ export function computeActorLighting(
         bx: w.points[i + 1].x,
         by: w.points[i + 1].y,
       });
+    }
+  }
+  for (const a of assets) {
+    const ash = getWorldAssetShadows(a);
+    if (ash.height < 0.65) continue; // half-height furniture doesn't block head/shoulder key light
+    for (const e of ash.edges) {
+      occluders.push({ ax: e.ax, ay: e.ay, bx: e.bx, by: e.by });
     }
   }
 
@@ -185,6 +194,7 @@ export interface StageLightingRenderParams {
   walls: StageWall[];
   actors: StageShadowActor[];
   props: VectorElement[];
+  assets?: StageAssetInstance[];
 }
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
@@ -443,6 +453,7 @@ export function renderStageLighting({
   walls,
   actors,
   props,
+  assets = [],
 }: StageLightingRenderParams) {
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -469,6 +480,7 @@ export function renderStageLighting({
   }
 
   const propSegs = collectPropSegments(props);
+  const assetShadows = assets.map((a) => getWorldAssetShadows(a));
   const rotRad = (rotationDeg * Math.PI) / 180;
 
   // 1. Lay down moody ambient darkness veil so unlit regions drop into shadow
@@ -595,6 +607,20 @@ export function renderStageLighting({
       for (const seg of propSegs) {
         castSegmentShadow(octx, sp.x, sp.y, seg.ax, seg.ay, seg.bx, seg.by, lightHeight, 0.72, radius);
       }
+      for (const ash of assetShadows) {
+        for (const e of ash.edges) {
+          // When light is above a half-height object (table, sofa, car), only cast from far/back-facing edges so the top stays lit!
+          if (e.nx !== undefined && e.ny !== undefined && lightHeight > ash.height + 0.04) {
+            const mx = (e.ax + e.bx) * 0.5;
+            const my = (e.ay + e.by) * 0.5;
+            if ((mx - sp.x) * e.nx + (my - sp.y) * e.ny <= 0) continue;
+          }
+          castSegmentShadow(octx, sp.x, sp.y, e.ax, e.ay, e.bx, e.by, lightHeight, ash.height, radius);
+        }
+        for (const c of ash.circles) {
+          castActorShadow(octx, sp.x, sp.y, c.cx, c.cy, c.r, lightHeight, ash.height, radius);
+        }
+      }
     } else {
       // Multi-sample physical penumbra accumulation: crisp contact umbra + soft widening penumbra!
       const { mask, single } = getShadowScratch(offscreen, pw, ph);
@@ -631,6 +657,19 @@ export function renderStageLighting({
           }
           for (const seg of propSegs) {
             castSegmentShadow(sctx, sp.x, sp.y, seg.ax, seg.ay, seg.bx, seg.by, lightHeight, 0.72, radius);
+          }
+          for (const ash of assetShadows) {
+            for (const e of ash.edges) {
+              if (e.nx !== undefined && e.ny !== undefined && lightHeight > ash.height + 0.04) {
+                const mx = (e.ax + e.bx) * 0.5;
+                const my = (e.ay + e.by) * 0.5;
+                if ((mx - sp.x) * e.nx + (my - sp.y) * e.ny <= 0) continue;
+              }
+              castSegmentShadow(sctx, sp.x, sp.y, e.ax, e.ay, e.bx, e.by, lightHeight, ash.height, radius);
+            }
+            for (const c of ash.circles) {
+              castActorShadow(sctx, sp.x, sp.y, c.cx, c.cy, c.r, lightHeight, ash.height, radius);
+            }
           }
           sctx.restore();
 

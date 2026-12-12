@@ -480,6 +480,21 @@ export interface StageReferenceImage {
   opacity: number; // 0.15..1
 }
 
+export interface StageAssetInstance {
+  id: string;
+  assetType: string;
+  x: number;
+  y: number;
+  /** Rotation in radians */
+  angle: number;
+  /** Uniform scale multiplier (default 1) */
+  scale: number;
+  /** Physical height in scene units (e.g. 0.35 half-height furniture, 0.90 full-height wall) */
+  height: number;
+  /** Whether this piece casts shadows onto the stage floor */
+  castShadow?: boolean;
+}
+
 export interface SceneStageData {
   sceneId: string;
   mapStrokes: StageMapStroke[];
@@ -489,6 +504,8 @@ export interface SceneStageData {
   walls?: StageWall[];
   /** Scene lighting rigs (point & cone lights with height-controlled ray-cast shadows) */
   lights?: StageLight[];
+  /** Modular top-down set-dressing & architectural vector assets placed in the map background */
+  assets?: StageAssetInstance[];
   referenceImages?: StageReferenceImage[];
   characters: StageCharacter[];
   /** Optional crop box in stage world coordinates defining the exported map image edges */
