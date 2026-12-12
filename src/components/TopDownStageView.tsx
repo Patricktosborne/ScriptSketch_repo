@@ -945,6 +945,12 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         handleStageRedo();
         return;
       }
+      if (key === 'd' && selectedAssetIds.length > 0 && !assetsLocked) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleDuplicateAssets(selectedAssetIds);
+        return;
+      }
       if (key === 'c') {
         const curr = stageLatestRef.current;
         if (selectedAssetIds.length > 0 && !assetsLocked) {
@@ -1300,6 +1306,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       | 'crop-resize'
       | 'asset-move'
       | 'asset-rotate'
+      | 'asset-group-rotate'
       | 'asset-resize'
       | 'opening-move'
       | 'wall-extrude'
@@ -1312,6 +1319,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     refId?: string;
     assetId?: string;
     assetGroupStart?: Record<string, { x: number; y: number }>;
+    groupCenter?: { x: number; y: number };
+    groupStartPoses?: Record<string, { x: number; y: number; angle: number }>;
     assetHandle?: 'e' | 'w' | 's' | 'se';
     openingId?: string;
     openingWidth?: number;
@@ -1323,7 +1332,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     origAssetAngle?: number;
     origScale?: number;
     propId?: string;
-    cropCorner?: 'nw' | 'ne' | 'se' | 'sw';
+    cropEdge?: 'n' | 's' | 'e' | 'w';
     origCrop?: { x: number; y: number; width: number; height: number };
     startClientX: number;
     startClientY: number;
@@ -1547,6 +1556,39 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       assets: [...(curr.assets || []), ...copies],
     });
     setSelectedAssetIds(copies.map((c) => c.id));
+  };
+
+  const handleRotateAssetsGroup = (ids: string[], deltaRad: number) => {
+    if (ids.length === 0) return;
+    const curr = stageLatestRef.current;
+    const idSet = new Set(ids);
+    const items = (curr.assets || []).filter((a) => idSet.has(a.id));
+    if (items.length === 0) return;
+    pushStageUndo();
+    let cx = 0;
+    let cy = 0;
+    for (const a of items) {
+      cx += a.x;
+      cy += a.y;
+    }
+    cx /= items.length;
+    cy /= items.length;
+    const cos = Math.cos(deltaRad);
+    const sin = Math.sin(deltaRad);
+    onChangeStageData(sceneId, {
+      ...curr,
+      assets: (curr.assets || []).map((a) => {
+        if (!idSet.has(a.id)) return a;
+        const dx = a.x - cx;
+        const dy = a.y - cy;
+        return {
+          ...a,
+          x: Math.round(cx + dx * cos - dy * sin),
+          y: Math.round(cy + dx * sin + dy * cos),
+          angle: a.angle + deltaRad,
+        };
+      }),
+    });
   };
 
   const handleRemoveAssets = (ids: string[]) => {
@@ -2369,33 +2411,38 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     const pt = clientToWorld(e.clientX, e.clientY);
     const hitScale = 1 / Math.max(0.25, stageZoom);
 
-    // 0. If in Crop Edit Mode, hit-test Crop Box corner handles and body FIRST!
+    // 0. If in Crop Edit Mode, hit-test Crop Box EDGE handles & edge lines FIRST!
     if (editingCrop && stage.cropBox) {
       const cb = stage.cropBox;
-      const corners: { key: 'nw' | 'ne' | 'se' | 'sw'; x: number; y: number }[] = [
-        { key: 'nw', x: cb.x, y: cb.y },
-        { key: 'ne', x: cb.x + cb.width, y: cb.y },
-        { key: 'se', x: cb.x + cb.width, y: cb.y + cb.height },
-        { key: 'sw', x: cb.x, y: cb.y + cb.height },
-      ];
-      for (const c of corners) {
-        if (Math.hypot(pt.x - c.x, pt.y - c.y) <= 16 * hitScale) {
-          dragRef.current = {
-            kind: 'crop-resize',
-            cropCorner: c.key,
-            origCrop: { ...cb },
-            startClientX: e.clientX,
-            startClientY: e.clientY,
-            startPanX: stagePan.x,
-            startPanY: stagePan.y,
-            startRot: stageRotation,
-            startWorldX: pt.x,
-            startWorldY: pt.y,
-            offsetX: 0,
-            offsetY: 0,
-          };
-          return;
-        }
+      const edgeTol = 14 * hitScale;
+      const inXSpan = pt.x >= cb.x - edgeTol && pt.x <= cb.x + cb.width + edgeTol;
+      const inYSpan = pt.y >= cb.y - edgeTol && pt.y <= cb.y + cb.height + edgeTol;
+      const edgeCandidates: { key: 'n' | 's' | 'w' | 'e'; dist: number }[] = [];
+      if (inXSpan) {
+        edgeCandidates.push({ key: 'n', dist: Math.abs(pt.y - cb.y) });
+        edgeCandidates.push({ key: 's', dist: Math.abs(pt.y - (cb.y + cb.height)) });
+      }
+      if (inYSpan) {
+        edgeCandidates.push({ key: 'w', dist: Math.abs(pt.x - cb.x) });
+        edgeCandidates.push({ key: 'e', dist: Math.abs(pt.x - (cb.x + cb.width)) });
+      }
+      edgeCandidates.sort((a, b) => a.dist - b.dist);
+      if (edgeCandidates.length > 0 && edgeCandidates[0].dist <= edgeTol) {
+        dragRef.current = {
+          kind: 'crop-resize',
+          cropEdge: edgeCandidates[0].key,
+          origCrop: { ...cb },
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startPanX: stagePan.x,
+          startPanY: stagePan.y,
+          startRot: stageRotation,
+          startWorldX: pt.x,
+          startWorldY: pt.y,
+          offsetX: 0,
+          offsetY: 0,
+        };
+        return;
       }
       if (pt.x >= cb.x && pt.x <= cb.x + cb.width && pt.y >= cb.y && pt.y <= cb.y + cb.height) {
         dragRef.current = {
@@ -3042,7 +3089,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       return;
     }
 
-    if (drag.kind === 'crop-resize' && drag.origCrop && drag.cropCorner) {
+    if (drag.kind === 'crop-resize' && drag.origCrop && drag.cropEdge) {
       cropHasResizedRef.current = true;
       if (!dragUndoPushedRef.current) {
         pushStageUndo();
@@ -3054,14 +3101,13 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       let right = o.x + o.width;
       let top = o.y;
       let bottom = o.y + o.height;
-      if (drag.cropCorner === 'nw' || drag.cropCorner === 'sw') {
+      if (drag.cropEdge === 'w') {
         left = Math.min(right - minSize, Math.round(pt.x));
-      } else {
+      } else if (drag.cropEdge === 'e') {
         right = Math.max(left + minSize, Math.round(pt.x));
-      }
-      if (drag.cropCorner === 'nw' || drag.cropCorner === 'ne') {
+      } else if (drag.cropEdge === 'n') {
         top = Math.min(bottom - minSize, Math.round(pt.y));
-      } else {
+      } else if (drag.cropEdge === 's') {
         bottom = Math.max(top + minSize, Math.round(pt.y));
       }
       const curr = stageLatestRef.current;
@@ -3205,6 +3251,43 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         nextAngle = Math.round(nextAngle / snap) * snap;
       }
       handleUpdateAsset(drag.assetId, { angle: nextAngle });
+      return;
+    }
+    if (
+      drag.kind === 'asset-group-rotate' &&
+      drag.groupCenter &&
+      drag.groupStartPoses &&
+      drag.startAngle !== undefined
+    ) {
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
+      const { x: cx, y: cy } = drag.groupCenter;
+      let deltaAngle = Math.atan2(pt.y - cy, pt.x - cx) - drag.startAngle;
+      if (e.shiftKey) {
+        const snap = Math.PI / 12; // 15° snap
+        deltaAngle = Math.round(deltaAngle / snap) * snap;
+      }
+      const cos = Math.cos(deltaAngle);
+      const sin = Math.sin(deltaAngle);
+      const curr = stageLatestRef.current;
+      const startMap = drag.groupStartPoses;
+      onChangeStageData(sceneId, {
+        ...curr,
+        assets: (curr.assets || []).map((a) => {
+          const st = startMap[a.id];
+          if (!st) return a;
+          const dx = st.x - cx;
+          const dy = st.y - cy;
+          return {
+            ...a,
+            x: Math.round(cx + dx * cos - dy * sin),
+            y: Math.round(cy + dx * sin + dy * cos),
+            angle: st.angle + deltaAngle,
+          };
+        }),
+      });
       return;
     }
     if (
@@ -4579,15 +4662,33 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                   {selectedList.length} pieces selected
                 </span>
                 <span style={{ fontSize: 10, color: '#8a8a8a' }}>
-                  Drag any selected piece to move group · Shift+click to add/remove
+                  Drag to move · Drag top handle to rotate (Shift = 15°) · Ctrl+D to duplicate
                 </span>
                 <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
                   <button
                     type="button"
                     className="ss-btn"
+                    style={{ fontSize: 10, padding: '2px 6px' }}
+                    onClick={() => handleRotateAssetsGroup(selectedAssetIds, -Math.PI / 2)}
+                    title="Rotate selection 90° counter-clockwise"
+                  >
+                    <RotateCcw size={11} /> -90°
+                  </button>
+                  <button
+                    type="button"
+                    className="ss-btn"
+                    style={{ fontSize: 10, padding: '2px 6px' }}
+                    onClick={() => handleRotateAssetsGroup(selectedAssetIds, Math.PI / 2)}
+                    title="Rotate selection 90° clockwise"
+                  >
+                    <RotateCw size={11} /> +90°
+                  </button>
+                  <button
+                    type="button"
+                    className="ss-btn"
                     style={{ fontSize: 10, padding: '2px 7px' }}
                     onClick={() => handleDuplicateAssets(selectedAssetIds)}
-                    title="Duplicate all selected pieces"
+                    title="Duplicate all selected pieces (Ctrl+D)"
                   >
                     <Copy size={11} /> Dup ({selectedList.length})
                   </button>
@@ -5206,6 +5307,100 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                   </g>
                 );
               })}
+
+            {/* 0c. Multi-Selected World Pieces Group Bounding Box + Rotate Handle */}
+            {!assetsLocked &&
+              selectedAssetIds.length > 1 &&
+              (() => {
+                const picked = (stage.assets || []).filter((a) => selectedAssetIds.includes(a.id));
+                if (picked.length < 2) return null;
+                let minX = Infinity;
+                let minY = Infinity;
+                let maxX = -Infinity;
+                let maxY = -Infinity;
+                for (const a of picked) {
+                  const def = getStageAssetDef(a.assetType);
+                  const { w, h } = getAssetDimensions(a, def);
+                  const hw = w * 0.5;
+                  const hh = h * 0.5;
+                  const cos = Math.abs(Math.cos(a.angle));
+                  const sin = Math.abs(Math.sin(a.angle));
+                  const ex = hw * cos + hh * sin;
+                  const ey = hw * sin + hh * cos;
+                  if (a.x - ex < minX) minX = a.x - ex;
+                  if (a.x + ex > maxX) maxX = a.x + ex;
+                  if (a.y - ey < minY) minY = a.y - ey;
+                  if (a.y + ey > maxY) maxY = a.y + ey;
+                }
+                const pad = 8;
+                const gx = minX - pad;
+                const gy = minY - pad;
+                const gw = Math.max(20, maxX - minX + pad * 2);
+                const gh = Math.max(20, maxY - minY + pad * 2);
+                const cx = (minX + maxX) * 0.5;
+                const cy = (minY + maxY) * 0.5;
+                const invZ = 1 / Math.max(0.35, stageZoom);
+                return (
+                  <g>
+                    <rect
+                      x={gx}
+                      y={gy}
+                      width={gw}
+                      height={gh}
+                      rx={4 * invZ}
+                      fill="none"
+                      stroke="#38bdf8"
+                      strokeWidth={1.3 * invZ}
+                      strokeDasharray={`${5 * invZ} ${3 * invZ}`}
+                      style={{ pointerEvents: 'none' }}
+                    />
+                    <line
+                      x1={cx}
+                      y1={gy}
+                      x2={cx}
+                      y2={gy - 20 * invZ}
+                      stroke="#38bdf8"
+                      strokeWidth={1.4 * invZ}
+                      style={{ pointerEvents: 'none' }}
+                    />
+                    <circle
+                      cx={cx}
+                      cy={gy - 22 * invZ}
+                      r={6 * invZ}
+                      fill="#38bdf8"
+                      stroke="#141414"
+                      strokeWidth={1.3 * invZ}
+                      style={{ cursor: 'grab' }}
+                      onPointerDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+                        const pt = clientToWorld(e.clientX, e.clientY);
+                        const startPoses: Record<string, { x: number; y: number; angle: number }> = {};
+                        for (const a of picked) {
+                          startPoses[a.id] = { x: a.x, y: a.y, angle: a.angle };
+                        }
+                        dragUndoPushedRef.current = false;
+                        dragRef.current = {
+                          kind: 'asset-group-rotate',
+                          groupCenter: { x: cx, y: cy },
+                          groupStartPoses: startPoses,
+                          startAngle: Math.atan2(pt.y - cy, pt.x - cx),
+                          startClientX: e.clientX,
+                          startClientY: e.clientY,
+                          startPanX: stagePan.x,
+                          startPanY: stagePan.y,
+                          startRot: stageRotation,
+                          offsetX: 0,
+                          offsetY: 0,
+                        };
+                      }}
+                    >
+                      <title>Drag to rotate all selected set pieces (hold Shift for 15° snap)</title>
+                    </circle>
+                  </g>
+                );
+              })()}
 
             {/* 1. Reference Images (with keyed propOffsets applied) */}
             {(stage.referenceImages || []).map((r) => {
@@ -6007,30 +6202,68 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                   strokeDasharray={editingCrop ? '6 4' : '4 4'}
                 />
                 {editingCrop &&
-                  [
-                    [effectiveCropBox.x, effectiveCropBox.y],
-                    [effectiveCropBox.x + effectiveCropBox.width, effectiveCropBox.y],
-                    [
-                      effectiveCropBox.x + effectiveCropBox.width,
-                      effectiveCropBox.y + effectiveCropBox.height,
-                    ],
-                    [effectiveCropBox.x, effectiveCropBox.y + effectiveCropBox.height],
-                  ].map(([cx, cy], idx) => {
-                    const hs = 6 / Math.max(0.35, stageZoom);
-                    return (
+                  (() => {
+                    const invZ = 1 / Math.max(0.35, stageZoom);
+                    const longLen = 26 * invZ;
+                    const thick = 7 * invZ;
+                    const midX = effectiveCropBox.x + effectiveCropBox.width * 0.5;
+                    const midY = effectiveCropBox.y + effectiveCropBox.height * 0.5;
+                    const edges: {
+                      key: 'n' | 's' | 'w' | 'e';
+                      x: number;
+                      y: number;
+                      w: number;
+                      h: number;
+                      cursor: string;
+                    }[] = [
+                      {
+                        key: 'n',
+                        x: midX - longLen * 0.5,
+                        y: effectiveCropBox.y - thick * 0.5,
+                        w: longLen,
+                        h: thick,
+                        cursor: 'ns-resize',
+                      },
+                      {
+                        key: 's',
+                        x: midX - longLen * 0.5,
+                        y: effectiveCropBox.y + effectiveCropBox.height - thick * 0.5,
+                        w: longLen,
+                        h: thick,
+                        cursor: 'ns-resize',
+                      },
+                      {
+                        key: 'w',
+                        x: effectiveCropBox.x - thick * 0.5,
+                        y: midY - longLen * 0.5,
+                        w: thick,
+                        h: longLen,
+                        cursor: 'ew-resize',
+                      },
+                      {
+                        key: 'e',
+                        x: effectiveCropBox.x + effectiveCropBox.width - thick * 0.5,
+                        y: midY - longLen * 0.5,
+                        w: thick,
+                        h: longLen,
+                        cursor: 'ew-resize',
+                      },
+                    ];
+                    return edges.map((ed) => (
                       <rect
-                        key={idx}
-                        x={cx - hs}
-                        y={cy - hs}
-                        width={hs * 2}
-                        height={hs * 2}
-                        rx={2}
+                        key={ed.key}
+                        x={ed.x}
+                        y={ed.y}
+                        width={ed.w}
+                        height={ed.h}
+                        rx={3 * invZ}
                         fill="#fde047"
                         stroke="#141414"
-                        strokeWidth={1.6 / Math.max(0.35, stageZoom)}
+                        strokeWidth={1.5 * invZ}
+                        style={{ cursor: ed.cursor }}
                       />
-                    );
-                  })}
+                    ));
+                  })()}
               </g>
             )}
           </g>
