@@ -170,6 +170,8 @@ export interface StoryboardPanel {
   altPanels?: AltPanelVersion[];
   /** Label of the currently active drawing when altPanels exist (e.g. "Original" or "Alternate A") */
   activeVersionLabel?: string;
+  /** Revision status flagged when a new script is imported over an existing script */
+  revisionStatus?: 'new' | 'updated';
 }
 
 export interface ScrapItem {

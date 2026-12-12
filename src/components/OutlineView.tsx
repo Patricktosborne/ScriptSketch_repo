@@ -43,6 +43,7 @@ interface SceneEntry {
   scriptLinesInScene: number;
   drawnPanelsInScene: number;
   containsCurrent: boolean;
+  isNewScene: boolean;
 }
 
 interface OutlineGroup {
@@ -165,6 +166,10 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
         scriptLinesInScene: Math.max(1, scriptLines),
         drawnPanelsInScene: drawn,
         containsCurrent: currentIndex >= startIdx && currentIndex <= endIdx,
+        isNewScene:
+          panels[startIdx]?.revisionStatus === 'new' ||
+          (endIdx >= startIdx &&
+            panels.slice(startIdx, endIdx + 1).every((p) => p.revisionStatus === 'new')),
       };
     });
   }, [panels, currentIndex]);
@@ -498,7 +503,11 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
           background: isDropTarget
             ? 'rgba(250, 204, 21, 0.16)'
             : isSelected
-            ? 'rgba(56, 189, 248, 0.16)'
+            ? 'rgba(56, 189, 248, 0.20)'
+            : scene.isNewScene
+            ? scene.containsCurrent
+              ? 'rgba(56, 189, 248, 0.16)'
+              : 'rgba(56, 189, 248, 0.10)'
             : scene.containsCurrent
             ? '#2b2b2b'
             : '#1d1d1d',
@@ -507,7 +516,11 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
             : isSelected
             ? '1.5px solid #38bdf8'
             : scene.containsCurrent
-            ? '1.5px solid rgba(255, 255, 255, 0.42)'
+            ? scene.isNewScene
+              ? '1.5px solid rgba(56, 189, 248, 0.55)'
+              : '1.5px solid rgba(255, 255, 255, 0.42)'
+            : scene.isNewScene
+            ? '1px solid rgba(56, 189, 248, 0.28)'
             : '1px solid rgba(255,255,255,0.08)',
           textAlign: 'left',
           overflow: 'hidden',
@@ -515,12 +528,16 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
         }}
         onMouseEnter={(e) => {
           if (!scene.containsCurrent && !isSelected && !isDropTarget) {
-            e.currentTarget.style.background = '#252525';
+            e.currentTarget.style.background = scene.isNewScene
+              ? 'rgba(56, 189, 248, 0.15)'
+              : '#252525';
           }
         }}
         onMouseLeave={(e) => {
           if (!scene.containsCurrent && !isSelected && !isDropTarget) {
-            e.currentTarget.style.background = '#1d1d1d';
+            e.currentTarget.style.background = scene.isNewScene
+              ? 'rgba(56, 189, 248, 0.10)'
+              : '#1d1d1d';
           }
         }}
       >

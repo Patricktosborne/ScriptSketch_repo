@@ -187,6 +187,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   const isErasingRef = useRef(false);
   const shiftEraseFilterRef = useRef<'line' | 'fill' | 'gradient' | null>(null);
   const draggingVPIndexRef = useRef<number | null>(null);
+  const lastVPClickRef = useRef<{ idx: number; time: number; x: number; y: number } | null>(null);
   const straightLineModeRef = useRef(false);
   // Multi-touch iPad gesture tracking: 2-finger pinch-zoom + pan, 2-finger tap Undo, 3-finger tap Redo
   const activeTouchesRef = useRef<
@@ -996,6 +997,25 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         (vp) => Math.hypot(vp.x - pt.x, vp.y - pt.y) <= hitRadius
       );
       if (hitIdx >= 0) {
+        const now = performance.now();
+        const prevClick = lastVPClickRef.current;
+        if (
+          prevClick &&
+          prevClick.idx === hitIdx &&
+          now - prevClick.time < 380 &&
+          Math.hypot(pt.x - prevClick.x, pt.y - prevClick.y) <= hitRadius * 1.5
+        ) {
+          // Double-clicking a vanishing point removes it
+          lastVPClickRef.current = null;
+          draggingVPIndexRef.current = null;
+          setDraggingVP(false);
+          onChangePerspectiveGuide({
+            ...currentGuide,
+            points: currentGuide.points.filter((_, i) => i !== hitIdx),
+          });
+          return;
+        }
+        lastVPClickRef.current = { idx: hitIdx, time: now, x: pt.x, y: pt.y };
         draggingVPIndexRef.current = hitIdx;
         setDraggingVP(true);
         return;
@@ -1198,6 +1218,12 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     ) {
       const pt = screenToWorld(e.clientX, e.clientY);
       const vpIdx = draggingVPIndexRef.current;
+      if (
+        lastVPClickRef.current &&
+        Math.hypot(pt.x - lastVPClickRef.current.x, pt.y - lastVPClickRef.current.y) > 6
+      ) {
+        lastVPClickRef.current = null;
+      }
       onChangePerspectiveGuide({
         ...perspectiveGuide,
         points: perspectiveGuide.points.map((vp, i) =>

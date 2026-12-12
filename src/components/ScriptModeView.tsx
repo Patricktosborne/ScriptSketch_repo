@@ -1145,6 +1145,18 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                           cursor: 'text',
                           outline: 'none',
                           caretColor: '#ffffff',
+                          background:
+                            !allBlockUpdated &&
+                            (sent.primaryPanel.revisionStatus === 'new' ||
+                              sent.primaryPanel.revisionStatus === 'updated')
+                              ? 'rgba(56, 189, 248, 0.14)'
+                              : undefined,
+                          padding:
+                            !allBlockUpdated &&
+                            (sent.primaryPanel.revisionStatus === 'new' ||
+                              sent.primaryPanel.revisionStatus === 'updated')
+                              ? '0 2px'
+                              : undefined,
                         }}
                       >
                         {textToShow}
@@ -1168,6 +1180,14 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                   prevBlock.sentences[0].primaryPanel.sequenceCode !== panel.sequenceCode);
               const seqCode = panel.sequenceCode;
               const isDropTargetBlock = dropBlockPanelIdx === idx && draggingSeqCode !== null;
+              const hasRevisionUpdate = block.allPanels.some(
+                (ap) => ap.panel.revisionStatus === 'new' || ap.panel.revisionStatus === 'updated'
+              );
+              const allBlockUpdated =
+                block.allPanels.length > 0 &&
+                block.allPanels.every(
+                  (ap) => ap.panel.revisionStatus === 'new' || ap.panel.revisionStatus === 'updated'
+                );
 
               const currentSceneForBlock = scenes.findIndex(
                 (s) => idx >= s.startIndex && idx <= s.endIndex
@@ -1425,11 +1445,23 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                       ? 'rgba(250, 204, 21, 0.14)'
                       : isBlockSelected
                       ? 'rgba(56, 189, 248, 0.18)'
+                      : allBlockUpdated
+                      ? inWorkingSection
+                        ? 'rgba(56, 189, 248, 0.10)'
+                        : 'rgba(56, 189, 248, 0.06)'
+                      : hasRevisionUpdate
+                      ? inWorkingSection
+                        ? 'rgba(56, 189, 248, 0.04)'
+                        : 'rgba(56, 189, 248, 0.025)'
                       : inWorkingSection
                       ? '#262626'
                       : '#181818',
                     borderTop: isDropTargetBlock ? '2px dashed #fde047' : 'none',
-                    boxShadow: isBlockSelected ? 'inset 3px 0 0 #38bdf8' : 'none',
+                    boxShadow: isBlockSelected
+                      ? 'inset 3px 0 0 #38bdf8'
+                      : hasRevisionUpdate
+                      ? 'inset 2px 0 0 rgba(56, 189, 248, 0.45)'
+                      : 'none',
                     opacity: inWorkingSection || isBlockSelected ? 1 : 0.55,
                     transition: 'background 140ms ease, opacity 140ms ease',
                   }}

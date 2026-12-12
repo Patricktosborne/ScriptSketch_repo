@@ -2943,11 +2943,14 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
       return;
     }
 
-    // Always compare against current script: imported script takes priority and becomes the true script,
-    // matching lines keep their existing drawings, and orphaned drawings are offloaded to the Scrap Bin (not kept in memory)!
+    // Always compare against current script when importing over an existing project/script:
+    // matching lines keep their existing drawings, new scenes & updated lines are marked for subtle blue highlighting,
+    // and orphaned drawings are offloaded to the Scrap Bin (not kept in memory)!
     const hasExistingDrawings = project.panels.some((p) => p.elements.length > 0);
-    if (hasExistingDrawings) {
-      const diff = mergeRevisedScript(project.panels, parsed.lines);
+    const isImportingOverExisting =
+      project.panels.length > 0 && (_isRevision || hasExistingDrawings || !showSplash);
+    if (isImportingOverExisting) {
+      const diff = mergeRevisedScript(project.panels, parsed.lines, { markRevisions: true });
       const nextColors = assignCharacterColors(parsed.lines, project.characterColors);
       const titleFromFile = fileName.replace(/\.(fountain|fdx|txt)$/i, '');
       setProject((proj) => {

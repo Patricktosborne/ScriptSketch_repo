@@ -22,8 +22,10 @@ export interface ScriptRevisionResult {
  */
 export function mergeRevisedScript(
   existingPanels: StoryboardPanel[],
-  revisedLines: ParsedScriptLine[]
+  revisedLines: ParsedScriptLine[],
+  options?: { markRevisions?: boolean }
 ): ScriptRevisionResult {
+  const markRevisions = Boolean(options?.markRevisions);
   const m = existingPanels.length;
   const n = revisedLines.length;
 
@@ -143,6 +145,10 @@ export function mergeRevisedScript(
     if (eIdx !== undefined) {
       matched++;
       const prev = existingPanels[eIdx];
+      const textChanged =
+        prev.normalizedKey !== line.normalizedKey ||
+        prev.text.trim() !== line.text.trim() ||
+        (prev.character || '') !== (line.character || '');
       return {
         ...prev,
         scriptType: line.scriptType,
@@ -152,6 +158,7 @@ export function mergeRevisedScript(
         normalizedKey: line.normalizedKey,
         paragraphId: line.paragraphId,
         sequenceCode: line.sequenceCode ?? prev.sequenceCode,
+        revisionStatus: markRevisions ? (textChanged ? 'updated' : undefined) : prev.revisionStatus,
       };
     }
     added++;
@@ -166,6 +173,7 @@ export function mergeRevisedScript(
       sequenceCode: line.sequenceCode,
       elements: [],
       durationSeconds: 2.0,
+      revisionStatus: markRevisions ? 'new' : undefined,
     };
   });
 
