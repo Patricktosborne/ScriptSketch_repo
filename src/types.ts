@@ -487,9 +487,13 @@ export interface StageAssetInstance {
   y: number;
   /** Rotation in radians */
   angle: number;
-  /** Uniform scale multiplier (default 1) */
+  /** Live procedural 2D width in world units (overrides catalog default without scaling line weight) */
+  w?: number;
+  /** Live procedural 2D depth/height in world units (overrides catalog default without scaling line weight) */
+  h?: number;
+  /** Legacy uniform scale multiplier (default 1) */
   scale: number;
-  /** Physical height in scene units (e.g. 0.35 half-height furniture, 0.90 full-height wall) */
+  /** Physical 3D height in scene units (e.g. 0.35 half-height furniture, 0.92 full-height wall) */
   height: number;
   /** Whether this piece casts shadows onto the stage floor */
   castShadow?: boolean;

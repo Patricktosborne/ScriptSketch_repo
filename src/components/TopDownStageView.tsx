@@ -49,7 +49,13 @@ import {
   smoothStrokePoints,
 } from '../drawing/vectorRenderer';
 import { computeActorLighting, renderStageLighting } from './stageLighting';
-import { DP_LIGHT_PRESETS, DpLightPreset, getStageAssetDef, StageAssetDef } from './stageAssets';
+import {
+  DP_LIGHT_PRESETS,
+  DpLightPreset,
+  getAssetDimensions,
+  getStageAssetDef,
+  StageAssetDef,
+} from './stageAssets';
 import { StageAssetDrawer } from './StageAssetDrawer';
 
 interface TopDownStageViewProps {
@@ -957,15 +963,15 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     ctx.rotate((stageRotation * Math.PI) / 180);
     ctx.scale(stageZoom, stageZoom);
 
-    // 0. Placed Set Assets (rendered behind drawn lines, lighting & characters!)
+    // 0. Placed Set Assets (rendered behind drawn lines, lighting & characters at constant stroke weight!)
     for (const asset of stage.assets || []) {
       const def = getStageAssetDef(asset.assetType);
       if (!def) continue;
+      const { w, h } = getAssetDimensions(asset, def);
       ctx.save();
       ctx.translate(asset.x, asset.y);
       ctx.rotate(asset.angle);
-      ctx.scale(asset.scale || 1, asset.scale || 1);
-      def.renderCanvas(ctx);
+      def.renderCanvas(ctx, w, h);
       ctx.restore();
     }
 
@@ -1065,7 +1071,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       | 'crop-resize'
       | 'asset-move'
       | 'asset-rotate'
-      | 'asset-scale'
+      | 'asset-resize'
       | 'stage-pan'
       | 'stage-rotate';
     charId?: string;
@@ -1073,6 +1079,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     lightId?: string;
     refId?: string;
     assetId?: string;
+    assetHandle?: 'e' | 'w' | 's' | 'se';
+    origAssetX?: number;
+    origAssetY?: number;
+    origAssetAngle?: number;
     origScale?: number;
     propId?: string;
     cropCorner?: 'nw' | 'ne' | 'se' | 'sw';
@@ -1206,6 +1216,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       x: Math.round(cx),
       y: Math.round(cy),
       angle: 0,
+      w: def.width,
+      h: def.height,
       scale: 1,
       height: def.defaultHeight,
       castShadow: true,
@@ -1258,27 +1270,34 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     if (selectedAssetId === assetId) setSelectedAssetId(null);
   };
 
-  // Delete selected light, reference image, set asset, or timeline key with Delete / Backspace while hovering over Map
+  // Delete selected set asset, light, reference image, or timeline key with Delete / Backspace
   useEffect(() => {
     if (!selectedLightId && !selectedTimelineKey && !selectedRefId && !selectedAssetId) return;
     const onDelKey = (e: KeyboardEvent) => {
-      if (!isPointerInside) return;
+      const active = document.activeElement as HTMLElement | null;
       if (
-        document.activeElement?.tagName === 'INPUT' ||
-        document.activeElement?.tagName === 'TEXTAREA'
+        active?.tagName === 'INPUT' ||
+        active?.tagName === 'TEXTAREA' ||
+        active?.isContentEditable
       ) {
         return;
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        e.preventDefault();
-        e.stopPropagation();
         if (selectedAssetId && !assetsLocked) {
+          e.preventDefault();
+          e.stopPropagation();
           handleRemoveAsset(selectedAssetId);
-        } else if (selectedLightId) {
+        } else if (isPointerInside && selectedLightId) {
+          e.preventDefault();
+          e.stopPropagation();
           handleRemoveLight(selectedLightId);
-        } else if (selectedTimelineKey) {
+        } else if (isPointerInside && selectedTimelineKey) {
+          e.preventDefault();
+          e.stopPropagation();
           handleDeleteTimelineKey(selectedTimelineKey.track, selectedTimelineKey.panelId);
-        } else if (selectedRefId) {
+        } else if (isPointerInside && selectedRefId) {
+          e.preventDefault();
+          e.stopPropagation();
           deleteRefImage(selectedRefId);
         }
       }
@@ -1596,11 +1615,11 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     for (const asset of curr.assets || []) {
       const def = getStageAssetDef(asset.assetType);
       if (!def) continue;
+      const { w, h } = getAssetDimensions(asset, def);
       ctx.save();
       ctx.translate(asset.x, asset.y);
       ctx.rotate(asset.angle);
-      ctx.scale(asset.scale || 1, asset.scale || 1);
-      def.renderCanvas(ctx);
+      def.renderCanvas(ctx, w, h);
       ctx.restore();
     }
     if (offsetEls.length > 0) drawVectorElements(ctx, offsetEls);
@@ -2727,16 +2746,58 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       handleUpdateAsset(drag.assetId, { angle: nextAngle });
       return;
     }
-    if (drag.kind === 'asset-scale' && drag.assetId && drag.origScale && drag.origDist) {
+    if (
+      drag.kind === 'asset-resize' &&
+      drag.assetId &&
+      drag.assetHandle &&
+      drag.origW !== undefined &&
+      drag.origH !== undefined &&
+      drag.origAssetX !== undefined &&
+      drag.origAssetY !== undefined &&
+      drag.origAssetAngle !== undefined &&
+      drag.startWorldX !== undefined &&
+      drag.startWorldY !== undefined
+    ) {
       const aObj = (stageLatestRef.current.assets || []).find((a) => a.id === drag.assetId);
       if (!aObj) return;
+      const def = getStageAssetDef(aObj.assetType);
+      if (!def) return;
       if (!dragUndoPushedRef.current) {
         pushStageUndo();
         dragUndoPushedRef.current = true;
       }
-      const currDist = Math.max(10, Math.hypot(pt.x - aObj.x, pt.y - aObj.y));
-      const nextScale = Math.max(0.35, Math.min(3.5, drag.origScale * (currDist / drag.origDist)));
-      handleUpdateAsset(drag.assetId, { scale: Number(nextScale.toFixed(2)) });
+      // Project pointer delta into asset's local rotated frame
+      const dxW = pt.x - drag.startWorldX;
+      const dyW = pt.y - drag.startWorldY;
+      const cos = Math.cos(drag.origAssetAngle);
+      const sin = Math.sin(drag.origAssetAngle);
+      const localDx = dxW * cos + dyW * sin;
+      const localDy = -dxW * sin + dyW * cos;
+
+      let nextW = drag.origW;
+      let nextH = drag.origH;
+      let shiftLocalX = 0;
+      let shiftLocalY = 0;
+
+      const minW = def.minWidth ?? 24;
+      const minH = def.minHeight ?? 14;
+
+      if (drag.assetHandle === 'e' || drag.assetHandle === 'se') {
+        nextW = Math.max(minW, Math.min(900, Math.round(drag.origW + localDx)));
+        shiftLocalX = (nextW - drag.origW) * 0.5;
+      } else if (drag.assetHandle === 'w') {
+        nextW = Math.max(minW, Math.min(900, Math.round(drag.origW - localDx)));
+        shiftLocalX = -(nextW - drag.origW) * 0.5;
+      }
+
+      if (!def.lockDepth && (drag.assetHandle === 's' || drag.assetHandle === 'se')) {
+        nextH = Math.max(minH, Math.min(700, Math.round(drag.origH + localDy)));
+        shiftLocalY = (nextH - drag.origH) * 0.5;
+      }
+
+      const nextX = Math.round(drag.origAssetX + shiftLocalX * cos - shiftLocalY * sin);
+      const nextY = Math.round(drag.origAssetY + shiftLocalX * sin + shiftLocalY * cos);
+      handleUpdateAsset(drag.assetId, { w: nextW, h: nextH, x: nextX, y: nextY, scale: 1 });
       return;
     }
 
@@ -3830,6 +3891,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           const selAsset = (stage.assets || []).find((a) => a.id === selectedAssetId);
           if (!selAsset) return null;
           const def = getStageAssetDef(selAsset.assetType);
+          const dims = getAssetDimensions(selAsset, def);
           return (
             <div
               style={{
@@ -3845,9 +3907,37 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               }}
             >
               <span style={{ color: '#e5e5e5', fontWeight: 700 }}>{def?.label || 'Set Piece'}</span>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <span>Length {Math.round(dims.w)}</span>
+                <input
+                  type="range"
+                  min={def?.minWidth ?? 24}
+                  max={520}
+                  step={4}
+                  value={Math.round(dims.w)}
+                  onPointerDown={() => pushStageUndo()}
+                  onChange={(e) => handleUpdateAsset(selAsset.id, { w: Number(e.target.value), scale: 1 })}
+                  style={{ width: 68 }}
+                />
+              </label>
+              {!def?.lockDepth && (
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <span>Depth {Math.round(dims.h)}</span>
+                  <input
+                    type="range"
+                    min={def?.minHeight ?? 16}
+                    max={360}
+                    step={4}
+                    value={Math.round(dims.h)}
+                    onPointerDown={() => pushStageUndo()}
+                    onChange={(e) => handleUpdateAsset(selAsset.id, { h: Number(e.target.value), scale: 1 })}
+                    style={{ width: 62 }}
+                  />
+                </label>
+              )}
               <label
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
-                title="Object height (0.35 = half-height furniture lit on top by high lights; 0.92 = full-height wall)"
+                title="3D shadow height (0.35 = half-height furniture lit on top by high lights; 0.92 = full-height wall)"
               >
                 <span>Height {selAsset.height.toFixed(2)}</span>
                 <input
@@ -3858,20 +3948,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                   value={selAsset.height}
                   onPointerDown={() => pushStageUndo()}
                   onChange={(e) => handleUpdateAsset(selAsset.id, { height: Number(e.target.value) })}
-                  style={{ width: 68 }}
-                />
-              </label>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <span>Size {Math.round((selAsset.scale || 1) * 100)}%</span>
-                <input
-                  type="range"
-                  min={0.4}
-                  max={2.5}
-                  step={0.05}
-                  value={selAsset.scale || 1}
-                  onPointerDown={() => pushStageUndo()}
-                  onChange={(e) => handleUpdateAsset(selAsset.id, { scale: Number(e.target.value) })}
-                  style={{ width: 68 }}
+                  style={{ width: 62 }}
                 />
               </label>
               <button
@@ -3954,9 +4031,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           handleAddAsset(def, pt.x, pt.y);
         }}
       >
-        {/* Pull-out Modular Set Assets & Lights Drawer */}
+        {/* Pull-Down Top Set Assets & Lights Shelf */}
         <StageAssetDrawer
           open={showAssetDrawer}
+          onSetOpen={setShowAssetDrawer}
           assetsLocked={assetsLocked}
           placedCount={stage.assets?.length || 0}
           onToggleLock={() => {
@@ -3968,7 +4046,6 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           }}
           onAddAssetAtCenter={(def) => handleAddAsset(def)}
           onAddLightAtCenter={(preset) => handleAddLight(preset)}
-          onClose={() => setShowAssetDrawer(false)}
         />
         {/* Layer 1: HiDPI Vector Drawing Canvas (exact pen/charcoal/pressure/gradient engine!) */}
         <canvas
@@ -4018,17 +4095,45 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           }}
         >
           <g transform={worldTransform}>
-            {/* 0b. Unlocked Set Asset Interactive Hitboxes & Transform Handles (click-through when assetsLocked!) */}
+            {/* 0b. Unlocked Set Asset Interactive Hitboxes & Procedural Resize/Rotate Handles (click-through when assetsLocked!) */}
             {!assetsLocked &&
               (stage.assets || []).map((asset) => {
                 const def = getStageAssetDef(asset.assetType);
                 if (!def) return null;
                 const isSel = selectedAssetId === asset.id;
-                const sc = asset.scale || 1;
-                const hw = (def.width * sc) / 2;
-                const hh = (def.height * sc) / 2;
+                const dims = getAssetDimensions(asset, def);
+                const hw = dims.w / 2;
+                const hh = dims.h / 2;
                 const deg = (asset.angle * 180) / Math.PI;
                 const invZ = 1 / Math.max(0.35, stageZoom);
+                const startResizeHandle = (
+                  e: React.PointerEvent,
+                  handle: 'e' | 'w' | 's' | 'se'
+                ) => {
+                  if (e.button !== 0) return;
+                  e.stopPropagation();
+                  const pt = clientToWorld(e.clientX, e.clientY);
+                  dragUndoPushedRef.current = false;
+                  dragRef.current = {
+                    kind: 'asset-resize',
+                    assetId: asset.id,
+                    assetHandle: handle,
+                    origW: dims.w,
+                    origH: dims.h,
+                    origAssetX: asset.x,
+                    origAssetY: asset.y,
+                    origAssetAngle: asset.angle,
+                    startWorldX: pt.x,
+                    startWorldY: pt.y,
+                    startClientX: e.clientX,
+                    startClientY: e.clientY,
+                    startPanX: stagePan.x,
+                    startPanY: stagePan.y,
+                    startRot: stageRotation,
+                    offsetX: 0,
+                    offsetY: 0,
+                  };
+                };
                 return (
                   <g
                     key={`asset-hit-${asset.id}`}
@@ -4105,37 +4210,60 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                             };
                           }}
                         />
-                        {/* Scale handle at bottom-right corner */}
+                        {/* Right & Left procedural length-extension handles */}
                         <rect
-                          x={hw - 4 * invZ}
-                          y={hh - 4 * invZ}
-                          width={9 * invZ}
+                          x={hw + 1 * invZ}
+                          y={-4.5 * invZ}
+                          width={7.5 * invZ}
                           height={9 * invZ}
                           rx={2 * invZ}
                           fill="#ffffff"
                           stroke="#141414"
                           strokeWidth={1.2 * invZ}
-                          style={{ cursor: 'nwse-resize' }}
-                          onPointerDown={(e) => {
-                            if (e.button !== 0) return;
-                            e.stopPropagation();
-                            const pt = clientToWorld(e.clientX, e.clientY);
-                            dragUndoPushedRef.current = false;
-                            dragRef.current = {
-                              kind: 'asset-scale',
-                              assetId: asset.id,
-                              origScale: sc,
-                              origDist: Math.max(10, Math.hypot(pt.x - asset.x, pt.y - asset.y)),
-                              startClientX: e.clientX,
-                              startClientY: e.clientY,
-                              startPanX: stagePan.x,
-                              startPanY: stagePan.y,
-                              startRot: stageRotation,
-                              offsetX: 0,
-                              offsetY: 0,
-                            };
-                          }}
+                          style={{ cursor: 'ew-resize' }}
+                          onPointerDown={(e) => startResizeHandle(e, 'e')}
                         />
+                        <rect
+                          x={-hw - 8.5 * invZ}
+                          y={-4.5 * invZ}
+                          width={7.5 * invZ}
+                          height={9 * invZ}
+                          rx={2 * invZ}
+                          fill="#ffffff"
+                          stroke="#141414"
+                          strokeWidth={1.2 * invZ}
+                          style={{ cursor: 'ew-resize' }}
+                          onPointerDown={(e) => startResizeHandle(e, 'w')}
+                        />
+                        {/* Bottom depth & corner procedural resize handles (for non-wall assets) */}
+                        {!def.lockDepth && (
+                          <>
+                            <rect
+                              x={-4.5 * invZ}
+                              y={hh + 1 * invZ}
+                              width={9 * invZ}
+                              height={7.5 * invZ}
+                              rx={2 * invZ}
+                              fill="#ffffff"
+                              stroke="#141414"
+                              strokeWidth={1.2 * invZ}
+                              style={{ cursor: 'ns-resize' }}
+                              onPointerDown={(e) => startResizeHandle(e, 's')}
+                            />
+                            <rect
+                              x={hw + 0.5 * invZ}
+                              y={hh + 0.5 * invZ}
+                              width={8.5 * invZ}
+                              height={8.5 * invZ}
+                              rx={2 * invZ}
+                              fill="#38bdf8"
+                              stroke="#141414"
+                              strokeWidth={1.2 * invZ}
+                              style={{ cursor: 'nwse-resize' }}
+                              onPointerDown={(e) => startResizeHandle(e, 'se')}
+                            />
+                          </>
+                        )}
                       </>
                     )}
                   </g>
