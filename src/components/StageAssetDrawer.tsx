@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
 import { Lock, Unlock, X } from 'lucide-react';
 import {
+  DP_LIGHT_PRESETS,
+  DpLightPreset,
+  renderLightPresetIcon,
   STAGE_ASSET_CATALOG,
   StageAssetCategory,
   StageAssetDef,
@@ -12,13 +15,17 @@ interface StageAssetDrawerProps {
   placedCount: number;
   onToggleLock: () => void;
   onAddAssetAtCenter: (def: StageAssetDef) => void;
+  onAddLightAtCenter: (preset: DpLightPreset) => void;
   onClose: () => void;
 }
 
-const CATEGORIES: { id: StageAssetCategory; label: string }[] = [
+type DrawerTab = StageAssetCategory | 'lights';
+
+const CATEGORIES: { id: DrawerTab; label: string }[] = [
   { id: 'architecture', label: 'Rooms' },
-  { id: 'furniture', label: 'Furniture' },
-  { id: 'vehicles', label: 'Vehicles' },
+  { id: 'furniture', label: 'Furn.' },
+  { id: 'vehicles', label: 'Veh.' },
+  { id: 'lights', label: 'Lights' },
 ];
 
 export const StageAssetDrawer: React.FC<StageAssetDrawerProps> = ({
@@ -27,13 +34,15 @@ export const StageAssetDrawer: React.FC<StageAssetDrawerProps> = ({
   placedCount,
   onToggleLock,
   onAddAssetAtCenter,
+  onAddLightAtCenter,
   onClose,
 }) => {
-  const [category, setCategory] = useState<StageAssetCategory>('architecture');
+  const [category, setCategory] = useState<DrawerTab>('architecture');
 
   if (!open) return null;
 
-  const items = STAGE_ASSET_CATALOG.filter((a) => a.category === category);
+  const items =
+    category === 'lights' ? [] : STAGE_ASSET_CATALOG.filter((a) => a.category === category);
 
   return (
     <div
@@ -143,7 +152,7 @@ export const StageAssetDrawer: React.FC<StageAssetDrawerProps> = ({
         ))}
       </div>
 
-      {/* Asset Grid */}
+      {/* Asset / Light Grid */}
       <div
         style={{
           flex: 1,
@@ -155,7 +164,67 @@ export const StageAssetDrawer: React.FC<StageAssetDrawerProps> = ({
           alignContent: 'start',
         }}
       >
-        {items.map((def) => {
+        {category === 'lights'
+          ? DP_LIGHT_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('application/x-scriptsketch-light', preset.id);
+                  e.dataTransfer.setData('text/plain', preset.id);
+                  e.dataTransfer.effectAllowed = 'copy';
+                }}
+                onClick={() => onAddLightAtCenter(preset)}
+                title={`Drag onto map or click to add ${preset.label} — ${preset.subtitle}`}
+                style={{
+                  background: '#2a2a2a',
+                  border: '1px solid rgba(255,255,255,0.1)',
+                  borderRadius: 7,
+                  padding: '5px 4px 4px',
+                  cursor: 'grab',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 4,
+                  color: '#d4d4d4',
+                }}
+              >
+                <div
+                  style={{
+                    width: '100%',
+                    height: 52,
+                    background: '#484848',
+                    borderRadius: 4,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <svg
+                    width={64}
+                    height={48}
+                    viewBox="-32 -24 64 48"
+                    style={{ pointerEvents: 'none' }}
+                  >
+                    {renderLightPresetIcon(preset)}
+                  </svg>
+                </div>
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: 600,
+                    lineHeight: 1.15,
+                    textAlign: 'center',
+                    color: '#d4d4d4',
+                  }}
+                >
+                  {preset.label}
+                </span>
+              </button>
+            ))
+          : items.map((def) => {
           const pad = 14;
           const vbW = Math.max(def.width, def.height) + pad * 2;
           const vbH = vbW;

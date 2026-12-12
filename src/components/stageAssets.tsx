@@ -767,6 +767,191 @@ export const STAGE_ASSET_MAP = new Map<string, StageAssetDef>(
   STAGE_ASSET_CATALOG.map((def) => [def.type, def])
 );
 
+export interface DpLightPreset {
+  id: string;
+  label: string;
+  subtitle: string;
+  kind: 'point' | 'cone' | 'area';
+  color: string;
+  intensity: number;
+  radius: number;
+  height: number;
+  coneAngle?: number;
+  width?: number;
+  sourceSize?: number;
+  isRimOnly?: boolean;
+}
+
+export const DP_LIGHT_PRESETS: DpLightPreset[] = [
+  {
+    id: 'point',
+    label: 'Practical / Point',
+    subtitle: '360° point lamp / practical',
+    kind: 'point',
+    color: '#ffe0a3',
+    intensity: 0.85,
+    radius: 380,
+    height: 0.85,
+    sourceSize: 2,
+  },
+  {
+    id: 'chinaball',
+    label: 'China Ball',
+    subtitle: '360° soft diffused globe',
+    kind: 'point',
+    color: '#ffe8bd',
+    intensity: 0.85,
+    radius: 440,
+    height: 1.0,
+    sourceSize: 52,
+  },
+  {
+    id: 'fresnel',
+    label: 'Fresnel Spot',
+    subtitle: 'Crisp directional cone key',
+    kind: 'cone',
+    color: '#fff1d0',
+    intensity: 0.9,
+    radius: 560,
+    height: 1.0,
+    coneAngle: (48 * Math.PI) / 180,
+    sourceSize: 6,
+  },
+  {
+    id: 'area',
+    label: 'Flat Softbox',
+    subtitle: 'SkyPanel / 4×4 soft bank',
+    kind: 'area',
+    color: '#eef6ff',
+    intensity: 0.85,
+    radius: 460,
+    height: 1.1,
+    width: 140,
+  },
+  {
+    id: 'hmi',
+    label: 'HMI / Window',
+    subtitle: 'High-output daylight beam',
+    kind: 'cone',
+    color: '#d8f0ff',
+    intensity: 0.95,
+    radius: 820,
+    height: 1.85,
+    coneAngle: (72 * Math.PI) / 180,
+    sourceSize: 18,
+  },
+  {
+    id: 'rim',
+    label: 'Rim / Backlight',
+    subtitle: 'Bright character edge rim only',
+    kind: 'cone',
+    color: '#bae6fd',
+    intensity: 1.0,
+    radius: 810,
+    height: 1.05,
+    coneAngle: (42 * Math.PI) / 180,
+    sourceSize: 6,
+    isRimOnly: true,
+  },
+  {
+    id: 'tube',
+    label: 'Astera Tube',
+    subtitle: 'Linear practical LED tube',
+    kind: 'area',
+    color: '#fdba74',
+    intensity: 0.8,
+    radius: 340,
+    height: 0.75,
+    width: 110,
+  },
+];
+
+/**
+ * Iconic top-down SVG preview for each DP light preset (centered at 0,0 in a 64x48 viewBox).
+ */
+export function renderLightPresetIcon(preset: DpLightPreset): React.ReactNode {
+  const col = preset.color;
+  if (preset.isRimOnly) {
+    // Rim / Backlight: little circle with a bright rim crescent + bar
+    return (
+      <g>
+        <rect x={-16} y={-13} width={4.5} height={26} rx={1.5} fill={col} stroke="#141414" strokeWidth={1.3} />
+        <line x1={-11.5} y1={-9} x2={-4} y2={-6} stroke={col} strokeWidth={1.1} strokeDasharray="2 2" opacity={0.7} />
+        <line x1={-11.5} y1={9} x2={-4} y2={6} stroke={col} strokeWidth={1.1} strokeDasharray="2 2" opacity={0.7} />
+        <circle cx={6} cy={0} r={9.5} fill="#262626" stroke="#141414" strokeWidth={1.5} />
+        {/* Bright rim edge on the circle facing the bar */}
+        <path d="M 3.5 -9 A 9.5 9.5 0 0 0 3.5 9" fill="none" stroke={col} strokeWidth={3.2} strokeLinecap="round" opacity={0.75} />
+        <path d="M 1.5 -7 A 9.5 9.5 0 0 0 1.5 7" fill="none" stroke="#ffffff" strokeWidth={1.5} strokeLinecap="round" />
+      </g>
+    );
+  }
+  if (preset.id === 'chinaball') {
+    return (
+      <g>
+        <circle cx={0} cy={0} r={17} fill={col} fillOpacity={0.22} stroke={col} strokeWidth={1.2} strokeDasharray="3 2.5" />
+        <circle cx={0} cy={0} r={10} fill="rgba(22,22,22,0.72)" stroke={col} strokeWidth={1.8} />
+        <circle cx={0} cy={0} r={4.5} fill={col} />
+      </g>
+    );
+  }
+  if (preset.kind === 'point') {
+    return (
+      <g>
+        {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
+          <line
+            key={deg}
+            x1={10}
+            y1={0}
+            x2={15.5}
+            y2={0}
+            transform={`rotate(${deg})`}
+            stroke={col}
+            strokeWidth={1.4}
+            strokeLinecap="round"
+            opacity={0.8}
+          />
+        ))}
+        <circle cx={0} cy={0} r={7.5} fill="rgba(22,22,22,0.78)" stroke={col} strokeWidth={1.8} />
+        <circle cx={0} cy={0} r={3.8} fill={col} />
+      </g>
+    );
+  }
+  if (preset.id === 'tube') {
+    return (
+      <g>
+        <polygon points="-2,-16 18,-20 18,20 -2,16" fill={col} fillOpacity={0.2} />
+        <rect x={-7} y={-16} width={5} height={32} rx={2.5} fill={col} stroke="#141414" strokeWidth={1.4} />
+      </g>
+    );
+  }
+  if (preset.kind === 'area') {
+    return (
+      <g>
+        <polygon points="-1,-15 20,-21 20,21 -1,15" fill={col} fillOpacity={0.22} />
+        <rect x={-11} y={-15} width={10} height={30} rx={2} fill="#1f1f1f" stroke={col} strokeWidth={1.8} />
+        <line x1={-1} y1={-13} x2={-1} y2={13} stroke={col} strokeWidth={2.8} />
+      </g>
+    );
+  }
+  if (preset.id === 'hmi') {
+    return (
+      <g>
+        <polygon points="0,-9 22,-20 22,20 0,9" fill={col} fillOpacity={0.25} />
+        <rect x={-16} y={-9} width={16} height={18} rx={2} fill="#1f1f1f" stroke={col} strokeWidth={1.8} />
+        <line x1={0} y1={-8} x2={0} y2={8} stroke="#ffffff" strokeWidth={2.4} />
+      </g>
+    );
+  }
+  // Fresnel Spot
+  return (
+    <g>
+      <polygon points="2,-6 21,-16 21,16 2,6" fill={col} fillOpacity={0.24} />
+      <polygon points="-15,-9 2,-5 2,5 -15,9" fill="#1f1f1f" stroke={col} strokeWidth={1.8} />
+      <line x1={2} y1={-5} x2={2} y2={5} stroke={col} strokeWidth={2.5} />
+    </g>
+  );
+}
+
 export function getStageAssetDef(type: string): StageAssetDef | undefined {
   return STAGE_ASSET_MAP.get(type);
 }

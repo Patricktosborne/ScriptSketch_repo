@@ -49,7 +49,7 @@ import {
   smoothStrokePoints,
 } from '../drawing/vectorRenderer';
 import { computeActorLighting, renderStageLighting } from './stageLighting';
-import { getStageAssetDef, StageAssetDef } from './stageAssets';
+import { DP_LIGHT_PRESETS, DpLightPreset, getStageAssetDef, StageAssetDef } from './stageAssets';
 import { StageAssetDrawer } from './StageAssetDrawer';
 
 interface TopDownStageViewProps {
@@ -119,105 +119,6 @@ function offsetVectorElement(el: VectorElement, dx: number, dy: number): VectorE
 
 const PAPER_BG = '#808080'; // 50% neutral grey endless stage surface
 const THREE_CHAR_WIDTH = 102; // 3 × 34px character icon width -> switch to 5-control-point editable spline
-
-interface DpLightPreset {
-  id: string;
-  label: string;
-  subtitle: string;
-  kind: 'point' | 'cone' | 'area';
-  color: string;
-  intensity: number;
-  radius: number;
-  height: number;
-  coneAngle?: number;
-  width?: number;
-  sourceSize?: number;
-  isRimOnly?: boolean;
-}
-
-const DP_LIGHT_PRESETS: DpLightPreset[] = [
-  {
-    id: 'point',
-    label: 'Practical / Point',
-    subtitle: '360° point lamp / practical',
-    kind: 'point',
-    color: '#ffe0a3',
-    intensity: 0.85,
-    radius: 380,
-    height: 0.85,
-    sourceSize: 2,
-  },
-  {
-    id: 'chinaball',
-    label: 'China Ball / Lantern',
-    subtitle: '360° soft diffused globe',
-    kind: 'point',
-    color: '#ffe8bd',
-    intensity: 0.85,
-    radius: 440,
-    height: 1.0,
-    sourceSize: 52,
-  },
-  {
-    id: 'fresnel',
-    label: 'Fresnel Spot',
-    subtitle: 'Crisp directional cone key',
-    kind: 'cone',
-    color: '#fff1d0',
-    intensity: 0.9,
-    radius: 560,
-    height: 1.0,
-    coneAngle: (48 * Math.PI) / 180,
-    sourceSize: 6,
-  },
-  {
-    id: 'area',
-    label: 'Flat Area / Softbox',
-    subtitle: 'SkyPanel / 4×4 soft bank',
-    kind: 'area',
-    color: '#eef6ff',
-    intensity: 0.85,
-    radius: 460,
-    height: 1.1,
-    width: 140,
-  },
-  {
-    id: 'hmi',
-    label: 'HMI / Window Key',
-    subtitle: 'High-output daylight beam',
-    kind: 'cone',
-    color: '#d8f0ff',
-    intensity: 0.95,
-    radius: 820,
-    height: 1.85,
-    coneAngle: (72 * Math.PI) / 180,
-    sourceSize: 18,
-  },
-  {
-    id: 'rim',
-    label: 'Rim / Backlight',
-    subtitle: 'Bright character edge rim only',
-    kind: 'cone',
-    color: '#bae6fd',
-    intensity: 1.0,
-    radius: 810,
-    height: 1.05,
-    coneAngle: (42 * Math.PI) / 180,
-    sourceSize: 6,
-    isRimOnly: true,
-  },
-  {
-    id: 'tube',
-    label: 'Tube / Astera Bar',
-    subtitle: 'Linear practical LED tube',
-    kind: 'area',
-    color: '#fdba74',
-    intensity: 0.8,
-    radius: 340,
-    height: 0.75,
-    width: 110,
-  },
-];
 
 /** Default 3 interior control points [P1, P2, P3] with a gentle natural curve between start and end */
 function defaultInteriorSplinePoints(
@@ -1457,12 +1358,15 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     onChangeCharacterColor?.(charName, nextColor);
   };
 
-  const handleAddLight = (preset: DpLightPreset) => {
+  const handleAddLight = (preset: DpLightPreset, worldX?: number, worldY?: number) => {
     const svg = svgRef.current;
     const rect = svg ? svg.getBoundingClientRect() : null;
     const centerWorld = rect
       ? clientToWorld(rect.left + rect.width / 2, rect.top + rect.height / 2)
       : { x: 0, y: -110 };
+
+    const lx = worldX !== undefined ? Math.round(worldX) : Math.round(centerWorld.x);
+    const ly = worldY !== undefined ? Math.round(worldY) : Math.round(centerWorld.y - 40);
 
     const newLight: StageLight = {
       id: `light-${uuidv4().slice(0, 8)}`,
@@ -1483,8 +1387,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       lights: {
         ...(keyframe.lights || {}),
         [newLight.id]: {
-          x: Math.round(centerWorld.x),
-          y: Math.round(centerWorld.y - 40),
+          x: lx,
+          y: ly,
           angle: Math.PI / 2,
         },
       },
@@ -4023,12 +3927,24 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         style={{ flex: 1, position: 'relative', overflow: 'hidden', background: PAPER_BG }}
         onContextMenu={(e) => e.preventDefault()}
         onDragOver={(e) => {
-          if (e.dataTransfer.types.includes('application/x-scriptsketch-asset')) {
+          if (
+            e.dataTransfer.types.includes('application/x-scriptsketch-asset') ||
+            e.dataTransfer.types.includes('application/x-scriptsketch-light')
+          ) {
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
           }
         }}
         onDrop={(e) => {
+          const lightId = e.dataTransfer.getData('application/x-scriptsketch-light');
+          if (lightId) {
+            e.preventDefault();
+            const preset = DP_LIGHT_PRESETS.find((p) => p.id === lightId);
+            if (!preset) return;
+            const pt = clientToWorld(e.clientX, e.clientY);
+            handleAddLight(preset, pt.x, pt.y);
+            return;
+          }
           const assetType = e.dataTransfer.getData('application/x-scriptsketch-asset');
           if (!assetType) return;
           e.preventDefault();
@@ -4038,7 +3954,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           handleAddAsset(def, pt.x, pt.y);
         }}
       >
-        {/* Pull-out Modular Set Assets Drawer */}
+        {/* Pull-out Modular Set Assets & Lights Drawer */}
         <StageAssetDrawer
           open={showAssetDrawer}
           assetsLocked={assetsLocked}
@@ -4051,6 +3967,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
             });
           }}
           onAddAssetAtCenter={(def) => handleAddAsset(def)}
+          onAddLightAtCenter={(preset) => handleAddLight(preset)}
           onClose={() => setShowAssetDrawer(false)}
         />
         {/* Layer 1: HiDPI Vector Drawing Canvas (exact pen/charcoal/pressure/gradient engine!) */}
@@ -4644,6 +4561,36 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                         y2={areaHalfW - 2}
                         stroke={l.color}
                         strokeWidth={3}
+                      />
+                    </g>
+                  ) : l.isRimOnly ? (
+                    /* Rim / Backlight icon: little circle with a bright rim crescent + bar */
+                    <g transform={`translate(${pose.x}, ${pose.y}) rotate(${deg})`} style={{ cursor: 'grab' }}>
+                      <rect
+                        x={-11}
+                        y={-10}
+                        width={4}
+                        height={20}
+                        rx={1.4}
+                        fill={l.color}
+                        stroke="#141414"
+                        strokeWidth={1.3}
+                      />
+                      <circle cx={4} cy={0} r={7} fill="#262626" stroke="#141414" strokeWidth={1.5} />
+                      <path
+                        d="M 2 -6.7 A 7 7 0 0 0 2 6.7"
+                        fill="none"
+                        stroke={l.color}
+                        strokeWidth={2.6}
+                        strokeLinecap="round"
+                        opacity={0.85}
+                      />
+                      <path
+                        d="M 0.5 -5.2 A 7 7 0 0 0 0.5 5.2"
+                        fill="none"
+                        stroke="#ffffff"
+                        strokeWidth={1.3}
+                        strokeLinecap="round"
                       />
                     </g>
                   ) : (
