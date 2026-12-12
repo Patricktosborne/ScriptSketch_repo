@@ -110,6 +110,32 @@ interface CopiedSceneSet {
 }
 let copiedSceneSetBuffer: CopiedSceneSet | null = null;
 
+const LIGHT_PIE_COLORS = [
+  '#ffffff', // Clean White
+  '#ffe0a3', // Warm Tungsten
+  '#fdba74', // Amber
+  '#ff8a5b', // Candle / Sunset
+  '#f87171', // Red Gel
+  '#e879f9', // Neon Magenta
+  '#a78bfa', // Violet
+  '#93c5fd', // Moonlight Blue
+  '#d8f0ff', // HMI Daylight
+  '#5eead4', // Cyan / Teal
+];
+
+function annularWedgePath(rIn: number, rOut: number, a0: number, a1: number): string {
+  const x0o = Math.cos(a0) * rOut;
+  const y0o = Math.sin(a0) * rOut;
+  const x1o = Math.cos(a1) * rOut;
+  const y1o = Math.sin(a1) * rOut;
+  const x1i = Math.cos(a1) * rIn;
+  const y1i = Math.sin(a1) * rIn;
+  const x0i = Math.cos(a0) * rIn;
+  const y0i = Math.sin(a0) * rIn;
+  const largeArc = a1 - a0 > Math.PI ? 1 : 0;
+  return `M ${x0o} ${y0o} A ${rOut} ${rOut} 0 ${largeArc} 1 ${x1o} ${y1o} L ${x1i} ${y1i} A ${rIn} ${rIn} 0 ${largeArc} 0 ${x0i} ${y0i} Z`;
+}
+
 interface ResolvedStagePose {
   camera: StageCameraPose;
   characters: Record<string, { x: number; y: number; angle: number }>;
@@ -635,6 +661,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   } | null>(null);
   const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
   const [selectedLightId, setSelectedLightId] = useState<string | null>(null);
+  const [pieLightId, setPieLightId] = useState<string | null>(null);
+  const lastLightTapRef = useRef<{ id: string; time: number } | null>(null);
   const [selectedTimelineKey, setSelectedTimelineKey] = useState<{
     track: TimelineTrack;
     panelId: string;
@@ -712,6 +740,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         setEditingCrop(false);
         setMapSelectLasso(false);
         setLassoSelectPts([]);
+        setPieLightId(null);
         setSelectedCharId(null);
         setSelectedLightId(null);
         setSelectedRefId(null);
@@ -839,6 +868,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   useEffect(() => {
     setSelectedAssetId(null);
     setSelectedLightId(null);
+    setPieLightId(null);
     setSelectedRefId(null);
     setSelectedCharId(null);
     setEditingCrop(false);
@@ -1293,6 +1323,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       | 'char-aim'
       | 'light'
       | 'light-aim'
+      | 'light-pie-scrub'
+      | 'light-pie-color'
       | 'pen'
       | 'lasso'
       | 'wall'
@@ -1316,6 +1348,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     charId?: string;
     pathCpIdx?: number; // 0, 1, or 2 (interior control points P1, P2, P3 of 5-point spline)
     lightId?: string;
+    origIntensity?: number;
+    origHeight?: number;
     refId?: string;
     assetId?: string;
     assetGroupStart?: Record<string, { x: number; y: number }>;
@@ -2411,6 +2445,56 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     const pt = clientToWorld(e.clientX, e.clientY);
     const hitScale = 1 / Math.max(0.25, stageZoom);
 
+    // -1. If radial Light Pie Menu is open, handle Color Wheel ring & center Brightness/Height XY scrub pad FIRST!
+    if (pieLightId) {
+      const pLight = (stage.lights || []).find((l) => l.id === pieLightId);
+      const pPose = pLight ? keyframe.lights?.[pLight.id] || { x: 0, y: -110, angle: Math.PI / 2 } : null;
+      if (pLight && pPose) {
+        const invZ = 1 / Math.max(0.4, stageZoom);
+        const dist = Math.hypot(pt.x - pPose.x, pt.y - pPose.y);
+        const innerR = 44 * invZ;
+        const outerR = 82 * invZ;
+        if (dist <= innerR) {
+          dragRef.current = {
+            kind: 'light-pie-scrub',
+            lightId: pLight.id,
+            origIntensity: pLight.intensity,
+            origHeight: pLight.height,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            startPanX: stagePan.x,
+            startPanY: stagePan.y,
+            startRot: stageRotation,
+            offsetX: 0,
+            offsetY: 0,
+          };
+          return;
+        }
+        if (dist <= outerR) {
+          const ang = Math.atan2(pt.y - pPose.y, pt.x - pPose.x);
+          const norm = ((ang + Math.PI / 2) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+          const idx = Math.floor((norm / (Math.PI * 2)) * LIGHT_PIE_COLORS.length) % LIGHT_PIE_COLORS.length;
+          handleUpdateLight(pLight.id, { color: LIGHT_PIE_COLORS[idx] }, true);
+          dragUndoPushedRef.current = true;
+          dragRef.current = {
+            kind: 'light-pie-color',
+            lightId: pLight.id,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            startPanX: stagePan.x,
+            startPanY: stagePan.y,
+            startRot: stageRotation,
+            offsetX: 0,
+            offsetY: 0,
+          };
+          return;
+        }
+      }
+      // Clicked outside the pie menu -> dismiss it cleanly
+      setPieLightId(null);
+      return;
+    }
+
     // 0. If in Crop Edit Mode, hit-test Crop Box EDGE handles & edge lines FIRST!
     if (editingCrop && stage.cropBox) {
       const cb = stage.cropBox;
@@ -2515,11 +2599,22 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       }
     }
 
-    // 1b. Light bodies
+    // 1b. Light bodies (single-click drags; double-click / double-tap opens radial Color + Brightness/Height Pie Menu!)
     for (const l of stage.lights || []) {
       const pose = keyframe.lights?.[l.id];
       if (!pose) continue;
       if (Math.hypot(pt.x - pose.x, pt.y - pose.y) <= 18 * hitScale) {
+        const now = performance.now();
+        if (lastLightTapRef.current && lastLightTapRef.current.id === l.id && now - lastLightTapRef.current.time < 360) {
+          lastLightTapRef.current = null;
+          setSelectedLightId(l.id);
+          setPieLightId(l.id);
+          setSelectedCharId(null);
+          setSelectedRefId(null);
+          setSelectedAssetId(null);
+          return;
+        }
+        lastLightTapRef.current = { id: l.id, time: now };
         setSelectedLightId(l.id);
         setSelectedCharId(null);
         setSelectedRefId(null);
@@ -3500,6 +3595,34 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       }
       const deg = Math.round((Math.atan2(pt.y - refObj.y, pt.x - refObj.x) * 180) / Math.PI + 90);
       updateRefImage(drag.refId, { rotation: deg });
+      return;
+    }
+
+    if (
+      drag.kind === 'light-pie-scrub' &&
+      drag.lightId &&
+      drag.origIntensity !== undefined &&
+      drag.origHeight !== undefined
+    ) {
+      if (!dragUndoPushedRef.current) {
+        pushStageUndo();
+        dragUndoPushedRef.current = true;
+      }
+      // Left/Right -> Brightness (Intensity 0.10..1.50); Up/Down -> Height (0.15..2.40)
+      const dxPx = e.clientX - drag.startClientX;
+      const dyPx = e.clientY - drag.startClientY;
+      const nextIntensity = Math.max(0.1, Math.min(1.5, Number((drag.origIntensity + dxPx * 0.006).toFixed(2))));
+      const nextHeight = Math.max(0.15, Math.min(2.4, Number((drag.origHeight - dyPx * 0.008).toFixed(2))));
+      handleUpdateLight(drag.lightId, { intensity: nextIntensity, height: nextHeight });
+      return;
+    }
+
+    if (drag.kind === 'light-pie-color' && drag.lightId) {
+      const pPose = keyframe.lights?.[drag.lightId] || { x: 0, y: -110, angle: Math.PI / 2 };
+      const ang = Math.atan2(pt.y - pPose.y, pt.x - pPose.x);
+      const norm = ((ang + Math.PI / 2) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+      const idx = Math.floor((norm / (Math.PI * 2)) * LIGHT_PIE_COLORS.length) % LIGHT_PIE_COLORS.length;
+      handleUpdateLight(drag.lightId, { color: LIGHT_PIE_COLORS[idx] });
       return;
     }
 
@@ -6266,6 +6389,160 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                   })()}
               </g>
             )}
+
+            {/* 9. Radial Light Pie Menu (double-click any light: outer color wheel + inner XY scrub for Brightness & Height) */}
+            {pieLightId &&
+              (() => {
+                const pLight = (stage.lights || []).find((l) => l.id === pieLightId);
+                if (!pLight) return null;
+                const pPose = keyframe.lights?.[pLight.id] || { x: 0, y: -110, angle: Math.PI / 2 };
+                const invZ = 1 / Math.max(0.4, stageZoom);
+                const innerR = 44 * invZ;
+                const outerR = 78 * invZ;
+                const padR = 40 * invZ;
+                const n = LIGHT_PIE_COLORS.length;
+                const step = (Math.PI * 2) / n;
+                const gap = 0.035;
+                // Map current intensity (0.1..1.5) -> [-1..1] X and height (0.15..2.4) -> [1..-1] Y inside scrub pad
+                const dotX = (((pLight.intensity - 0.1) / 1.4) * 2 - 1) * (padR * 0.62);
+                const dotY = (1 - ((pLight.height - 0.15) / 2.25) * 2) * (padR * 0.62);
+                return (
+                  <g transform={`translate(${pPose.x}, ${pPose.y})`}>
+                    {/* Soft backdrop shadow */}
+                    <circle
+                      cx={0}
+                      cy={0}
+                      r={outerR + 4 * invZ}
+                      fill="rgba(16, 16, 16, 0.72)"
+                      stroke="rgba(255,255,255,0.12)"
+                      strokeWidth={1.2 * invZ}
+                    />
+                    {/* Outer Color Wheel Wedges */}
+                    {LIGHT_PIE_COLORS.map((col, idx) => {
+                      const a0 = -Math.PI / 2 + idx * step + gap * 0.5;
+                      const a1 = -Math.PI / 2 + (idx + 1) * step - gap * 0.5;
+                      const isCur = pLight.color.toLowerCase() === col.toLowerCase();
+                      return (
+                        <path
+                          key={col}
+                          d={annularWedgePath(innerR, isCur ? outerR + 3 * invZ : outerR, a0, a1)}
+                          fill={col}
+                          stroke={isCur ? '#ffffff' : '#181818'}
+                          strokeWidth={(isCur ? 2 : 1.2) * invZ}
+                          style={{ cursor: 'pointer' }}
+                        />
+                      );
+                    })}
+                    {/* Inner 2D Scrub Pad: Left/Right = Brightness, Up/Down = Height */}
+                    <circle
+                      cx={0}
+                      cy={0}
+                      r={padR}
+                      fill="rgba(24, 24, 24, 0.92)"
+                      stroke="rgba(255,255,255,0.18)"
+                      strokeWidth={1.1 * invZ}
+                      style={{ cursor: 'move' }}
+                    />
+                    {/* Crosshair axes */}
+                    <line
+                      x1={-padR * 0.78}
+                      y1={0}
+                      x2={padR * 0.78}
+                      y2={0}
+                      stroke="rgba(255,255,255,0.18)"
+                      strokeWidth={1 * invZ}
+                      style={{ pointerEvents: 'none' }}
+                    />
+                    <line
+                      x1={0}
+                      y1={-padR * 0.78}
+                      x2={0}
+                      y2={padR * 0.78}
+                      stroke="rgba(255,255,255,0.18)"
+                      strokeWidth={1 * invZ}
+                      style={{ pointerEvents: 'none' }}
+                    />
+                    {/* Micro axis hints */}
+                    <text
+                      x={0}
+                      y={-padR * 0.62}
+                      textAnchor="middle"
+                      fontSize={7.5 * invZ}
+                      fontWeight={700}
+                      fill="#a3a3a3"
+                      style={{ pointerEvents: 'none', userSelect: 'none' }}
+                    >
+                      ↑ HI
+                    </text>
+                    <text
+                      x={0}
+                      y={padR * 0.78}
+                      textAnchor="middle"
+                      fontSize={7.5 * invZ}
+                      fontWeight={700}
+                      fill="#a3a3a3"
+                      style={{ pointerEvents: 'none', userSelect: 'none' }}
+                    >
+                      ↓ LO
+                    </text>
+                    <text
+                      x={-padR * 0.76}
+                      y={2.5 * invZ}
+                      textAnchor="start"
+                      fontSize={7 * invZ}
+                      fontWeight={700}
+                      fill="#a3a3a3"
+                      style={{ pointerEvents: 'none', userSelect: 'none' }}
+                    >
+                      -
+                    </text>
+                    <text
+                      x={padR * 0.76}
+                      y={2.5 * invZ}
+                      textAnchor="end"
+                      fontSize={7 * invZ}
+                      fontWeight={700}
+                      fill="#a3a3a3"
+                      style={{ pointerEvents: 'none', userSelect: 'none' }}
+                    >
+                      +
+                    </text>
+                    {/* Live (Brightness, Height) indicator dot */}
+                    <circle
+                      cx={dotX}
+                      cy={dotY}
+                      r={5 * invZ}
+                      fill={pLight.color}
+                      stroke="#141414"
+                      strokeWidth={1.4 * invZ}
+                      style={{ pointerEvents: 'none' }}
+                    />
+                    {/* Live numeric readout pill below wheel */}
+                    <rect
+                      x={-54 * invZ}
+                      y={outerR + 8 * invZ}
+                      width={108 * invZ}
+                      height={18 * invZ}
+                      rx={5 * invZ}
+                      fill="rgba(20, 20, 20, 0.9)"
+                      stroke="rgba(255,255,255,0.16)"
+                      strokeWidth={1 * invZ}
+                      style={{ pointerEvents: 'none' }}
+                    />
+                    <text
+                      x={0}
+                      y={outerR + 20 * invZ}
+                      textAnchor="middle"
+                      fontSize={9 * invZ}
+                      fontWeight={700}
+                      fill="#e5e5e5"
+                      style={{ pointerEvents: 'none', userSelect: 'none', fontFamily: 'monospace' }}
+                    >
+                      {`B ${Math.round(pLight.intensity * 100)}% · H ${pLight.height.toFixed(2)}`}
+                    </text>
+                  </g>
+                );
+              })()}
           </g>
         </svg>
       </div>
