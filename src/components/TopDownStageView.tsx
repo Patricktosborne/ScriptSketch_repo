@@ -592,7 +592,24 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   const [selectedRefId, setSelectedRefId] = useState<string | null>(null);
   const [showAssetDrawer, setShowAssetDrawer] = useState(false);
   const [assetsLocked, setAssetsLocked] = useState(false);
-  const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
+  const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
+  const selectedAssetId =
+    selectedAssetIds.length > 0 ? selectedAssetIds[selectedAssetIds.length - 1] : null;
+  const setSelectedAssetId = useCallback((id: string | null) => {
+    setSelectedAssetIds(id ? [id] : []);
+  }, []);
+  const [wallHostHint, setWallHostHint] = useState<string | null>(null);
+  const wallHostHintTimerRef = useRef<number | null>(null);
+  const showWallHostHint = useCallback((msg: string) => {
+    setWallHostHint(msg);
+    if (wallHostHintTimerRef.current !== null) {
+      window.clearTimeout(wallHostHintTimerRef.current);
+    }
+    wallHostHintTimerRef.current = window.setTimeout(() => {
+      setWallHostHint(null);
+      wallHostHintTimerRef.current = null;
+    }, 2400);
+  }, []);
   const [snapIndicator, setSnapIndicator] = useState<{
     x: number;
     y: number;
@@ -1099,6 +1116,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     lightId?: string;
     refId?: string;
     assetId?: string;
+    assetGroupStart?: Record<string, { x: number; y: number }>;
     assetHandle?: 'e' | 'w' | 's' | 'se';
     origAssetX?: number;
     origAssetY?: number;
@@ -1226,39 +1244,45 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
   };
 
   const handleAddAsset = (def: StageAssetDef, worldX?: number, worldY?: number) => {
-    pushStageUndo();
     const curr = stageLatestRef.current;
     const cx = worldX ?? Math.round(-stagePan.x / Math.max(0.2, stageZoom));
     const cy = worldY ?? Math.round(-stagePan.y / Math.max(0.2, stageZoom));
     const existingAssets = curr.assets || [];
 
-    // Dragging a Door or Window onto an existing Straight Wall embeds it directly into that wall!
-    if ((def.type === 'wall-door' || def.type === 'wall-window') && worldX !== undefined && worldY !== undefined) {
-      const target = findWallEmbedTarget(existingAssets, cx, cy);
-      if (target) {
-        const openingKind: 'door' | 'window' = def.type === 'wall-door' ? 'door' : 'window';
-        const newOpening: StageWallOpening = {
-          id: uuidv4(),
-          kind: openingKind,
-          offset: target.offset,
-          width: openingKind === 'door' ? 50 : 68,
-        };
-        onChangeStageData(sceneId, {
-          ...curr,
-          assets: existingAssets.map((a) =>
-            a.id === target.wall.id ? { ...a, openings: [...(a.openings || []), newOpening] } : a
-          ),
-        });
-        setAssetsLocked(false);
-        setSelectedAssetId(target.wall.id);
-        setSelectedCharId(null);
-        setSelectedLightId(null);
-        setSelectedRefId(null);
-        setEditingCrop(false);
+    // Doors and Windows can ONLY be created when dragged onto an existing Straight Wall!
+    if (def.requiresWallHost || def.type === 'wall-door' || def.type === 'wall-window') {
+      const target =
+        worldX !== undefined && worldY !== undefined
+          ? findWallEmbedTarget(existingAssets, cx, cy)
+          : null;
+      if (!target) {
+        showWallHostHint(`Drag ${def.label.replace(' (Wall)', '')} onto a Straight Wall to place`);
         return;
       }
+      pushStageUndo();
+      const openingKind: 'door' | 'window' = def.type === 'wall-door' ? 'door' : 'window';
+      const newOpening: StageWallOpening = {
+        id: uuidv4(),
+        kind: openingKind,
+        offset: target.offset,
+        width: openingKind === 'door' ? 50 : 68,
+      };
+      onChangeStageData(sceneId, {
+        ...curr,
+        assets: existingAssets.map((a) =>
+          a.id === target.wall.id ? { ...a, openings: [...(a.openings || []), newOpening] } : a
+        ),
+      });
+      setAssetsLocked(false);
+      setSelectedAssetId(target.wall.id);
+      setSelectedCharId(null);
+      setSelectedLightId(null);
+      setSelectedRefId(null);
+      setEditingCrop(false);
+      return;
     }
 
+    pushStageUndo();
     let newAsset: StageAssetInstance = {
       id: uuidv4(),
       assetType: def.type,
@@ -1269,7 +1293,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
       h: def.height,
       scale: 1,
       height: def.defaultHeight,
-      castShadow: true,
+      castShadow: def.defaultCastShadow !== false,
     };
 
     let nextAssets = [...existingAssets, newAsset];
@@ -1304,37 +1328,42 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     });
   };
 
-  const handleDuplicateAsset = (assetId: string) => {
+  const handleDuplicateAssets = (ids: string[]) => {
+    if (ids.length === 0) return;
     const curr = stageLatestRef.current;
-    const src = (curr.assets || []).find((a) => a.id === assetId);
-    if (!src) return;
+    const idSet = new Set(ids);
+    const sources = (curr.assets || []).filter((a) => idSet.has(a.id));
+    if (sources.length === 0) return;
     pushStageUndo();
-    const copy: StageAssetInstance = {
+    const copies: StageAssetInstance[] = sources.map((src) => ({
       ...src,
       id: uuidv4(),
       x: Math.round(src.x + 28),
       y: Math.round(src.y + 28),
-    };
+      openings: src.openings ? src.openings.map((o) => ({ ...o, id: uuidv4() })) : undefined,
+    }));
     onChangeStageData(sceneId, {
       ...curr,
-      assets: [...(curr.assets || []), copy],
+      assets: [...(curr.assets || []), ...copies],
     });
-    setSelectedAssetId(copy.id);
+    setSelectedAssetIds(copies.map((c) => c.id));
   };
 
-  const handleRemoveAsset = (assetId: string) => {
+  const handleRemoveAssets = (ids: string[]) => {
+    if (ids.length === 0) return;
     pushStageUndo();
+    const idSet = new Set(ids);
     const curr = stageLatestRef.current;
     onChangeStageData(sceneId, {
       ...curr,
-      assets: (curr.assets || []).filter((a) => a.id !== assetId),
+      assets: (curr.assets || []).filter((a) => !idSet.has(a.id)),
     });
-    if (selectedAssetId === assetId) setSelectedAssetId(null);
+    setSelectedAssetIds((prev) => prev.filter((id) => !idSet.has(id)));
   };
 
-  // Delete selected set asset, light, reference image, or timeline key with Delete / Backspace
+  // Delete selected set asset(s), light, reference image, or timeline key with Delete / Backspace
   useEffect(() => {
-    if (!selectedLightId && !selectedTimelineKey && !selectedRefId && !selectedAssetId) return;
+    if (!selectedLightId && !selectedTimelineKey && !selectedRefId && selectedAssetIds.length === 0) return;
     const onDelKey = (e: KeyboardEvent) => {
       const active = document.activeElement as HTMLElement | null;
       if (
@@ -1345,10 +1374,10 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         return;
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selectedAssetId && !assetsLocked) {
+        if (selectedAssetIds.length > 0 && !assetsLocked) {
           e.preventDefault();
           e.stopPropagation();
-          handleRemoveAsset(selectedAssetId);
+          handleRemoveAssets(selectedAssetIds);
         } else if (isPointerInside && selectedLightId) {
           e.preventDefault();
           e.stopPropagation();
@@ -1366,7 +1395,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
     };
     window.addEventListener('keydown', onDelKey, true);
     return () => window.removeEventListener('keydown', onDelKey, true);
-  }, [selectedLightId, selectedTimelineKey, selectedRefId, selectedAssetId, assetsLocked, isPointerInside, sceneId]);
+  }, [selectedLightId, selectedTimelineKey, selectedRefId, selectedAssetIds, assetsLocked, isPointerInside, sceneId]);
 
   const handleClearCurrentKeyframe = () => {
     pushStageUndo();
@@ -2787,7 +2816,30 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         pushStageUndo();
         dragUndoPushedRef.current = true;
       }
-      const allAssets = stageLatestRef.current.assets || [];
+      const curr = stageLatestRef.current;
+      const allAssets = curr.assets || [];
+
+      // Multi-asset group move (Shift-selected world pieces move together!)
+      const groupStart = drag.assetGroupStart;
+      if (
+        groupStart &&
+        Object.keys(groupStart).length > 1 &&
+        drag.startWorldX !== undefined &&
+        drag.startWorldY !== undefined
+      ) {
+        const dx = Math.round(pt.x - drag.startWorldX);
+        const dy = Math.round(pt.y - drag.startWorldY);
+        setSnapIndicator(null);
+        onChangeStageData(sceneId, {
+          ...curr,
+          assets: allAssets.map((a) => {
+            const st = groupStart[a.id];
+            return st ? { ...a, x: st.x + dx, y: st.y + dy } : a;
+          }),
+        });
+        return;
+      }
+
       const moving = allAssets.find((a) => a.id === drag.assetId);
       let nextX = Math.round(pt.x - drag.offsetX);
       let nextY = Math.round(pt.y - drag.offsetY);
@@ -4019,12 +4071,69 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
         </div>
       )}
 
-      {/* Selected Set Asset Inspector Strip */}
+      {/* Selected Set Asset(s) Inspector Strip */}
       {!assetsLocked &&
-        selectedAssetId &&
+        selectedAssetIds.length > 0 &&
         (() => {
-          const selAsset = (stage.assets || []).find((a) => a.id === selectedAssetId);
-          if (!selAsset) return null;
+          const allAssets = stage.assets || [];
+          const selectedList = allAssets.filter((a) => selectedAssetIds.includes(a.id));
+          if (selectedList.length === 0) return null;
+          if (selectedList.length > 1) {
+            return (
+              <div
+                style={{
+                  background: '#252525',
+                  borderBottom: '1px solid rgba(255,255,255,0.1)',
+                  padding: '5px 10px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 10,
+                  fontSize: 10.5,
+                  color: '#d4d4d4',
+                }}
+              >
+                <span style={{ color: '#e5e5e5', fontWeight: 700 }}>
+                  {selectedList.length} pieces selected
+                </span>
+                <span style={{ fontSize: 10, color: '#8a8a8a' }}>
+                  Drag any selected piece to move group · Shift+click to add/remove
+                </span>
+                <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="ss-btn"
+                    style={{ fontSize: 10, padding: '2px 7px' }}
+                    onClick={() => handleDuplicateAssets(selectedAssetIds)}
+                    title="Duplicate all selected pieces"
+                  >
+                    <Copy size={11} /> Dup ({selectedList.length})
+                  </button>
+                  <button
+                    type="button"
+                    className="ss-btn"
+                    style={{ fontSize: 10, padding: '2px 7px', color: '#f87171' }}
+                    onClick={() => handleRemoveAssets(selectedAssetIds)}
+                    title="Delete all selected pieces (Delete)"
+                  >
+                    <Trash2 size={11} /> Delete ({selectedList.length})
+                  </button>
+                  <button
+                    type="button"
+                    className="ss-btn"
+                    style={{ fontSize: 10, padding: '2px 7px', color: '#fde047' }}
+                    onClick={() => {
+                      setAssetsLocked(true);
+                      setSelectedAssetId(null);
+                    }}
+                  >
+                    <Lock size={11} /> Lock Set
+                  </button>
+                </div>
+              </div>
+            );
+          }
+          const selAsset = selectedList[0];
           const def = getStageAssetDef(selAsset.assetType);
           const dims = getAssetDimensions(selAsset, def);
           return (
@@ -4116,7 +4225,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                   type="button"
                   className="ss-btn"
                   style={{ fontSize: 10, padding: '2px 7px' }}
-                  onClick={() => handleDuplicateAsset(selAsset.id)}
+                  onClick={() => handleDuplicateAssets([selAsset.id])}
                   title="Duplicate set piece"
                 >
                   <Copy size={11} /> Dup
@@ -4125,7 +4234,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                   type="button"
                   className="ss-btn"
                   style={{ fontSize: 10, padding: '2px 7px', color: '#f87171' }}
-                  onClick={() => handleRemoveAsset(selAsset.id)}
+                  onClick={() => handleRemoveAssets([selAsset.id])}
                   title="Delete set piece (Delete)"
                 >
                   <Trash2 size={11} /> Delete
@@ -4180,6 +4289,30 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
           handleAddAsset(def, pt.x, pt.y);
         }}
       >
+        {/* Subtle brief toast when dropping a Door/Window off a wall */}
+        {wallHostHint && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 32,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 60,
+              background: 'rgba(26, 26, 26, 0.94)',
+              border: '1px solid rgba(56, 189, 248, 0.55)',
+              color: '#e5e5e5',
+              fontSize: 11,
+              fontWeight: 600,
+              padding: '5px 12px',
+              borderRadius: 6,
+              pointerEvents: 'none',
+              whiteSpace: 'nowrap',
+              boxShadow: '0 4px 14px rgba(0,0,0,0.45)',
+            }}
+          >
+            {wallHostHint}
+          </div>
+        )}
         {/* Pull-Down Top Set Assets & Lights Shelf */}
         <StageAssetDrawer
           open={showAssetDrawer}
@@ -4249,7 +4382,8 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               (stage.assets || []).map((asset) => {
                 const def = getStageAssetDef(asset.assetType);
                 if (!def) return null;
-                const isSel = selectedAssetId === asset.id;
+                const isSel = selectedAssetIds.includes(asset.id);
+                const isSinglePrimary = isSel && selectedAssetIds.length === 1;
                 const dims = getAssetDimensions(asset, def);
                 const hw = dims.w / 2;
                 const hh = dims.h / 2;
@@ -4303,14 +4437,43 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                         e.stopPropagation();
                         (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
                         const pt = clientToWorld(e.clientX, e.clientY);
-                        setSelectedAssetId(asset.id);
                         setSelectedCharId(null);
                         setSelectedLightId(null);
                         setSelectedRefId(null);
+
+                        let nextIds: string[];
+                        if (e.shiftKey) {
+                          if (selectedAssetIds.includes(asset.id)) {
+                            if (selectedAssetIds.length > 1) {
+                              setSelectedAssetIds(selectedAssetIds.filter((id) => id !== asset.id));
+                              return;
+                            }
+                            nextIds = selectedAssetIds;
+                          } else {
+                            nextIds = [...selectedAssetIds, asset.id];
+                            setSelectedAssetIds(nextIds);
+                          }
+                        } else if (selectedAssetIds.includes(asset.id)) {
+                          nextIds = selectedAssetIds;
+                        } else {
+                          nextIds = [asset.id];
+                          setSelectedAssetIds(nextIds);
+                        }
+
+                        const groupStart: Record<string, { x: number; y: number }> = {};
+                        for (const a of stageLatestRef.current.assets || []) {
+                          if (nextIds.includes(a.id)) {
+                            groupStart[a.id] = { x: a.x, y: a.y };
+                          }
+                        }
+
                         dragUndoPushedRef.current = false;
                         dragRef.current = {
                           kind: 'asset-move',
                           assetId: asset.id,
+                          assetGroupStart: groupStart,
+                          startWorldX: pt.x,
+                          startWorldY: pt.y,
                           startClientX: e.clientX,
                           startClientY: e.clientY,
                           startPanX: stagePan.x,
@@ -4321,7 +4484,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                         };
                       }}
                     />
-                    {isSel && (
+                    {isSinglePrimary && (
                       <>
                         {/* Rotate handle above top edge (hold Shift for 15° snap) */}
                         <line
