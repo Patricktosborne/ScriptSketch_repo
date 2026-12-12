@@ -162,6 +162,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const frameActionBarRef = useRef<HTMLDivElement>(null);
   const sketchOffscreenRef = useRef<HTMLCanvasElement | null>(null);
   const [viewport, setViewport] = useState({ width: 800, height: 600 });
   const [hoveringVP, setHoveringVP] = useState(false);
@@ -409,18 +410,25 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     // 2. Onion skin (previous = pink default, next = green default)
+    // Only show drawn lines (pen & brush strokes), never fills (lasso-fill, gradient-lasso, paint-bucket)
     if (!isScratchPad && onionSkin.enabled) {
       if (onionSkin.showPrev && prevElements && prevElements.length > 0) {
-        drawVectorElements(ctx, prevElements, {
-          overrideColor: onionSkin.prevColor,
-          alpha: onionSkin.opacity,
-        });
+        const prevLines = prevElements.filter((el) => el.kind === 'stroke');
+        if (prevLines.length > 0) {
+          drawVectorElements(ctx, prevLines, {
+            overrideColor: onionSkin.prevColor,
+            alpha: onionSkin.opacity,
+          });
+        }
       }
       if (onionSkin.showNext && nextElements && nextElements.length > 0) {
-        drawVectorElements(ctx, nextElements, {
-          overrideColor: onionSkin.nextColor,
-          alpha: onionSkin.opacity,
-        });
+        const nextLines = nextElements.filter((el) => el.kind === 'stroke');
+        if (nextLines.length > 0) {
+          drawVectorElements(ctx, nextLines, {
+            overrideColor: onionSkin.nextColor,
+            alpha: onionSkin.opacity,
+          });
+        }
       }
     }
 
@@ -775,16 +783,26 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         ctx.fillText(label, bx + boxW - padX, by + boxH / 2 + 0.5);
       }
 
-      // Non-interactive script text below the bottom of the drawing area in the passepartout
+      // Non-interactive script text below the bottom of the drawing area in the passepartout.
+      // Reserve space for the right-aligned Undo/Redo/Clear/+Alt action bar so long text wraps cleanly and never runs under it.
       const trimmedText = (panelText || '').trim();
       const hasChar = panelScriptType === 'dialogue' && Boolean(panelCharacter);
       if (trimmedText || hasChar) {
-        const maxTextW = Math.max(180, Math.min(fw, w - 48));
-        const centerX = fx + fw / 2;
-        let textY = fy + fh + 18;
+        const hasActionBar = Boolean(onUndo || onRedo || onCopy || onPaste || onClear || onAddAlt);
+        const actionBarW = hasActionBar ? (frameActionBarRef.current?.offsetWidth || 295) + 18 : 0;
+        const textLeft = Math.max(16, fx);
+        const safeRight = Math.min(w - 16, fx + fw - actionBarW);
+        const sideBySideAvailW = safeRight - textLeft;
+        const placeBelowActionBar = hasActionBar && sideBySideAvailW < 180;
+
+        const maxTextW = placeBelowActionBar
+          ? Math.max(160, Math.min(fw, w - 32))
+          : Math.max(180, sideBySideAvailW);
+        const textX = placeBelowActionBar ? fx + fw / 2 : textLeft;
+        let textY = placeBelowActionBar ? fy + fh + 46 : fy + fh + 14;
 
         ctx.save();
-        ctx.textAlign = 'center';
+        ctx.textAlign = placeBelowActionBar ? 'center' : 'left';
         ctx.textBaseline = 'top';
         ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
         ctx.shadowBlur = 4;
@@ -792,7 +810,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         if (hasChar && panelCharacter) {
           ctx.font = 'bold 12px "Courier New", Courier, monospace';
           ctx.fillStyle = panelCharacterColor || '#38bdf8';
-          ctx.fillText(panelCharacter.toUpperCase(), centerX, textY, maxTextW);
+          ctx.fillText(panelCharacter.toUpperCase(), textX, textY, maxTextW);
           textY += 16;
         }
 
@@ -803,28 +821,34 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             : '13px "Courier New", Courier, monospace';
           ctx.fillStyle = isSlug ? 'rgba(253, 224, 71, 0.9)' : 'rgba(240, 240, 240, 0.86)';
 
-          // Word-wrap cleanly up to 3 lines inside the passepartout below the frame
+          // Word-wrap cleanly up to 4 lines inside the safe passepartout width
+          const maxLines = 4;
           const words = trimmedText.split(/\s+/);
           const lines: string[] = [];
           let currLine = '';
-          for (const word of words) {
+          let truncated = false;
+          for (let wi = 0; wi < words.length; wi++) {
+            const word = words[wi];
             const test = currLine ? `${currLine} ${word}` : word;
             if (ctx.measureText(test).width > maxTextW && currLine) {
               lines.push(currLine);
               currLine = word;
-              if (lines.length === 3) break;
+              if (lines.length === maxLines) {
+                truncated = true;
+                break;
+              }
             } else {
               currLine = test;
             }
           }
-          if (lines.length < 3 && currLine) {
+          if (!truncated && lines.length < maxLines && currLine) {
             lines.push(currLine);
-          } else if (lines.length === 3 && words.join(' ').length > lines.join(' ').length) {
-            lines[2] = `${lines[2].replace(/[.,;:\s]+$/, '')}...`;
+          } else if (truncated && lines.length === maxLines) {
+            lines[maxLines - 1] = `${lines[maxLines - 1].replace(/[.,;:\s]+$/, '')}...`;
           }
 
           for (let li = 0; li < lines.length; li++) {
-            ctx.fillText(lines[li], centerX, textY + li * 17, maxTextW);
+            ctx.fillText(lines[li], textX, textY + li * 17, maxTextW);
           }
         }
         ctx.restore();
@@ -1567,6 +1591,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       {/* Draw Mode Frame Action Bar (Undo / Redo / Copy / Paste / Clear) just below the seconds badge */}
       {frameActionPos && (
         <div
+          ref={frameActionBarRef}
           className="ss-panel-bar"
           onPointerDown={(e) => e.stopPropagation()}
           onWheel={(e) => e.stopPropagation()}
