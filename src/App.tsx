@@ -173,6 +173,7 @@ import {
 import {
   createProjectInDriveFolder,
   downloadDriveFile,
+  DriveAuthExpiredError,
   DriveSkskFile,
   getDriveFileMeta,
   LinkedDriveFile,
@@ -2410,9 +2411,24 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
   const handleSaveToDrive = useCallback(
     async (createNew = false) => {
       const token = cloudConfig.googleAccessToken;
-      if (!token) {
-        requestReturnToSplash();
-        showToast('Sign in to Google Drive to save & sync');
+      const isExpired =
+        Boolean(cloudConfig.googleTokenExpiresAt) &&
+        Date.now() >= (cloudConfig.googleTokenExpiresAt || 0) - 30000;
+      if (!token || isExpired) {
+        if (isExpired) {
+          handleUpdateCloudConfig({
+            ...cloudConfig,
+            googleAccessToken: undefined,
+            googleTokenExpiresAt: undefined,
+            googleConnected: false,
+          });
+        }
+        setShowSplash(true);
+        showToast(
+          isExpired
+            ? 'Google Drive session expired — please sign in again'
+            : 'Sign in to Google Drive to save & sync'
+        );
         return false;
       }
       setIsSyncingDrive(true);
@@ -2500,16 +2516,30 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         );
         return true;
       } catch (err: any) {
-        showToast(err?.message || 'Google Drive save failed (check sign-in)');
+        if (err instanceof DriveAuthExpiredError) {
+          handleUpdateCloudConfig({
+            ...cloudConfig,
+            googleAccessToken: undefined,
+            googleTokenExpiresAt: undefined,
+            googleConnected: false,
+          });
+          setShowSplash(true);
+          showToast('Google Drive session expired — please sign in again');
+        } else if (/load failed|failed to fetch/i.test(String(err?.message || ''))) {
+          showToast(
+            'Google Drive upload failed (network interrupted) — check connection or sign in again'
+          );
+        } else {
+          showToast(err?.message || 'Google Drive save failed (check sign-in)');
+        }
         return false;
       } finally {
         setIsSyncingDrive(false);
       }
     },
     [
-      cloudConfig.googleAccessToken,
-      cloudConfig.googleAccountName,
-      cloudConfig.googleAccountEmail,
+      cloudConfig,
+      handleUpdateCloudConfig,
       collabConfig.displayName,
       linkedDriveFile,
       showToast,

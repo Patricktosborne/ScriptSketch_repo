@@ -27,6 +27,14 @@ export interface LinkedDriveFile {
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
+const MULTIPART_MAX_BYTES = 4 * 1024 * 1024; // Google Drive multipart upload hard limit is 5 MB
+
+export class DriveAuthExpiredError extends Error {
+  constructor(message = 'Google Drive session expired — please sign in again') {
+    super(message);
+    this.name = 'DriveAuthExpiredError';
+  }
+}
 
 function authHeaders(token: string, extra?: Record<string, string>): Record<string, string> {
   return {
@@ -35,8 +43,42 @@ function authHeaders(token: string, extra?: Record<string, string>): Record<stri
   };
 }
 
+/**
+ * Safari / iPadOS WebKit frequently throws `TypeError: Load failed` on the first POST/PATCH
+ * after app wake/backgrounding when reusing a stale HTTP/2 connection.
+ * Retry transient network errors cleanly with `cache: 'no-store'` and `credentials: 'omit'`.
+ */
+async function driveFetch(url: string, init: RequestInit, retries = 2): Promise<Response> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        ...init,
+        mode: 'cors',
+        cache: 'no-store',
+        credentials: 'omit',
+      });
+      if (res.status === 401) {
+        throw new DriveAuthExpiredError();
+      }
+      return res;
+    } catch (err) {
+      if (err instanceof DriveAuthExpiredError) throw err;
+      lastErr = err;
+      const msg = String((err as any)?.message || err || '');
+      const isTransient =
+        err instanceof TypeError || /load failed|failed to fetch|networkerror/i.test(msg);
+      if (!isTransient || attempt === retries) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 280 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
 export async function fetchGoogleUserProfile(token: string): Promise<GoogleUserProfile | null> {
-  const res = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+  const res = await driveFetch('https://www.googleapis.com/oauth2/v2/userinfo', {
     headers: authHeaders(token),
   });
   if (!res.ok) return null;
@@ -61,7 +103,7 @@ export async function listDriveSkskFiles(token: string): Promise<DriveSkskFile[]
     'files(id,name,parents,modifiedTime,lastModifyingUser(displayName,emailAddress),shared)'
   );
   const url = `${DRIVE_API}/files?q=${q}&orderBy=modifiedTime%20desc&pageSize=50&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=${fields}`;
-  const res = await fetch(url, { headers: authHeaders(token) });
+  const res = await driveFetch(url, { headers: authHeaders(token) });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     throw new Error(`Google Drive list failed (${res.status}): ${errText.slice(0, 140)}`);
@@ -77,7 +119,7 @@ export async function getDriveFileMeta(token: string, fileId: string): Promise<D
     'id,name,parents,modifiedTime,lastModifyingUser(displayName,emailAddress),shared'
   );
   const url = `${DRIVE_API}/files/${encodeURIComponent(fileId)}?supportsAllDrives=true&fields=${fields}`;
-  const res = await fetch(url, { headers: authHeaders(token) });
+  const res = await driveFetch(url, { headers: authHeaders(token) });
   if (!res.ok) {
     throw new Error(`Google Drive metadata check failed (${res.status})`);
   }
@@ -90,7 +132,7 @@ export async function downloadDriveFile(
 ): Promise<{ content: string; meta: DriveSkskFile }> {
   const [meta, contentRes] = await Promise.all([
     getDriveFileMeta(token, fileId),
-    fetch(
+    driveFetch(
       `${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
       { headers: authHeaders(token) }
     ),
@@ -118,7 +160,7 @@ export async function ensureDriveFolder(
     `${parentClause}name = '${safeName}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
   );
   const searchUrl = `${DRIVE_API}/files?q=${q}&pageSize=5&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=files(id,name)`;
-  const searchRes = await fetch(searchUrl, { headers: authHeaders(token) });
+  const searchRes = await driveFetch(searchUrl, { headers: authHeaders(token) });
   if (searchRes.ok) {
     const searchData = await searchRes.json();
     if (Array.isArray(searchData?.files) && searchData.files.length > 0) {
@@ -132,7 +174,7 @@ export async function ensureDriveFolder(
   };
   if (parentFolderId) createMeta.parents = [parentFolderId];
 
-  const createRes = await fetch(`${DRIVE_API}/files?supportsAllDrives=true&fields=id`, {
+  const createRes = await driveFetch(`${DRIVE_API}/files?supportsAllDrives=true&fields=id`, {
     method: 'POST',
     headers: authHeaders(token, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(createMeta),
@@ -181,7 +223,52 @@ export async function createProjectInDriveFolder(
 }
 
 /**
+ * Resumable 2-step upload (supports arbitrarily large `.sksk` files with reference images & works reliably on Safari/iPad).
+ */
+async function uploadDriveResumable(
+  token: string,
+  method: 'POST' | 'PATCH',
+  initUrl: string,
+  meta: Record<string, any> | null,
+  blob: Blob
+): Promise<DriveSkskFile> {
+  const initHeaders: Record<string, string> = {
+    'X-Upload-Content-Type': 'application/json',
+    'X-Upload-Content-Length': String(blob.size),
+  };
+  if (meta) {
+    initHeaders['Content-Type'] = 'application/json; charset=UTF-8';
+  }
+  const initRes = await driveFetch(initUrl, {
+    method,
+    headers: authHeaders(token, initHeaders),
+    body: meta ? JSON.stringify(meta) : undefined,
+  });
+  if (!initRes.ok) {
+    const errText = await initRes.text().catch(() => '');
+    throw new Error(`Google Drive upload init failed (${initRes.status}): ${errText.slice(0, 140)}`);
+  }
+  const sessionUri = initRes.headers.get('Location') || initRes.headers.get('location');
+  if (!sessionUri) {
+    throw new Error('Google Drive resumable session URL missing');
+  }
+  const putRes = await driveFetch(sessionUri, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: blob,
+  });
+  if (!putRes.ok) {
+    const errText = await putRes.text().catch(() => '');
+    throw new Error(`Google Drive upload failed (${putRes.status}): ${errText.slice(0, 140)}`);
+  }
+  return putRes.json();
+}
+
+/**
  * Create a new `.sksk` file on Google Drive (used for saving a new project or writing a backup into `_backups/`).
+ * Uses `Blob` + Safari retry, and automatically switches to Resumable Upload for files > 4 MB.
  */
 export async function createDriveSkskFile(
   token: string,
@@ -189,42 +276,69 @@ export async function createDriveSkskFile(
   content: string,
   parentFolderId?: string
 ): Promise<DriveSkskFile> {
-  const boundary = `sksk_boundary_${Date.now()}`;
   const meta: Record<string, any> = {
     name: fileName.endsWith('.sksk') ? fileName : `${fileName}.sksk`,
     mimeType: 'application/json',
   };
   if (parentFolderId) meta.parents = [parentFolderId];
 
-  const multipartBody =
-    `--${boundary}\r\n` +
-    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
-    `${JSON.stringify(meta)}\r\n` +
-    `--${boundary}\r\n` +
-    `Content-Type: application/json\r\n\r\n` +
-    `${content}\r\n` +
-    `--${boundary}--`;
-
+  const contentBlob = new Blob([content], { type: 'application/json' });
   const fields = encodeURIComponent('id,name,parents,modifiedTime');
-  const res = await fetch(
-    `${DRIVE_UPLOAD_API}/files?uploadType=multipart&supportsAllDrives=true&fields=${fields}`,
-    {
-      method: 'POST',
-      headers: authHeaders(token, {
-        'Content-Type': `multipart/related; boundary=${boundary}`,
-      }),
-      body: multipartBody,
-    }
-  );
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Google Drive upload failed (${res.status}): ${errText.slice(0, 140)}`);
+
+  if (contentBlob.size > MULTIPART_MAX_BYTES) {
+    return uploadDriveResumable(
+      token,
+      'POST',
+      `${DRIVE_UPLOAD_API}/files?uploadType=resumable&supportsAllDrives=true&fields=${fields}`,
+      meta,
+      contentBlob
+    );
   }
-  return res.json();
+
+  const boundary = `sksk_boundary_${Date.now()}`;
+  const multipartBlob = new Blob(
+    [
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n`,
+      JSON.stringify(meta),
+      `\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n`,
+      contentBlob,
+      `\r\n--${boundary}--`,
+    ],
+    { type: `multipart/related; boundary=${boundary}` }
+  );
+
+  try {
+    const res = await driveFetch(
+      `${DRIVE_UPLOAD_API}/files?uploadType=multipart&supportsAllDrives=true&fields=${fields}`,
+      {
+        method: 'POST',
+        headers: authHeaders(token, {
+          'Content-Type': `multipart/related; boundary=${boundary}`,
+        }),
+        body: multipartBlob,
+      }
+    );
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Google Drive upload failed (${res.status}): ${errText.slice(0, 140)}`);
+    }
+    return res.json();
+  } catch (err) {
+    if (err instanceof DriveAuthExpiredError) throw err;
+    // Fallback to resumable upload if multipart hit a Safari/WebKit transport error
+    return uploadDriveResumable(
+      token,
+      'POST',
+      `${DRIVE_UPLOAD_API}/files?uploadType=resumable&supportsAllDrives=true&fields=${fields}`,
+      meta,
+      contentBlob
+    );
+  }
 }
 
 /**
  * Update the exact same latest `.sksk` file in place on Google Drive.
+ * Uses `Blob` + Safari retry, and automatically falls back to Resumable Upload for large files or transport errors.
  */
 export async function updateDriveSkskFileInPlace(
   token: string,
@@ -232,19 +346,42 @@ export async function updateDriveSkskFileInPlace(
   content: string
 ): Promise<DriveSkskFile> {
   const fields = encodeURIComponent('id,name,parents,modifiedTime');
-  const res = await fetch(
-    `${DRIVE_UPLOAD_API}/files/${encodeURIComponent(fileId)}?uploadType=media&supportsAllDrives=true&fields=${fields}`,
-    {
-      method: 'PATCH',
-      headers: authHeaders(token, { 'Content-Type': 'application/json' }),
-      body: content,
-    }
-  );
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Google Drive save failed (${res.status}): ${errText.slice(0, 140)}`);
+  const contentBlob = new Blob([content], { type: 'application/json' });
+
+  if (contentBlob.size > MULTIPART_MAX_BYTES) {
+    return uploadDriveResumable(
+      token,
+      'PATCH',
+      `${DRIVE_UPLOAD_API}/files/${encodeURIComponent(fileId)}?uploadType=resumable&supportsAllDrives=true&fields=${fields}`,
+      null,
+      contentBlob
+    );
   }
-  return res.json();
+
+  try {
+    const res = await driveFetch(
+      `${DRIVE_UPLOAD_API}/files/${encodeURIComponent(fileId)}?uploadType=media&supportsAllDrives=true&fields=${fields}`,
+      {
+        method: 'PATCH',
+        headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+        body: contentBlob,
+      }
+    );
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Google Drive save failed (${res.status}): ${errText.slice(0, 140)}`);
+    }
+    return res.json();
+  } catch (err) {
+    if (err instanceof DriveAuthExpiredError) throw err;
+    return uploadDriveResumable(
+      token,
+      'PATCH',
+      `${DRIVE_UPLOAD_API}/files/${encodeURIComponent(fileId)}?uploadType=resumable&supportsAllDrives=true&fields=${fields}`,
+      null,
+      contentBlob
+    );
+  }
 }
 
 /**
