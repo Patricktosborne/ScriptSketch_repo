@@ -372,6 +372,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     dir: -1 | 0 | 1;
   } | null>(null);
   const placedRowByPanelIdRef = useRef<Map<string, number>>(new Map());
+  const visualRowsRef = useRef<PlacedMarginThumb[][]>([]);
   const rowDragRef = useRef<{
     panelId: string;
     panelIdx: number;
@@ -643,6 +644,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     const nextPlacedByPage: Record<string, PlacedMarginThumb[]> = {};
     const nextPageHeights: Record<string, number> = {};
     const nextRowMap = new Map<string, number>();
+    const nextVisualRows: PlacedMarginThumb[][] = [];
     let totalStackH = 0;
 
     for (let pIdx = 0; pIdx < sequencePages.length; pIdx++) {
@@ -752,10 +754,11 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
             : boxWidth;
         const rowColStepX = rowW + MARGIN_GAP;
 
+        const rowPlaced: PlacedMarginThumb[] = [];
         for (let c = 0; c < items.length; c++) {
           const item = items[c];
           nextRowMap.set(item.panel.id, rKey);
-          pagePlaced.push({
+          const placedThumb: PlacedMarginThumb = {
             panel: item.panel,
             index: item.index,
             rowIdx: rKey,
@@ -764,8 +767,11 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
             w: rowW,
             inWorkArea: item.inWorkArea,
             fadeOpacity: item.fadeOpacity,
-          });
+          };
+          pagePlaced.push(placedThumb);
+          rowPlaced.push(placedThumb);
         }
+        if (rowPlaced.length > 0) nextVisualRows.push(rowPlaced);
         bottomY = Math.max(bottomY, y + rowStepY + 18);
       }
 
@@ -779,6 +785,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     }
 
     placedRowByPanelIdRef.current = nextRowMap;
+    visualRowsRef.current = nextVisualRows;
     const nextMinH = Math.max(totalStackH, 400);
     sheetMinHeightRef.current = nextMinH;
     setPlacedByPage(nextPlacedByPage);
@@ -898,7 +905,61 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         const activePanel = panelsRef.current[currentIndex];
         if (activePanel) {
           e.preventDefault();
+          e.stopImmediatePropagation();
           nudgePanelRow(activePanel.id, e.key === 'ArrowUp' ? -1 : 1);
+        }
+        return;
+      }
+      if (!e.altKey && !mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        const rows = visualRowsRef.current;
+        if (rows.length > 0) {
+          let curRowIdx = -1;
+          let curThumb: PlacedMarginThumb | null = null;
+          for (let r = 0; r < rows.length; r++) {
+            const found = rows[r].find((t) => t.index === currentIndex);
+            if (found) {
+              curRowIdx = r;
+              curThumb = found;
+              break;
+            }
+          }
+          if (curRowIdx >= 0 && curThumb) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            const targetRowIdx = curRowIdx + (e.key === 'ArrowDown' ? 1 : -1);
+            if (targetRowIdx >= 0 && targetRowIdx < rows.length) {
+              const targetRow = rows[targetRowIdx];
+              const curCenterX = curThumb.x + curThumb.w * 0.5;
+              let best = targetRow[0];
+              let bestDist = Infinity;
+              for (const cand of targetRow) {
+                const dist = Math.abs(cand.x + cand.w * 0.5 - curCenterX);
+                if (dist < bestDist) {
+                  bestDist = dist;
+                  best = cand;
+                }
+              }
+              if (best) {
+                setSelectedIndices(new Set());
+                lastSelectAnchorRef.current = best.index;
+                onSelectPanel(best.index);
+              }
+            }
+            return;
+          }
+        }
+      }
+      if (!e.altKey && !mod && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        const nextIdx = Math.max(
+          0,
+          Math.min(panelsRef.current.length - 1, currentIndex + (e.key === 'ArrowRight' ? 1 : -1))
+        );
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (nextIdx !== currentIndex) {
+          setSelectedIndices(new Set());
+          lastSelectAnchorRef.current = nextIdx;
+          onSelectPanel(nextIdx);
         }
         return;
       }
@@ -924,6 +985,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     };
   }, [
     currentIndex,
+    onSelectPanel,
     onJumpToPanel,
     onClose,
     selectedIndices.size,
@@ -1210,7 +1272,12 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         pressureEnabled,
         points: previewPts,
       };
+      ctx.save();
+      if (effectiveLayer === 'sketch') {
+        ctx.globalAlpha = Math.max(0.05, Math.min(1, sketchLayerOpacity));
+      }
       drawVectorStroke(ctx, previewStroke);
+      ctx.restore();
     } else if (
       (activeDrawTool === 'lasso-fill' || activeDrawTool === 'gradient-lasso') &&
       pts.length > 1
@@ -1237,6 +1304,10 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         };
       }
       if (polyPts.length >= 3) {
+        ctx.save();
+        if (effectiveLayer === 'sketch') {
+          ctx.globalAlpha = Math.max(0.05, Math.min(1, sketchLayerOpacity));
+        }
         drawVectorFill(ctx, {
           id: 'preview-fill',
           kind: 'fill',
@@ -1245,6 +1316,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
           opacity: fillOpacity,
           gradient: gradientSpec,
         });
+        ctx.restore();
       }
     } else if (activeDrawTool === 'select' && pts.length > 1) {
       ctx.beginPath();
@@ -1274,6 +1346,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     pressureEnabled,
     smoothing,
     gradientEndColor,
+    effectiveLayer,
+    sketchLayerOpacity,
     getLayerElements,
     getThumbCanvasRect,
   ]);

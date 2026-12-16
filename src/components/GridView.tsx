@@ -878,7 +878,12 @@ export const GridView: React.FC<GridViewProps> = ({
         pressureEnabled,
         points: pts.map((p) => ({ x: p.clientX, y: p.clientY, pressure: p.pressure })),
       };
+      ctx.save();
+      if (effectiveLayer === 'sketch') {
+        ctx.globalAlpha = Math.max(0.05, Math.min(1, sketchLayerOpacity));
+      }
       drawVectorStroke(ctx, previewStroke);
+      ctx.restore();
     } else if (activeDrawTool === 'lasso-fill' && pts.length > 1) {
       ctx.beginPath();
       ctx.moveTo(pts[0].clientX, pts[0].clientY);
@@ -887,7 +892,8 @@ export const GridView: React.FC<GridViewProps> = ({
       }
       ctx.closePath();
       ctx.fillStyle = color;
-      ctx.globalAlpha = fillOpacity;
+      const sketchAlpha = effectiveLayer === 'sketch' ? Math.max(0.05, Math.min(1, sketchLayerOpacity)) : 1;
+      ctx.globalAlpha = fillOpacity * sketchAlpha;
       ctx.fill();
     } else if (activeDrawTool === 'select' && pts.length > 1) {
       ctx.beginPath();
@@ -904,7 +910,7 @@ export const GridView: React.FC<GridViewProps> = ({
     }
 
     ctx.restore();
-  }, [aspectRatio, activeDrawTool, color, fillOpacity, brushSize, pressureEnabled, gridVectorSel]);
+  }, [aspectRatio, activeDrawTool, color, fillOpacity, brushSize, pressureEnabled, effectiveLayer, sketchLayerOpacity, gridVectorSel]);
 
   useEffect(() => {
     renderOverlay();

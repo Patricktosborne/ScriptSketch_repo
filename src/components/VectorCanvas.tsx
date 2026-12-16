@@ -185,6 +185,14 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   const panStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const isDraggingSelectionRef = useRef(false);
   const dragSelectionLastRef = useRef<{ x: number; y: number } | null>(null);
+  const scalingSelectionRef = useRef<{
+    handle: 'tl' | 'tr' | 'bl' | 'br';
+    anchorX: number;
+    anchorY: number;
+    origCornerDx: number;
+    origCornerDy: number;
+    origElements: VectorElement[];
+  } | null>(null);
   const isErasingRef = useRef(false);
   const shiftEraseFilterRef = useRef<'line' | 'fill' | 'gradient' | null>(null);
   const draggingVPIndexRef = useRef<number | null>(null);
@@ -729,6 +737,33 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       ctx.restore();
     }
 
+    // 5c. Corner Scale Handles on active Lasso Selection (scales vectors while keeping stroke line widths constant!)
+    if (selectedIds.size > 0) {
+      const selEls = getTargetElements().filter((el) => selectedIds.has(el.id));
+      const box = getElementsBoundingBox(selEls);
+      if (box) {
+        const pad = 10;
+        const corners = [
+          { x: box.minX - pad, y: box.minY - pad },
+          { x: box.maxX + pad, y: box.minY - pad },
+          { x: box.minX - pad, y: box.maxY + pad },
+          { x: box.maxX + pad, y: box.maxY + pad },
+        ];
+        const hr = Math.max(5.5, 6.5 / scale);
+        ctx.save();
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = Math.max(1.8, 2.2 / scale);
+        for (const c of corners) {
+          ctx.beginPath();
+          ctx.rect(c.x - hr, c.y - hr, hr * 2, hr * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
     ctx.restore(); // back to screen pixels
 
     // 6. 70% Neutral Dark Grey Passepartout around the cinema frame so overscan lines
@@ -1092,20 +1127,51 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     if (tool === 'select') {
-      // Check if clicking inside current selection bounding box to drag-move selected vectors
+      // 1. Check corner scale handles first (scales selected vectors without changing stroke line width!)
       if (selectedIds.size > 0) {
-        const selEls = getTargetElements().filter((el) => selectedIds.has(el.id));
+        const targetEls = getTargetElements();
+        const selEls = targetEls.filter((el) => selectedIds.has(el.id));
         const box = getElementsBoundingBox(selEls);
-        if (
-          box &&
-          pt.x >= box.minX - 14 &&
-          pt.x <= box.maxX + 14 &&
-          pt.y >= box.minY - 14 &&
-          pt.y <= box.maxY + 14
-        ) {
-          isDraggingSelectionRef.current = true;
-          dragSelectionLastRef.current = pt;
-          return;
+        if (box) {
+          const pad = 10;
+          const scale = getBaseScale() * zoom;
+          const hitR = 20 / Math.max(0.2, scale);
+          const handles: {
+            id: 'tl' | 'tr' | 'bl' | 'br';
+            hx: number;
+            hy: number;
+            ax: number;
+            ay: number;
+          }[] = [
+            { id: 'tl', hx: box.minX - pad, hy: box.minY - pad, ax: box.maxX + pad, ay: box.maxY + pad },
+            { id: 'tr', hx: box.maxX + pad, hy: box.minY - pad, ax: box.minX - pad, ay: box.maxY + pad },
+            { id: 'bl', hx: box.minX - pad, hy: box.maxY + pad, ax: box.maxX + pad, ay: box.minY - pad },
+            { id: 'br', hx: box.maxX + pad, hy: box.maxY + pad, ax: box.minX - pad, ay: box.minY - pad },
+          ];
+          for (const h of handles) {
+            if (Math.hypot(pt.x - h.hx, pt.y - h.hy) <= hitR) {
+              scalingSelectionRef.current = {
+                handle: h.id,
+                anchorX: h.ax,
+                anchorY: h.ay,
+                origCornerDx: h.hx - h.ax || (h.id === 'tl' || h.id === 'bl' ? -1 : 1),
+                origCornerDy: h.hy - h.ay || (h.id === 'tl' || h.id === 'tr' ? -1 : 1),
+                origElements: targetEls,
+              };
+              return;
+            }
+          }
+          // 2. Otherwise check if clicking inside selection bounding box to drag-move
+          if (
+            pt.x >= box.minX - 14 &&
+            pt.x <= box.maxX + 14 &&
+            pt.y >= box.minY - 14 &&
+            pt.y <= box.maxY + 14
+          ) {
+            isDraggingSelectionRef.current = true;
+            dragSelectionLastRef.current = pt;
+            return;
+          }
         }
       }
       // Otherwise start a lasso selection
@@ -1276,6 +1342,63 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       return;
     }
 
+    if (scalingSelectionRef.current) {
+      const sc = scalingSelectionRef.current;
+      const pt = screenToWorld(e.clientX, e.clientY);
+      const rx = (pt.x - sc.anchorX) / sc.origCornerDx;
+      const ry = (pt.y - sc.anchorY) / sc.origCornerDy;
+      let sx: number;
+      let sy: number;
+      if (e.shiftKey) {
+        // Hold Shift for free non-uniform horizontal/vertical stretch
+        sx = Math.max(0.08, Math.min(12, rx));
+        sy = Math.max(0.08, Math.min(12, ry));
+      } else {
+        // Default: smooth proportional uniform scale
+        const uniform = Math.max(0.08, Math.min(12, (rx + ry) * 0.5));
+        sx = uniform;
+        sy = uniform;
+      }
+
+      const scaleX = (x: number) => sc.anchorX + (x - sc.anchorX) * sx;
+      const scaleY = (y: number) => sc.anchorY + (y - sc.anchorY) * sy;
+
+      const scaled = sc.origElements.map((el) => {
+        if (!selectedIds.has(el.id)) return el;
+        if (el.kind === 'stroke') {
+          // Keep stroke.size / minSize / maxSize completely unchanged while scaling geometry!
+          return {
+            ...el,
+            points: el.points.map((p) => ({
+              ...p,
+              x: scaleX(p.x),
+              y: scaleY(p.y),
+            })),
+          };
+        }
+        return {
+          ...el,
+          points: el.points.map((p) => ({ x: scaleX(p.x), y: scaleY(p.y) })),
+          polygons: el.polygons
+            ? el.polygons.map((poly) =>
+                poly.map((p) => ({ x: scaleX(p.x), y: scaleY(p.y) }))
+              )
+            : undefined,
+          gradient: el.gradient
+            ? {
+                x1: scaleX(el.gradient.x1),
+                y1: scaleY(el.gradient.y1),
+                x2: scaleX(el.gradient.x2),
+                y2: scaleY(el.gradient.y2),
+                ...(el.gradient.endColor ? { endColor: el.gradient.endColor } : {}),
+              }
+            : undefined,
+        };
+      });
+      emitTargetElements(scaled, false);
+      return;
+    }
+
     if (isDraggingSelectionRef.current && dragSelectionLastRef.current) {
       const pt = screenToWorld(e.clientX, e.clientY);
       const dx = pt.x - dragSelectionLastRef.current.x;
@@ -1436,6 +1559,12 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     if (isErasingRef.current) {
       isErasingRef.current = false;
       shiftEraseFilterRef.current = null;
+      return;
+    }
+
+    if (scalingSelectionRef.current) {
+      scalingSelectionRef.current = null;
+      emitTargetElements(getTargetElements(), true);
       return;
     }
 
