@@ -193,6 +193,12 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     origCornerDy: number;
     origElements: VectorElement[];
   } | null>(null);
+  const rotatingSelectionRef = useRef<{
+    centerX: number;
+    centerY: number;
+    startAngle: number;
+    origElements: VectorElement[];
+  } | null>(null);
   const isErasingRef = useRef(false);
   const shiftEraseFilterRef = useRef<'line' | 'fill' | 'gradient' | null>(null);
   const draggingVPIndexRef = useRef<number | null>(null);
@@ -737,7 +743,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
       ctx.restore();
     }
 
-    // 5c. Corner Scale Handles on active Lasso Selection (scales vectors while keeping stroke line widths constant!)
+    // 5c. Corner Scale Handles + Top-Center Rotate Handle on active Lasso Selection
     if (selectedIds.size > 0) {
       const selEls = getTargetElements().filter((el) => selectedIds.has(el.id));
       const box = getElementsBoundingBox(selEls);
@@ -750,15 +756,43 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           { x: box.maxX + pad, y: box.maxY + pad },
         ];
         const hr = Math.max(5.5, 6.5 / scale);
+        const topCx = (box.minX + box.maxX) * 0.5;
+        const topY = box.minY - pad;
+        const stemLen = Math.max(22, 28 / scale);
+        const rotY = topY - stemLen;
+        const rotR = Math.max(6.5, 7.5 / scale);
+
         ctx.save();
         ctx.fillStyle = '#ffffff';
         ctx.strokeStyle = '#38bdf8';
         ctx.lineWidth = Math.max(1.8, 2.2 / scale);
+
+        // Rotate stem + circular handle above top-center
+        ctx.beginPath();
+        ctx.moveTo(topCx, topY);
+        ctx.lineTo(topCx, rotY + rotR);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(topCx, rotY, rotR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // Corner scale handles
         for (const c of corners) {
           ctx.beginPath();
           ctx.rect(c.x - hr, c.y - hr, hr * 2, hr * 2);
           ctx.fill();
           ctx.stroke();
+        }
+
+        // Subtle center pivot dot while actively rotating
+        if (rotatingSelectionRef.current) {
+          const { centerX, centerY } = rotatingSelectionRef.current;
+          ctx.fillStyle = '#38bdf8';
+          ctx.beginPath();
+          ctx.arc(centerX, centerY, Math.max(3.5, 4.5 / scale), 0, Math.PI * 2);
+          ctx.fill();
         }
         ctx.restore();
       }
@@ -1127,7 +1161,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     }
 
     if (tool === 'select') {
-      // 1. Check corner scale handles first (scales selected vectors without changing stroke line width!)
+      // 1. Check top-center rotate handle and corner scale handles first!
       if (selectedIds.size > 0) {
         const targetEls = getTargetElements();
         const selEls = targetEls.filter((el) => selectedIds.has(el.id));
@@ -1136,6 +1170,21 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
           const pad = 10;
           const scale = getBaseScale() * zoom;
           const hitR = 20 / Math.max(0.2, scale);
+          const topCx = (box.minX + box.maxX) * 0.5;
+          const stemLen = Math.max(22, 28 / scale);
+          const rotY = box.minY - pad - stemLen;
+          if (Math.hypot(pt.x - topCx, pt.y - rotY) <= hitR * 1.15) {
+            const centerX = (box.minX + box.maxX) * 0.5;
+            const centerY = (box.minY + box.maxY) * 0.5;
+            rotatingSelectionRef.current = {
+              centerX,
+              centerY,
+              startAngle: Math.atan2(pt.y - centerY, pt.x - centerX),
+              origElements: targetEls,
+            };
+            render();
+            return;
+          }
           const handles: {
             id: 'tl' | 'tr' | 'bl' | 'br';
             hx: number;
@@ -1339,6 +1388,62 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     if (isErasingRef.current) {
       const pt = screenToWorld(e.clientX, e.clientY);
       eraseAtPoint(pt.x, pt.y, e.shiftKey);
+      return;
+    }
+
+    if (rotatingSelectionRef.current) {
+      const rot = rotatingSelectionRef.current;
+      const pt = screenToWorld(e.clientX, e.clientY);
+      let delta = Math.atan2(pt.y - rot.centerY, pt.x - rot.centerX) - rot.startAngle;
+      if (e.shiftKey) {
+        // Hold Shift to snap rotation to 15-degree increments
+        const snap = Math.PI / 12;
+        delta = Math.round(delta / snap) * snap;
+      }
+      const cos = Math.cos(delta);
+      const sin = Math.sin(delta);
+      const rotPt = (x: number, y: number) => {
+        const dx = x - rot.centerX;
+        const dy = y - rot.centerY;
+        return {
+          x: rot.centerX + dx * cos - dy * sin,
+          y: rot.centerY + dx * sin + dy * cos,
+        };
+      };
+
+      const rotated = rot.origElements.map((el) => {
+        if (!selectedIds.has(el.id)) return el;
+        if (el.kind === 'stroke') {
+          return {
+            ...el,
+            points: el.points.map((p) => {
+              const rp = rotPt(p.x, p.y);
+              return { ...p, x: rp.x, y: rp.y };
+            }),
+          };
+        }
+        return {
+          ...el,
+          points: el.points.map((p) => rotPt(p.x, p.y)),
+          polygons: el.polygons
+            ? el.polygons.map((poly) => poly.map((p) => rotPt(p.x, p.y)))
+            : undefined,
+          gradient: el.gradient
+            ? (() => {
+                const g1 = rotPt(el.gradient.x1, el.gradient.y1);
+                const g2 = rotPt(el.gradient.x2, el.gradient.y2);
+                return {
+                  x1: g1.x,
+                  y1: g1.y,
+                  x2: g2.x,
+                  y2: g2.y,
+                  ...(el.gradient.endColor ? { endColor: el.gradient.endColor } : {}),
+                };
+              })()
+            : undefined,
+        };
+      });
+      emitTargetElements(rotated, false);
       return;
     }
 
@@ -1559,6 +1664,12 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     if (isErasingRef.current) {
       isErasingRef.current = false;
       shiftEraseFilterRef.current = null;
+      return;
+    }
+
+    if (rotatingSelectionRef.current) {
+      rotatingSelectionRef.current = null;
+      emitTargetElements(getTargetElements(), true);
       return;
     }
 
