@@ -108,7 +108,6 @@ const MarginThumbBox = React.memo<{
   w: number;
   isHighlighted: boolean;
   isMultiSelected: boolean;
-  hasShotGroup: boolean;
   renderWidth: number;
   aspectRatio: number;
   canvasBgColor: string;
@@ -123,7 +122,6 @@ const MarginThumbBox = React.memo<{
   w,
   isHighlighted,
   isMultiSelected,
-  hasShotGroup,
   renderWidth,
   aspectRatio,
   canvasBgColor,
@@ -141,9 +139,6 @@ const MarginThumbBox = React.memo<{
         left: x,
         top: y,
         width: w,
-        padding: hasShotGroup ? 2.5 : 0,
-        borderRadius: 4,
-        background: hasShotGroup ? '#6e6e6e' : 'transparent',
         boxSizing: 'border-box',
         zIndex: isMultiSelected ? 3 : isHighlighted ? 2 : 1,
       }}
@@ -1233,6 +1228,58 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     return 'Draw';
   }, [effectiveLayer]);
 
+  // Compute unified lighter-grey shot boxes encompassing all panels in each grouped shot (per row segment, zero layout shift!)
+  const shotGroupBoxes = useMemo(() => {
+    const boxes: {
+      key: string;
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      continuesLeft: boolean;
+      continuesRight: boolean;
+    }[] = [];
+    const pad = 3.5;
+    const boxH = (boxWidth - 2) / Math.max(0.5, aspectRatio) + 2;
+
+    let i = 0;
+    while (i < placedThumbs.length) {
+      const sid = placedThumbs[i].panel.shotId;
+      if (!sid || !shotNumberById.has(sid)) {
+        i++;
+        continue;
+      }
+      // Collect full contiguous shot run
+      let end = i;
+      while (end + 1 < placedThumbs.length && placedThumbs[end + 1].panel.shotId === sid) {
+        end++;
+      }
+      // Split the shot run by visual row (y) so wrapped shots stay clean and continuous across rows
+      let segStart = i;
+      while (segStart <= end) {
+        const rowY = placedThumbs[segStart].y;
+        let segEnd = segStart;
+        while (segEnd + 1 <= end && Math.abs(placedThumbs[segEnd + 1].y - rowY) < 1) {
+          segEnd++;
+        }
+        const first = placedThumbs[segStart];
+        const last = placedThumbs[segEnd];
+        boxes.push({
+          key: `shot-${sid}-${segStart}`,
+          x: first.x - pad,
+          y: rowY - pad,
+          w: last.x + last.w - first.x + pad * 2,
+          h: boxH + pad * 2,
+          continuesLeft: segStart > i,
+          continuesRight: segEnd < end,
+        });
+        segStart = segEnd + 1;
+      }
+      i = end + 1;
+    }
+    return boxes;
+  }, [placedThumbs, boxWidth, aspectRatio, shotNumberById]);
+
   return (
     <div
       style={{
@@ -1677,6 +1724,25 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
               cursor: marginCursor,
             }}
           >
+            {/* Unified lighter-grey Shot Group boxes behind grouped thumbnails (matches Grid Mode!) */}
+            {shotGroupBoxes.map((b) => (
+              <div
+                key={b.key}
+                style={{
+                  position: 'absolute',
+                  left: b.x,
+                  top: b.y,
+                  width: b.w,
+                  height: b.h,
+                  background: '#757575',
+                  border: '1px solid rgba(255,255,255,0.16)',
+                  borderRadius: `${b.continuesLeft ? 2 : 5}px ${b.continuesRight ? 2 : 5}px ${b.continuesRight ? 2 : 5}px ${b.continuesLeft ? 2 : 5}px`,
+                  boxSizing: 'border-box',
+                  pointerEvents: 'none',
+                  zIndex: 0,
+                }}
+              />
+            ))}
             {placedThumbs.map((item) => (
               <MarginThumbBox
                 key={item.panel.id}
@@ -1687,9 +1753,6 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                 w={item.w}
                 isHighlighted={highlightedPanel?.id === item.panel.id}
                 isMultiSelected={selectedIndices.has(item.index)}
-                hasShotGroup={Boolean(
-                  item.panel.shotId && shotNumberById.has(item.panel.shotId)
-                )}
                 renderWidth={renderThumbWidth}
                 aspectRatio={aspectRatio}
                 canvasBgColor={canvasBgColor}
