@@ -351,6 +351,8 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   const handleFormattedPagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!onUpdateScriptMarkup) return;
     if (e.button !== 0) return;
+    // Fingers ALWAYS scroll the script page smoothly; Apple Pencil (pen) & desktop mouse draw markup
+    if (e.pointerType === 'touch') return;
     const isMarkupTool =
       tool === 'pen' ||
       tool === 'charcoal' ||
@@ -1366,7 +1368,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
               borderRadius: 10,
               padding: '24px 0',
               position: 'relative',
-              touchAction: scriptMarkupMode ? 'none' : 'pan-y',
+              touchAction: 'pan-y',
               cursor: scriptMarkupMode
                 ? tool === 'eraser'
                   ? 'cell'

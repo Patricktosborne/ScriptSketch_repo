@@ -1769,7 +1769,10 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     }
 
     const isInScriptCol = Boolean(target?.closest('[data-script-text-col="true"]'));
+    // In Script Markup mode, fingers (touch) ALWAYS pan/scroll with inertia; Apple Pencil & mouse draw markup
+    const fingerScrollInMarkup = scriptMarkupMode && e.pointerType === 'touch';
     const wantsScriptMarkup =
+      !fingerScrollInMarkup &&
       Boolean(onUpdateScriptMarkup) &&
       (isInScriptCol || (scriptMarkupMode && !startHit)) &&
       (scriptMarkupMode || e.pointerType === 'pen') &&
@@ -1779,7 +1782,10 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         activeDrawTool === 'lasso-fill' ||
         activeDrawTool === 'gradient-lasso');
 
-    if (!isInMargin && !startHit && !wantsScriptMarkup && activeDrawTool !== 'select') {
+    if (
+      fingerScrollInMarkup ||
+      (!isInMargin && !startHit && !wantsScriptMarkup && activeDrawTool !== 'select')
+    ) {
       activeStrokeIsScriptMarkupRef.current = false;
       if (vectorSelRef.current) setVectorSel(null);
       panDragRef.current = {
