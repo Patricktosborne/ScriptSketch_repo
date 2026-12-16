@@ -5,16 +5,71 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="ScriptSketch" />
     <meta name="theme-color" content="#141414" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="apple-touch-icon" href="./icon.svg" />
     <title>ScriptSketch</title>
-    <script type="module" crossorigin src="./assets/index-D6obrBuy.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-CkRvT1xc.css">
+    <style>
+      html, body, #root {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #141414;
+        color: #ebebeb;
+        overflow: hidden;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      }
+      #ss-boot-splash {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        background: #141414;
+        padding-top: env(safe-area-inset-top, 0px);
+      }
+      #ss-boot-splash .ss-boot-title {
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        color: #f0f0f0;
+      }
+      #ss-boot-splash .ss-boot-track {
+        width: 148px;
+        height: 3px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.12);
+        overflow: hidden;
+      }
+      #ss-boot-splash .ss-boot-bar {
+        width: 45%;
+        height: 100%;
+        border-radius: 99px;
+        background: #bdbdbd;
+        animation: ssBootSlide 1.05s ease-in-out infinite;
+      }
+      @keyframes ssBootSlide {
+        0% { transform: translateX(-110%); }
+        100% { transform: translateX(260%); }
+      }
+    </style>
+    <script type="module" crossorigin src="./assets/index-Bgz1hG06.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/vendor-react-CZDf6Nbr.js">
+    <link rel="modulepreload" crossorigin href="./assets/vendor-pdf-export-DhFTORkG.js">
+    <link rel="modulepreload" crossorigin href="./assets/vendor-icons-Dv8MLjj3.js">
+    <link rel="stylesheet" crossorigin href="./assets/index-BNjQ9mbu.css">
   </head>
   <body class="bg-[#141414] text-[#ebebeb] antialiased select-none overflow-hidden">
-    <div id="root"></div>
+    <div id="root">
+      <div id="ss-boot-splash" aria-label="Loading ScriptSketch">
+        <div class="ss-boot-title">ScriptSketch</div>
+        <div class="ss-boot-track"><div class="ss-boot-bar"></div></div>
+      </div>
+    </div>
   </body>
 </html>
