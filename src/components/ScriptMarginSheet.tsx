@@ -141,6 +141,7 @@ const MarginThumbBox = React.memo<{
         borderRadius: 4,
         background: hasShotGroup ? '#6e6e6e' : 'transparent',
         boxSizing: 'border-box',
+        zIndex: isHighlighted ? 2 : 1,
       }}
     >
       <div
@@ -148,19 +149,16 @@ const MarginThumbBox = React.memo<{
         style={{
           position: 'relative',
           width: '100%',
-          borderRadius: 3,
+          borderRadius: 2,
           overflow: 'hidden',
           userSelect: 'none',
           touchAction: 'none',
           boxSizing: 'border-box',
-          border: isHighlighted
-            ? '2px solid #fde047'
-            : panel.elements.length > 0
-            ? '1px solid rgba(255,255,255,0.26)'
-            : '1px solid rgba(255,255,255,0.12)',
+          border: '1px solid #0d0d0d',
           boxShadow: isHighlighted
-            ? '0 0 0 2px rgba(253, 224, 71, 0.30)'
+            ? '0 0 0 1.5px rgba(210, 210, 210, 0.44), 0 0 10px 2px rgba(220, 220, 220, 0.24)'
             : '0 1px 3px rgba(0,0,0,0.35)',
+          transition: 'box-shadow 140ms ease',
         }}
       >
         <PanelThumbnail
@@ -289,6 +287,47 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   const panelsRef = useRef(panels);
   panelsRef.current = panels;
   const hasFitInitialRef = useRef(false);
+
+  // Smooth rAF glide for softly centering edge-clicked thumbnails (cancelled immediately on user pan/wheel/pinch)
+  const panGlideTargetRef = useRef<{ x: number; y: number } | null>(null);
+  const panGlideRafRef = useRef<number | null>(null);
+
+  const cancelPanGlide = useCallback(() => {
+    panGlideTargetRef.current = null;
+    if (panGlideRafRef.current !== null) {
+      cancelAnimationFrame(panGlideRafRef.current);
+      panGlideRafRef.current = null;
+    }
+  }, []);
+
+  const glideSheetPanTo = useCallback((targetX: number, targetY: number) => {
+    panGlideTargetRef.current = { x: targetX, y: targetY };
+    if (panGlideRafRef.current !== null) return;
+    const step = () => {
+      const target = panGlideTargetRef.current;
+      if (!target) {
+        panGlideRafRef.current = null;
+        return;
+      }
+      const cur = sheetPanRef.current;
+      const dx = target.x - cur.x;
+      const dy = target.y - cur.y;
+      if (Math.hypot(dx, dy) < 0.6) {
+        sheetPanRef.current = { x: target.x, y: target.y };
+        setSheetPan({ x: target.x, y: target.y });
+        panGlideTargetRef.current = null;
+        panGlideRafRef.current = null;
+        return;
+      }
+      const next = { x: cur.x + dx * 0.14, y: cur.y + dy * 0.14 };
+      sheetPanRef.current = next;
+      setSheetPan(next);
+      panGlideRafRef.current = requestAnimationFrame(step);
+    };
+    panGlideRafRef.current = requestAnimationFrame(step);
+  }, []);
+
+  useEffect(() => () => cancelPanGlide(), [cancelPanGlide]);
 
   // Drawing, Spacebar-pan, & locked-anchor 2-finger pinch-zoom/pan state
   const spaceHeldRef = useRef(false);
@@ -461,6 +500,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     if (!vp) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      cancelPanGlide();
       const rect = vp.getBoundingClientRect();
       if (e.ctrlKey || e.metaKey) {
         const oldZ = sheetZoomRef.current;
@@ -495,28 +535,45 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     return () => vp.removeEventListener('wheel', onWheel);
   }, []);
 
-  // Keep highlighted panel visible when stepping with ArrowLeft / ArrowRight
+  // Softly glide-center a thumbnail if it sits near the edge of the viewport
+  const softCenterPanelIfNearEdge = useCallback(
+    (panelIndex: number) => {
+      const vp = viewportRef.current;
+      const targetPanel = panelsRef.current[panelIndex];
+      if (!vp || !targetPanel) return;
+      const thumbEl = thumbWrapRefs.current.get(targetPanel.id);
+      if (!thumbEl) return;
+      const vpRect = vp.getBoundingClientRect();
+      const tRect = thumbEl.getBoundingClientRect();
+      const edgePadY = Math.min(115, vpRect.height * 0.22);
+      const edgePadX = Math.min(85, vpRect.width * 0.15);
+
+      const nearTopOrBottom =
+        tRect.top < vpRect.top + edgePadY || tRect.bottom > vpRect.bottom - edgePadY;
+      const nearLeftOrRight =
+        tRect.left < vpRect.left + edgePadX || tRect.right > vpRect.right - edgePadX;
+
+      if (!nearTopOrBottom && !nearLeftOrRight) return;
+
+      const cur = sheetPanRef.current;
+      const tMidX = tRect.left + tRect.width * 0.5;
+      const tMidY = tRect.top + tRect.height * 0.5;
+      const vpMidX = vpRect.left + vpRect.width * 0.5;
+      const vpMidY = vpRect.top + vpRect.height * 0.5;
+
+      const nextX = nearLeftOrRight ? cur.x + (vpMidX - tMidX) : cur.x;
+      const nextY = nearTopOrBottom ? cur.y + (vpMidY - tMidY) : cur.y;
+      glideSheetPanTo(nextX, nextY);
+    },
+    [glideSheetPanTo]
+  );
+
+  // Softly glide-center any clicked/highlighted thumbnail that sits near the edge of the viewport
+  // (skip while actively mid-stroke so the sheet never moves underneath your pen!)
   useEffect(() => {
-    const vp = viewportRef.current;
-    const targetPanel = panels[currentIndex];
-    if (!vp || !targetPanel) return;
-    const thumbEl = thumbWrapRefs.current.get(targetPanel.id);
-    if (!thumbEl) return;
-    const vpRect = vp.getBoundingClientRect();
-    const tRect = thumbEl.getBoundingClientRect();
-    const padY = 64;
-    if (tRect.top < vpRect.top + padY) {
-      const shift = vpRect.top + padY - tRect.top;
-      const nextPan = { x: sheetPanRef.current.x, y: sheetPanRef.current.y + shift };
-      sheetPanRef.current = nextPan;
-      setSheetPan(nextPan);
-    } else if (tRect.bottom > vpRect.bottom - padY) {
-      const shift = tRect.bottom - (vpRect.bottom - padY);
-      const nextPan = { x: sheetPanRef.current.x, y: sheetPanRef.current.y - shift };
-      sheetPanRef.current = nextPan;
-      setSheetPan(nextPan);
-    }
-  }, [currentIndex, panels]);
+    if (activeScreenPointsRef.current || isErasingRef.current) return;
+    softCenterPanelIfNearEdge(currentIndex);
+  }, [currentIndex, panels, softCenterPanelIfNearEdge]);
 
   const registerWrapRef = useCallback((panelId: string, node: HTMLDivElement | null) => {
     if (node) thumbWrapRefs.current.set(panelId, node);
@@ -687,6 +744,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   // - Spacebar / Middle-click / Right-click / Hand tool / Left-script drag pans in 2D
   // - Left-click on right margin draws continuously across thumbnails (auto-highlighting words on left!)
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    cancelPanGlide();
     if (e.pointerType === 'touch') {
       touchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       const count = touchesRef.current.size;
@@ -931,7 +989,10 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       panDragRef.current = null;
       if (!wasMoved && e) {
         const hit = findPanelAtClient(e.clientX, e.clientY);
-        if (hit) onSelectPanel(hit.index);
+        if (hit) {
+          onSelectPanel(hit.index);
+          softCenterPanelIfNearEdge(hit.index);
+        }
       }
       return;
     }
@@ -956,7 +1017,10 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       ) < 3
     ) {
       const hit = findPanelAtClient(screenPts[0].clientX, screenPts[0].clientY);
-      if (hit) onSelectPanel(hit.index);
+      if (hit) {
+        onSelectPanel(hit.index);
+        softCenterPanelIfNearEdge(hit.index);
+      }
       return;
     }
 
