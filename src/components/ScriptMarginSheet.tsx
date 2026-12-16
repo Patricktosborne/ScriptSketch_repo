@@ -636,7 +636,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     return () => vp.removeEventListener('wheel', onWheel);
   }, [clampSheetPan, cancelPanGlide]);
 
-  // Softly glide-center a thumbnail if it sits near the edge of the viewport
+  // Softly glide-center a thumbnail VERTICALLY if it sits near the top/bottom edge of the viewport
+  // (never auto-pan horizontally so the user keeps the left script column visible while clicking far-right thumbs!)
   const softCenterPanelIfNearEdge = useCallback(
     (panelIndex: number) => {
       const vp = viewportRef.current;
@@ -647,24 +648,17 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       const vpRect = vp.getBoundingClientRect();
       const tRect = thumbEl.getBoundingClientRect();
       const edgePadY = Math.min(115, vpRect.height * 0.22);
-      const edgePadX = Math.min(85, vpRect.width * 0.15);
 
       const nearTopOrBottom =
         tRect.top < vpRect.top + edgePadY || tRect.bottom > vpRect.bottom - edgePadY;
-      const nearLeftOrRight =
-        tRect.left < vpRect.left + edgePadX || tRect.right > vpRect.right - edgePadX;
 
-      if (!nearTopOrBottom && !nearLeftOrRight) return;
+      if (!nearTopOrBottom) return;
 
       const cur = sheetPanRef.current;
-      const tMidX = tRect.left + tRect.width * 0.5;
       const tMidY = tRect.top + tRect.height * 0.5;
-      const vpMidX = vpRect.left + vpRect.width * 0.5;
       const vpMidY = vpRect.top + vpRect.height * 0.5;
 
-      const nextX = nearLeftOrRight ? cur.x + (vpMidX - tMidX) : cur.x;
-      const nextY = nearTopOrBottom ? cur.y + (vpMidY - tMidY) : cur.y;
-      glideSheetPanTo(nextX, nextY);
+      glideSheetPanTo(cur.x, cur.y + (vpMidY - tMidY));
     },
     [glideSheetPanTo]
   );
