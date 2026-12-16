@@ -5896,6 +5896,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           drawingTimeSeconds={project.drawingTimeSeconds || 0}
           sceneSlices={sceneTimeSlices}
           topOffset={sparseMode ? 52 : 58}
+          rightOffset={showScriptMode && !scriptThumbSheetMode ? 112 : 12}
         />
       )}
 
@@ -5905,6 +5906,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           notes={project.notes || []}
           panels={project.panels}
           topOffset={(sparseMode ? 52 : 58) + 64}
+          rightOffset={showScriptMode && !scriptThumbSheetMode ? 112 : 12}
           onAddNote={handleAddNote}
           onToggleNoteDone={handleToggleNoteDone}
           onDeleteNote={handleDeleteNote}

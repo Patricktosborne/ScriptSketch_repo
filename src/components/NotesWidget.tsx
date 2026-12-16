@@ -17,6 +17,7 @@ interface NotesWidgetProps {
   notes: ProjectNote[];
   panels: StoryboardPanel[];
   topOffset: number;
+  rightOffset?: number;
   onAddNote: (text: string, panelId?: string, panelIndexHint?: number, excerpt?: string) => void;
   onToggleNoteDone: (noteId: string) => void;
   onDeleteNote: (noteId: string) => void;
@@ -28,6 +29,7 @@ export const NotesWidget: React.FC<NotesWidgetProps> = ({
   notes,
   panels,
   topOffset,
+  rightOffset = 12,
   onAddNote,
   onToggleNoteDone,
   onDeleteNote,
@@ -92,11 +94,12 @@ export const NotesWidget: React.FC<NotesWidgetProps> = ({
       style={{
         position: 'fixed',
         top: topOffset,
-        right: 12,
+        right: rightOffset,
         zIndex: 51,
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'flex-end',
+        transition: 'right 180ms ease',
       }}
     >
       {/* Compact Expandable Bubble directly below the % Done Circle Graph */}

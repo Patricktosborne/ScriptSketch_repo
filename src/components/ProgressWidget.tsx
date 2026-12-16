@@ -22,6 +22,7 @@ interface ProgressWidgetProps {
   drawingTimeSeconds: number;
   sceneSlices: SceneTimeSlice[];
   topOffset?: number;
+  rightOffset?: number;
 }
 
 function formatDuration(totalSeconds: number): string {
@@ -74,6 +75,7 @@ export const ProgressWidget: React.FC<ProgressWidgetProps> = ({
   drawingTimeSeconds,
   sceneSlices,
   topOffset = 58,
+  rightOffset = 12,
 }) => {
   const [hovered, setHovered] = useState(false);
   const [pinned, setPinned] = useState(false);
@@ -131,11 +133,12 @@ export const ProgressWidget: React.FC<ProgressWidgetProps> = ({
       style={{
         position: 'fixed',
         top: topOffset,
-        right: 12,
+        right: rightOffset,
         zIndex: isExpanded ? 120 : 48,
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'flex-end',
+        transition: 'right 180ms ease',
       }}
     >
       {/* Compact Pie Chart button (hover to expand, click to pin open) */}
