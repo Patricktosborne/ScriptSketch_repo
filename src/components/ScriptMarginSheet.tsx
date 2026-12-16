@@ -57,6 +57,14 @@ interface PlacedMarginThumb {
   fadeOpacity: number;
 }
 
+interface SequencePageGroup {
+  key: string;
+  sequenceCode?: string;
+  blocks: ScriptMarginParagraphBlock[];
+  inWorkArea: boolean;
+  fadeOpacity: number;
+}
+
 interface ScriptMarginSheetProps {
   panels: StoryboardPanel[];
   paragraphBlocks: ScriptMarginParagraphBlock[];
@@ -299,13 +307,42 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   onClose,
 }) => {
   // Only load the active Working Area + ~1 screenplay page above and below (fading smoothly to nothing)
-  const { visibleBlocks, windowStart, windowEnd } = useMemo(() => {
+  const { visibleBlocks, sequencePages, windowStart, windowEnd } = useMemo(() => {
     const wStart = Math.max(0, activeStart - ONE_PAGE_BUFFER_PANELS);
     const wEnd = Math.min(panels.length - 1, activeEnd + ONE_PAGE_BUFFER_PANELS);
     const sliced = paragraphBlocks.filter(
       (b) => b.lastPanelIndex >= wStart && b.firstPanelIndex <= wEnd
     );
-    return { visibleBlocks: sliced, windowStart: wStart, windowEnd: wEnd };
+
+    const pages: SequencePageGroup[] = [];
+    for (const block of sliced) {
+      const seq = block.sentences[0]?.primaryPanel.sequenceCode;
+      const prev = pages.length > 0 ? pages[pages.length - 1] : null;
+      if (!prev || (seq && seq !== prev.sequenceCode)) {
+        const blockMidIdx =
+          block.lastPanelIndex < activeStart
+            ? block.lastPanelIndex
+            : block.firstPanelIndex > activeEnd
+            ? block.firstPanelIndex
+            : activeStart;
+        const fade = computeWorkAreaFade(blockMidIdx, activeStart, activeEnd);
+        pages.push({
+          key: `seq-page-${seq || 'start'}-${block.firstPanelIndex}`,
+          sequenceCode: seq,
+          blocks: [block],
+          inWorkArea: fade.inWorkArea,
+          fadeOpacity: fade.opacity,
+        });
+      } else {
+        prev.blocks.push(block);
+        if (block.lastPanelIndex >= activeStart && block.firstPanelIndex <= activeEnd) {
+          prev.inWorkArea = true;
+          prev.fadeOpacity = 1;
+        }
+      }
+    }
+
+    return { visibleBlocks: sliced, sequencePages: pages, windowStart: wStart, windowEnd: wEnd };
   }, [paragraphBlocks, activeStart, activeEnd, panels.length]);
 
   const [thumbCols, setThumbCols] = useState<number>(5);
@@ -363,13 +400,16 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   sheetZoomRef.current = sheetZoom;
   sheetPanRef.current = sheetPan;
 
-  // Horizontally packed, text-aligned thumbnail positions across all columns
-  const [placedThumbs, setPlacedThumbs] = useState<PlacedMarginThumb[]>([]);
+  // Horizontally packed, text-aligned thumbnail positions grouped per Sequence page
+  const [placedByPage, setPlacedByPage] = useState<Record<string, PlacedMarginThumb[]>>({});
+  const [pageMinHeights, setPageMinHeights] = useState<Record<string, number>>({});
   const [sheetMinHeight, setSheetMinHeight] = useState<number>(600);
   const sheetMinHeightRef = useRef<number>(600);
   sheetMinHeightRef.current = sheetMinHeight;
 
   const viewportRef = useRef<HTMLDivElement>(null);
+  const stackRef = useRef<HTMLDivElement>(null);
+  const pageLeftColRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
   // Clamp pan cleanly to the 11×17 sheet edges so you never scroll past top/bottom/sides into blank space
   const clampSheetPan = useCallback((x: number, y: number, zoom: number) => {
@@ -401,7 +441,6 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
 
     return { x: clampedX, y: clampedY };
   }, []);
-  const leftColRef = useRef<HTMLDivElement>(null);
   const sentenceRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
   const blockRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -495,6 +534,10 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     return Math.max(60, usable / thumbCols);
   }, [thumbCols]);
 
+  const boxHeight = useMemo(() => boxWidth / Math.max(0.5, aspectRatio), [boxWidth, aspectRatio]);
+  /** Sequence page break height: ~half a thumbnail tall */
+  const sequencePageGap = useMemo(() => Math.max(24, Math.round(boxHeight * 0.52)), [boxHeight]);
+
   // Quantized hi-res backing width so zoomed-in strokes stay razor sharp without re-rendering every frame
   const renderThumbWidth = useMemo(() => {
     const zoomBucket = sheetZoom > 2.1 ? 3 : sheetZoom > 1.25 ? 2 : 1.5;
@@ -509,14 +552,21 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     if (rect.width <= 40) return;
     const fitZ = Math.max(0.45, Math.min(1.25, (rect.width - 20) / SHEET_TOTAL_W));
     const centeredX = Math.max(10, Math.round((rect.width - SHEET_TOTAL_W * fitZ) * 0.5));
-    const firstActiveThumb = placedThumbs.find((t) => t.inWorkArea);
-    const targetY = firstActiveThumb ? 16 - firstActiveThumb.y * fitZ : 12;
+    const firstActivePanel = panelsRef.current[activeStart];
+    const firstActiveEl = firstActivePanel ? thumbWrapRefs.current.get(firstActivePanel.id) : null;
+    let targetY = 12;
+    if (firstActiveEl && stackRef.current) {
+      const sRect = stackRef.current.getBoundingClientRect();
+      const tRect = firstActiveEl.getBoundingClientRect();
+      const relY = (tRect.top - sRect.top) / Math.max(0.1, sheetZoomRef.current);
+      targetY = 20 - relY * fitZ;
+    }
     const clamped = clampSheetPan(centeredX, targetY, fitZ);
     sheetZoomRef.current = fitZ;
     sheetPanRef.current = clamped;
     setSheetZoom(fitZ);
     setSheetPan(clamped);
-  }, [placedThumbs, clampSheetPan]);
+  }, [activeStart, clampSheetPan]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => {
@@ -529,83 +579,105 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     return () => cancelAnimationFrame(raf);
   }, [fitSheetToViewport]);
 
-  // Measure every script sentence's natural Y coordinate inside the untouched left column,
-  // then flow ALL thumbnails horizontally across all 5+ columns so they stay level with their text
-  // (never forcing a new row on a new line, shot, or scene unless the text itself has moved down!)
+  // Measure every script sentence's natural Y coordinate inside its Sequence page's untouched left column,
+  // then flow thumbnails horizontally across all 5+ columns aligned to their text within each Sequence page!
   useLayoutEffect(() => {
-    const boxHeight = boxWidth / Math.max(0.5, aspectRatio);
     const rowStepY = boxHeight + 7 + MARGIN_GAP;
     const colStepX = boxWidth + MARGIN_GAP;
-    const leftCol = leftColRef.current;
+    const nextPlacedByPage: Record<string, PlacedMarginThumb[]> = {};
+    const nextPageHeights: Record<string, number> = {};
+    let totalStackH = 0;
 
-    const getRelTop = (el: HTMLElement | null): number | null => {
-      if (!el || !leftCol) return null;
-      let y = 0;
-      let cur: HTMLElement | null = el;
-      while (cur && cur !== leftCol) {
-        y += cur.offsetTop;
-        cur = cur.offsetParent as HTMLElement | null;
-      }
-      return y;
-    };
+    for (let pIdx = 0; pIdx < sequencePages.length; pIdx++) {
+      const page = sequencePages[pIdx];
+      const leftCol = pageLeftColRefs.current.get(page.key) || null;
 
-    const nextPlaced: PlacedMarginThumb[] = [];
-    let rowTop = 16;
-    let col = 0;
-    let hasPlacedAny = false;
+      const getRelTop = (el: HTMLElement | null): number | null => {
+        if (!el || !leftCol) return null;
+        let y = 0;
+        let cur: HTMLElement | null = el;
+        while (cur && cur !== leftCol) {
+          y += cur.offsetTop;
+          cur = cur.offsetParent as HTMLElement | null;
+        }
+        return y;
+      };
 
-    for (const block of visibleBlocks) {
-      const blockEl = blockRefs.current.get(block.key) || null;
-      const blockTop = getRelTop(blockEl) ?? rowTop;
+      const pagePlaced: PlacedMarginThumb[] = [];
+      let rowTop = 16;
+      let col = 0;
+      let hasPlacedAny = false;
 
-      for (const sent of block.sentences) {
-        const sentEl = sentenceRefs.current.get(sent.primaryPanel.id) || null;
-        const targetY = getRelTop(sentEl) ?? blockTop;
+      for (const block of page.blocks) {
+        const blockEl = blockRefs.current.get(block.key) || null;
+        const blockTop = getRelTop(blockEl) ?? rowTop;
 
-        for (const ap of sent.associatedPanels) {
-          if (ap.index < windowStart || ap.index > windowEnd) continue;
-          if (!hasPlacedAny) {
-            rowTop = Math.max(16, targetY);
-            col = 0;
-            hasPlacedAny = true;
-          } else if (col >= thumbCols) {
-            // Current row is full (all 5+ columns used) -> advance to next row aligned with targetY
-            rowTop = Math.max(rowTop + rowStepY, targetY);
-            col = 0;
-          } else if (targetY >= rowTop + rowStepY * 0.72) {
-            // Associated script text is clearly down on a lower band -> jump to a fresh row aligned right beside it!
-            rowTop = Math.max(rowTop + rowStepY, targetY);
-            col = 0;
+        for (const sent of block.sentences) {
+          const sentEl = sentenceRefs.current.get(sent.primaryPanel.id) || null;
+          const targetY = getRelTop(sentEl) ?? blockTop;
+
+          for (const ap of sent.associatedPanels) {
+            if (ap.index < windowStart || ap.index > windowEnd) continue;
+            if (!hasPlacedAny) {
+              rowTop = Math.max(12, targetY);
+              col = 0;
+              hasPlacedAny = true;
+            } else if (col >= thumbCols) {
+              rowTop = Math.max(rowTop + rowStepY, targetY);
+              col = 0;
+            } else if (targetY >= rowTop + rowStepY * 0.72) {
+              rowTop = Math.max(rowTop + rowStepY, targetY);
+              col = 0;
+            }
+
+            const fade = computeWorkAreaFade(ap.index, activeStart, activeEnd);
+            pagePlaced.push({
+              panel: ap.panel,
+              index: ap.index,
+              x: MARGIN_PAD_X + col * colStepX,
+              y: rowTop,
+              w: boxWidth,
+              inWorkArea: fade.inWorkArea,
+              fadeOpacity: fade.opacity,
+            });
+            col++;
           }
-          // Otherwise: keep packing horizontally into the next column (0..thumbCols-1) on the SAME row!
-
-          const fade = computeWorkAreaFade(ap.index, activeStart, activeEnd);
-          nextPlaced.push({
-            panel: ap.panel,
-            index: ap.index,
-            x: MARGIN_PAD_X + col * colStepX,
-            y: rowTop,
-            w: boxWidth,
-            inWorkArea: fade.inWorkArea,
-            fadeOpacity: fade.opacity,
-          });
-          col++;
         }
       }
+
+      const leftH = leftCol?.scrollHeight || 0;
+      const bottomY = hasPlacedAny ? rowTop + rowStepY + 18 : 120;
+      const pageBodyH = Math.max(leftH, bottomY, 120);
+      nextPlacedByPage[page.key] = pagePlaced;
+      nextPageHeights[page.key] = pageBodyH;
+
+      const headerH = page.sequenceCode ? 46 : 0;
+      totalStackH += headerH + pageBodyH + (pIdx > 0 ? sequencePageGap : 0);
     }
 
-    const leftH = leftCol?.scrollHeight || 0;
-    const bottomY = hasPlacedAny ? rowTop + rowStepY + 24 : 400;
-    const nextMinH = Math.max(leftH, bottomY, 400);
+    const nextMinH = Math.max(totalStackH, 400);
     sheetMinHeightRef.current = nextMinH;
-    setPlacedThumbs(nextPlaced);
+    setPlacedByPage(nextPlacedByPage);
+    setPageMinHeights(nextPageHeights);
     setSheetMinHeight(nextMinH);
     setSheetPan((p) => {
       const c = clampSheetPan(p.x, p.y, sheetZoomRef.current);
       sheetPanRef.current = c;
       return c;
     });
-  }, [visibleBlocks, windowStart, windowEnd, activeStart, activeEnd, thumbCols, boxWidth, aspectRatio, clampSheetPan]);
+  }, [
+    sequencePages,
+    visibleBlocks,
+    windowStart,
+    windowEnd,
+    activeStart,
+    activeEnd,
+    thumbCols,
+    boxWidth,
+    boxHeight,
+    sequencePageGap,
+    clampSheetPan,
+  ]);
 
   // Track Spacebar for quick 2D drag-panning anywhere on the sheet & Enter to open Draw Mode
   useEffect(() => {
@@ -682,16 +754,20 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   // Frame the start of the active Working Area cleanly on first mount (skipping the faded 1-page lead-in above)
   const hasFramedWorkAreaRef = useRef(false);
   useEffect(() => {
-    if (hasFramedWorkAreaRef.current || placedThumbs.length === 0) return;
-    const firstActive = placedThumbs.find((t) => t.inWorkArea);
-    if (!firstActive) return;
+    if (hasFramedWorkAreaRef.current || Object.keys(placedByPage).length === 0) return;
+    const firstActivePanel = panelsRef.current[activeStart];
+    const firstActiveEl = firstActivePanel ? thumbWrapRefs.current.get(firstActivePanel.id) : null;
+    if (!firstActiveEl || !stackRef.current) return;
     hasFramedWorkAreaRef.current = true;
     const zoom = sheetZoomRef.current;
-    const desiredY = 18 - firstActive.y * zoom;
+    const sRect = stackRef.current.getBoundingClientRect();
+    const tRect = firstActiveEl.getBoundingClientRect();
+    const relY = (tRect.top - sRect.top) / Math.max(0.1, zoom);
+    const desiredY = 20 - relY * zoom;
     const clamped = clampSheetPan(sheetPanRef.current.x, desiredY, zoom);
     sheetPanRef.current = clamped;
     setSheetPan(clamped);
-  }, [placedThumbs, clampSheetPan]);
+  }, [placedByPage, activeStart, clampSheetPan]);
   // Softly glide-center a thumbnail VERTICALLY if it sits near the top/bottom edge of the viewport
   // (never auto-pan horizontally so the user keeps the left script column visible while clicking far-right thumbs!)
   const softCenterPanelIfNearEdge = useCallback(
@@ -1343,61 +1419,76 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     return 'Draw';
   }, [effectiveLayer]);
 
-  // Compute unified lighter-grey shot boxes encompassing all panels in each grouped shot (per row segment, zero layout shift!)
-  const shotGroupBoxes = useMemo(() => {
-    const boxes: {
-      key: string;
-      x: number;
-      y: number;
-      w: number;
-      h: number;
-      continuesLeft: boolean;
-      continuesRight: boolean;
-      inWorkArea: boolean;
-      fadeOpacity: number;
-    }[] = [];
+  // Compute unified lighter-grey shot boxes per Sequence page (matches Grid Mode!)
+  const shotGroupBoxesByPage = useMemo(() => {
+    const out: Record<
+      string,
+      {
+        key: string;
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+        continuesLeft: boolean;
+        continuesRight: boolean;
+        inWorkArea: boolean;
+        fadeOpacity: number;
+      }[]
+    > = {};
     const pad = 3.5;
     const boxH = (boxWidth - 2) / Math.max(0.5, aspectRatio) + 2;
 
-    let i = 0;
-    while (i < placedThumbs.length) {
-      const sid = placedThumbs[i].panel.shotId;
-      if (!sid || !shotNumberById.has(sid)) {
-        i++;
-        continue;
-      }
-      // Collect full contiguous shot run
-      let end = i;
-      while (end + 1 < placedThumbs.length && placedThumbs[end + 1].panel.shotId === sid) {
-        end++;
-      }
-      // Split the shot run by visual row (y) so wrapped shots stay clean and continuous across rows
-      let segStart = i;
-      while (segStart <= end) {
-        const rowY = placedThumbs[segStart].y;
-        let segEnd = segStart;
-        while (segEnd + 1 <= end && Math.abs(placedThumbs[segEnd + 1].y - rowY) < 1) {
-          segEnd++;
+    for (const [pageKey, list] of Object.entries(placedByPage)) {
+      const boxes: {
+        key: string;
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+        continuesLeft: boolean;
+        continuesRight: boolean;
+        inWorkArea: boolean;
+        fadeOpacity: number;
+      }[] = [];
+      let i = 0;
+      while (i < list.length) {
+        const sid = list[i].panel.shotId;
+        if (!sid || !shotNumberById.has(sid)) {
+          i++;
+          continue;
         }
-        const first = placedThumbs[segStart];
-        const last = placedThumbs[segEnd];
-        boxes.push({
-          key: `shot-${sid}-${segStart}`,
-          x: first.x - pad,
-          y: rowY - pad,
-          w: last.x + last.w - first.x + pad * 2,
-          h: boxH + pad * 2,
-          continuesLeft: segStart > i,
-          continuesRight: segEnd < end,
-          inWorkArea: first.inWorkArea || last.inWorkArea,
-          fadeOpacity: Math.max(first.fadeOpacity, last.fadeOpacity),
-        });
-        segStart = segEnd + 1;
+        let end = i;
+        while (end + 1 < list.length && list[end + 1].panel.shotId === sid) {
+          end++;
+        }
+        let segStart = i;
+        while (segStart <= end) {
+          const rowY = list[segStart].y;
+          let segEnd = segStart;
+          while (segEnd + 1 <= end && Math.abs(list[segEnd + 1].y - rowY) < 1) {
+            segEnd++;
+          }
+          const first = list[segStart];
+          const last = list[segEnd];
+          boxes.push({
+            key: `shot-${pageKey}-${sid}-${segStart}`,
+            x: first.x - pad,
+            y: rowY - pad,
+            w: last.x + last.w - first.x + pad * 2,
+            h: boxH + pad * 2,
+            continuesLeft: segStart > i,
+            continuesRight: segEnd < end,
+            inWorkArea: first.inWorkArea || last.inWorkArea,
+            fadeOpacity: Math.max(first.fadeOpacity, last.fadeOpacity),
+          });
+          segStart = segEnd + 1;
+        }
+        i = end + 1;
       }
-      i = end + 1;
+      out[pageKey] = boxes;
     }
-    return boxes;
-  }, [placedThumbs, boxWidth, aspectRatio, shotNumberById]);
+    return out;
+  }, [placedByPage, boxWidth, aspectRatio, shotNumberById]);
 
   return (
     <div
@@ -1681,287 +1772,318 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
           userSelect: 'none',
         }}
       >
-        {/* Single Zoomable 11×17 Paper Spread (transforms as one unified image!) */}
+        {/* Zoomable Stack of Physical 11×17 Sequence Pages (half-thumbnail drop-shadow page breaks + 50% grey SEQ headlines!) */}
         <div
+          ref={stackRef}
           style={{
             position: 'absolute',
             top: 0,
             left: 0,
             width: SHEET_TOTAL_W,
-            minHeight: sheetMinHeight,
             transform: `translate3d(${sheetPan.x}px, ${sheetPan.y}px, 0) scale(${sheetZoom})`,
             transformOrigin: '0 0',
-            background: '#1a1a1a',
-            border: '1px solid rgba(255,255,255,0.12)',
-            borderRadius: 6,
-            boxShadow: '0 18px 50px rgba(0,0,0,0.6)',
             display: 'flex',
-            alignItems: 'stretch',
+            flexDirection: 'column',
+            gap: sequencePageGap,
             opacity: entered ? 1 : 0.4,
             transition: 'opacity 180ms ease',
           }}
         >
-          {/* LEFT COLUMN: 100% Pure, Unaltered Screenplay Formatting (ZERO added lines or stretched spacing!) */}
-          <div
-            ref={leftColRef}
-            className="font-script"
-            style={{
-              width: SHEET_SCRIPT_COL_W,
-              flexShrink: 0,
-              padding: '24px 22px 28px 26px',
-              boxSizing: 'border-box',
-              position: 'relative',
-            }}
-          >
-            {visibleBlocks.map((block, bIdx) => {
-              const firstPanel = block.sentences[0].primaryPanel;
-              const prevBlock = bIdx > 0 ? visibleBlocks[bIdx - 1] : null;
-              const inWorkingSection =
-                block.lastPanelIndex >= activeStart && block.firstPanelIndex <= activeEnd;
-              const blockMidIdx =
-                block.lastPanelIndex < activeStart
-                  ? block.lastPanelIndex
-                  : block.firstPanelIndex > activeEnd
-                  ? block.firstPanelIndex
-                  : activeStart;
-              const blockFade = computeWorkAreaFade(blockMidIdx, activeStart, activeEnd);
-              const charColor = getCharacterColor(block.character, characterColors);
-              const showCharHeader =
-                block.scriptType === 'dialogue' &&
-                block.character &&
-                (firstPanel.isFirstDialogueLine ||
-                  !prevBlock ||
-                  prevBlock.scriptType !== 'dialogue' ||
-                  prevBlock.character !== block.character);
-
-              const showSequenceBanner =
-                Boolean(firstPanel.sequenceCode) &&
-                (!prevBlock ||
-                  prevBlock.sentences[0].primaryPanel.sequenceCode !== firstPanel.sequenceCode);
-
-              const blockMarginTop =
-                bIdx === 0 ? 0 : block.scriptType === 'slugline' ? 22 : 11;
-
-              const renderSentencesWithWordHighlight = (isDialogue = false) =>
-                block.sentences.map((sent, sIdx) => {
-                  let textToShow = sent.primaryPanel.text;
-                  let parenthetical: string | null = null;
-                  if (isDialogue) {
-                    const m = textToShow.match(/^(\([^)]+\))\s*(.*)$/);
-                    if (m) {
-                      parenthetical = m[1];
-                      textToShow = m[2];
-                    }
-                  }
-                  const matchedAssoc = sent.associatedPanels.find(
-                    (ap) => ap.index === currentIndex
-                  );
-                  const isSentHighlighted = Boolean(matchedAssoc);
-                  const activeRange = matchedAssoc?.panel.highlightRange;
-
-                  return (
-                    <React.Fragment key={sent.primaryPanel.id}>
-                      {parenthetical && (
-                        <span
-                          style={{
-                            display: 'block',
-                            marginLeft: '16%',
-                            width: '62%',
-                            fontSize: 12.5,
-                            lineHeight: 1.35,
-                            color: '#a3a3a3',
-                          }}
-                        >
-                          {parenthetical}
-                        </span>
-                      )}
-                      <span
-                        ref={(node) => {
-                          if (node) sentenceRefs.current.set(sent.primaryPanel.id, node);
-                          else sentenceRefs.current.delete(sent.primaryPanel.id);
-                        }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectPanel(sent.primaryIndex);
-                        }}
-                        style={{ cursor: 'pointer' }}
-                      >
-                        {renderHighlightedWords(textToShow, isSentHighlighted, activeRange)}
-                      </span>
-                      {sIdx < block.sentences.length - 1 ? ' ' : ''}
-                    </React.Fragment>
-                  );
-                });
-
-              return (
-                <React.Fragment key={block.key}>
-                  {showSequenceBanner && firstPanel.sequenceCode && (
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
-                        marginTop: bIdx === 0 ? 0 : 14,
-                        marginBottom: 4,
-                        opacity: blockFade.opacity,
-                        filter: inWorkingSection ? 'none' : 'grayscale(1)',
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontSize: 9.5,
-                          fontWeight: 800,
-                          letterSpacing: '0.06em',
-                          color: '#141414',
-                          background: '#d4d4d4',
-                          padding: '1px 7px',
-                          borderRadius: 99,
-                        }}
-                      >
-                        SEQ {firstPanel.sequenceCode}
-                      </span>
-                      <div style={{ flex: 1, height: 1, background: 'rgba(255,255,255,0.12)' }} />
-                    </div>
-                  )}
-
+          {sequencePages.map((page) => {
+            const pageThumbs = placedByPage[page.key] || [];
+            const pageShotBoxes = shotGroupBoxesByPage[page.key] || [];
+            const pageBodyMinH = pageMinHeights[page.key] || 140;
+            return (
+              <div
+                key={page.key}
+                style={{
+                  width: SHEET_TOTAL_W,
+                  background: '#1a1a1a',
+                  border: '1px solid rgba(255,255,255,0.11)',
+                  borderRadius: 6,
+                  boxShadow:
+                    '0 14px 30px rgba(0,0,0,0.72), 0 4px 10px rgba(0,0,0,0.52)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  overflow: 'hidden',
+                }}
+              >
+                {/* Larger 50% grey Sequence Headline at the top of each Sequence page */}
+                {page.sequenceCode && (
                   <div
-                    ref={(node) => {
-                      if (node) blockRefs.current.set(block.key, node);
-                      else blockRefs.current.delete(block.key);
-                    }}
+                    className="font-script"
                     style={{
-                      marginTop: blockMarginTop,
-                      opacity: blockFade.opacity,
-                      filter: inWorkingSection ? 'none' : 'grayscale(1)',
-                      transition: 'opacity 140ms ease',
+                      padding: '12px 26px 8px',
+                      borderBottom: '1px solid rgba(255,255,255,0.07)',
+                      display: 'flex',
+                      alignItems: 'baseline',
+                      gap: 12,
+                      opacity: page.fadeOpacity,
+                      filter: page.inWorkArea ? 'none' : 'grayscale(1)',
                     }}
                   >
-                    {block.scriptType === 'slugline' && (
-                      <div
-                        style={{
-                          fontSize: 12.5,
-                          lineHeight: 1.35,
-                          fontWeight: 700,
-                          color: '#fde047',
-                          letterSpacing: '0.02em',
-                          textTransform: 'uppercase',
-                          textDecoration: 'underline',
-                          textUnderlineOffset: '3px',
-                        }}
-                      >
-                        {renderSentencesWithWordHighlight(false)}
-                      </div>
-                    )}
+                    <span
+                      style={{
+                        fontSize: 22,
+                        fontWeight: 800,
+                        letterSpacing: '0.09em',
+                        color: '#808080',
+                        lineHeight: 1.1,
+                        textTransform: 'uppercase',
+                      }}
+                    >
+                      SEQ {page.sequenceCode}
+                    </span>
+                  </div>
+                )}
 
-                    {block.scriptType === 'transition' && (
-                      <div
-                        style={{
-                          fontSize: 12.5,
-                          lineHeight: 1.35,
-                          fontWeight: 700,
-                          color: '#d4d4d4',
-                          textAlign: 'right',
-                          textTransform: 'uppercase',
-                        }}
-                      >
-                        {renderSentencesWithWordHighlight(false)}
-                      </div>
-                    )}
+                {/* Two-column 11×17 Page Body: Pure Script Left + Horizontally Packed Margin Thumbs Right */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'stretch',
+                    minHeight: pageBodyMinH,
+                  }}
+                >
+                  {/* LEFT COLUMN: 100% Pure, Unaltered Screenplay Formatting */}
+                  <div
+                    ref={(node) => {
+                      if (node) pageLeftColRefs.current.set(page.key, node);
+                      else pageLeftColRefs.current.delete(page.key);
+                    }}
+                    className="font-script"
+                    style={{
+                      width: SHEET_SCRIPT_COL_W,
+                      flexShrink: 0,
+                      padding: '18px 22px 24px 26px',
+                      boxSizing: 'border-box',
+                      position: 'relative',
+                    }}
+                  >
+                    {page.blocks.map((block, bIdx) => {
+                      const firstPanel = block.sentences[0].primaryPanel;
+                      const prevBlock = bIdx > 0 ? page.blocks[bIdx - 1] : null;
+                      const inWorkingSection =
+                        block.lastPanelIndex >= activeStart && block.firstPanelIndex <= activeEnd;
+                      const blockMidIdx =
+                        block.lastPanelIndex < activeStart
+                          ? block.lastPanelIndex
+                          : block.firstPanelIndex > activeEnd
+                          ? block.firstPanelIndex
+                          : activeStart;
+                      const blockFade = computeWorkAreaFade(blockMidIdx, activeStart, activeEnd);
+                      const charColor = getCharacterColor(block.character, characterColors);
+                      const showCharHeader =
+                        block.scriptType === 'dialogue' &&
+                        block.character &&
+                        (firstPanel.isFirstDialogueLine ||
+                          !prevBlock ||
+                          prevBlock.scriptType !== 'dialogue' ||
+                          prevBlock.character !== block.character);
 
-                    {block.scriptType === 'action' && (
-                      <div style={{ fontSize: 12.5, lineHeight: 1.38, color: '#ebebeb' }}>
-                        {renderSentencesWithWordHighlight(false)}
-                      </div>
-                    )}
+                      const blockMarginTop =
+                        bIdx === 0 ? 0 : block.scriptType === 'slugline' ? 22 : 11;
 
-                    {block.scriptType === 'dialogue' && (
-                      <div>
-                        {showCharHeader && (
-                          <div
-                            style={{
-                              marginLeft: '36%',
-                              fontSize: 12.5,
-                              lineHeight: 1.28,
-                              fontWeight: 700,
-                              color: charColor || '#ebebeb',
-                              textTransform: 'uppercase',
-                            }}
-                          >
-                            {block.character}
-                          </div>
-                        )}
+                      const renderSentencesWithWordHighlight = (isDialogue = false) =>
+                        block.sentences.map((sent, sIdx) => {
+                          let textToShow = sent.primaryPanel.text;
+                          let parenthetical: string | null = null;
+                          if (isDialogue) {
+                            const m = textToShow.match(/^(\([^)]+\))\s*(.*)$/);
+                            if (m) {
+                              parenthetical = m[1];
+                              textToShow = m[2];
+                            }
+                          }
+                          const matchedAssoc = sent.associatedPanels.find(
+                            (ap) => ap.index === currentIndex
+                          );
+                          const isSentHighlighted = Boolean(matchedAssoc);
+                          const activeRange = matchedAssoc?.panel.highlightRange;
+
+                          return (
+                            <React.Fragment key={sent.primaryPanel.id}>
+                              {parenthetical && (
+                                <span
+                                  style={{
+                                    display: 'block',
+                                    marginLeft: '16%',
+                                    width: '62%',
+                                    fontSize: 12.5,
+                                    lineHeight: 1.35,
+                                    color: '#a3a3a3',
+                                  }}
+                                >
+                                  {parenthetical}
+                                </span>
+                              )}
+                              <span
+                                ref={(node) => {
+                                  if (node) sentenceRefs.current.set(sent.primaryPanel.id, node);
+                                  else sentenceRefs.current.delete(sent.primaryPanel.id);
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectPanel(sent.primaryIndex);
+                                }}
+                                style={{ cursor: 'pointer' }}
+                              >
+                                {renderHighlightedWords(
+                                  textToShow,
+                                  isSentHighlighted,
+                                  activeRange
+                                )}
+                              </span>
+                              {sIdx < block.sentences.length - 1 ? ' ' : ''}
+                            </React.Fragment>
+                          );
+                        });
+
+                      return (
                         <div
+                          key={block.key}
+                          ref={(node) => {
+                            if (node) blockRefs.current.set(block.key, node);
+                            else blockRefs.current.delete(block.key);
+                          }}
                           style={{
-                            marginLeft: '16%',
-                            width: '62%',
-                            fontSize: 12.5,
-                            lineHeight: 1.35,
-                            color: '#f0f0f0',
+                            marginTop: blockMarginTop,
+                            opacity: blockFade.opacity,
+                            filter: inWorkingSection ? 'none' : 'grayscale(1)',
+                            transition: 'opacity 140ms ease',
                           }}
                         >
-                          {renderSentencesWithWordHighlight(true)}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </React.Fragment>
-              );
-            })}
-          </div>
+                          {block.scriptType === 'slugline' && (
+                            <div
+                              style={{
+                                fontSize: 12.5,
+                                lineHeight: 1.35,
+                                fontWeight: 700,
+                                color: '#fde047',
+                                letterSpacing: '0.02em',
+                                textTransform: 'uppercase',
+                                textDecoration: 'underline',
+                                textUnderlineOffset: '3px',
+                              }}
+                            >
+                              {renderSentencesWithWordHighlight(false)}
+                            </div>
+                          )}
 
-          {/* RIGHT COLUMN: Horizontally-packed 5+ column Margin Thumbnails aligned to their associated script lines */}
-          <div
-            data-script-margin-col="true"
-            style={{
-              width: SHEET_MARGIN_COL_W,
-              flexShrink: 0,
-              position: 'relative',
-              borderLeft: '1px solid rgba(255,255,255,0.1)',
-              cursor: marginCursor,
-            }}
-          >
-            {/* Unified lighter-grey Shot Group boxes behind grouped thumbnails (matches Grid Mode!) */}
-            {shotGroupBoxes.map((b) => (
-              <div
-                key={b.key}
-                style={{
-                  position: 'absolute',
-                  left: b.x,
-                  top: b.y,
-                  width: b.w,
-                  height: b.h,
-                  background: '#757575',
-                  border: '1px solid rgba(255,255,255,0.16)',
-                  borderRadius: `${b.continuesLeft ? 2 : 5}px ${b.continuesRight ? 2 : 5}px ${b.continuesRight ? 2 : 5}px ${b.continuesLeft ? 2 : 5}px`,
-                  boxSizing: 'border-box',
-                  pointerEvents: 'none',
-                  zIndex: 0,
-                  opacity: b.fadeOpacity,
-                  filter: b.inWorkArea ? 'none' : 'grayscale(1)',
-                }}
-              />
-            ))}
-            {placedThumbs.map((item) => (
-              <MarginThumbBox
-                key={item.panel.id}
-                panel={item.panel}
-                index={item.index}
-                x={item.x}
-                y={item.y}
-                w={item.w}
-                inWorkArea={item.inWorkArea}
-                fadeOpacity={item.fadeOpacity}
-                isHighlighted={highlightedPanel?.id === item.panel.id}
-                isMultiSelected={selectedIndices.has(item.index)}
-                renderWidth={renderThumbWidth}
-                aspectRatio={aspectRatio}
-                canvasBgColor={canvasBgColor}
-                sketchLayerEnabled={sketchLayerEnabled}
-                sketchLayerOpacity={sketchLayerOpacity}
-                registerWrapRef={registerWrapRef}
-              />
-            ))}
-          </div>
+                          {block.scriptType === 'transition' && (
+                            <div
+                              style={{
+                                fontSize: 12.5,
+                                lineHeight: 1.35,
+                                fontWeight: 700,
+                                color: '#d4d4d4',
+                                textAlign: 'right',
+                                textTransform: 'uppercase',
+                              }}
+                            >
+                              {renderSentencesWithWordHighlight(false)}
+                            </div>
+                          )}
+
+                          {block.scriptType === 'action' && (
+                            <div style={{ fontSize: 12.5, lineHeight: 1.38, color: '#ebebeb' }}>
+                              {renderSentencesWithWordHighlight(false)}
+                            </div>
+                          )}
+
+                          {block.scriptType === 'dialogue' && (
+                            <div>
+                              {showCharHeader && (
+                                <div
+                                  style={{
+                                    marginLeft: '36%',
+                                    fontSize: 12.5,
+                                    lineHeight: 1.28,
+                                    fontWeight: 700,
+                                    color: charColor || '#ebebeb',
+                                    textTransform: 'uppercase',
+                                  }}
+                                >
+                                  {block.character}
+                                </div>
+                              )}
+                              <div
+                                style={{
+                                  marginLeft: '16%',
+                                  width: '62%',
+                                  fontSize: 12.5,
+                                  lineHeight: 1.35,
+                                  color: '#f0f0f0',
+                                }}
+                              >
+                                {renderSentencesWithWordHighlight(true)}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* RIGHT COLUMN: Horizontally-packed 5+ column Margin Thumbnails aligned to their associated script lines */}
+                  <div
+                    data-script-margin-col="true"
+                    style={{
+                      width: SHEET_MARGIN_COL_W,
+                      flexShrink: 0,
+                      position: 'relative',
+                      borderLeft: '1px solid rgba(255,255,255,0.1)',
+                      cursor: marginCursor,
+                    }}
+                  >
+                    {/* Unified lighter-grey Shot Group boxes behind grouped thumbnails */}
+                    {pageShotBoxes.map((b) => (
+                      <div
+                        key={b.key}
+                        style={{
+                          position: 'absolute',
+                          left: b.x,
+                          top: b.y,
+                          width: b.w,
+                          height: b.h,
+                          background: '#757575',
+                          border: '1px solid rgba(255,255,255,0.16)',
+                          borderRadius: `${b.continuesLeft ? 2 : 5}px ${
+                            b.continuesRight ? 2 : 5
+                          }px ${b.continuesRight ? 2 : 5}px ${b.continuesLeft ? 2 : 5}px`,
+                          boxSizing: 'border-box',
+                          pointerEvents: 'none',
+                          zIndex: 0,
+                          opacity: b.fadeOpacity,
+                          filter: b.inWorkArea ? 'none' : 'grayscale(1)',
+                        }}
+                      />
+                    ))}
+                    {pageThumbs.map((item) => (
+                      <MarginThumbBox
+                        key={item.panel.id}
+                        panel={item.panel}
+                        index={item.index}
+                        x={item.x}
+                        y={item.y}
+                        w={item.w}
+                        inWorkArea={item.inWorkArea}
+                        fadeOpacity={item.fadeOpacity}
+                        isHighlighted={highlightedPanel?.id === item.panel.id}
+                        isMultiSelected={selectedIndices.has(item.index)}
+                        renderWidth={renderThumbWidth}
+                        aspectRatio={aspectRatio}
+                        canvasBgColor={canvasBgColor}
+                        sketchLayerEnabled={sketchLayerEnabled}
+                        sketchLayerOpacity={sketchLayerOpacity}
+                        registerWrapRef={registerWrapRef}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 
