@@ -47,6 +47,14 @@ interface ScreenPoint {
   pressure: number;
 }
 
+interface PlacedMarginThumb {
+  panel: StoryboardPanel;
+  index: number;
+  x: number;
+  y: number;
+  w: number;
+}
+
 interface ScriptMarginSheetProps {
   panels: StoryboardPanel[];
   paragraphBlocks: ScriptMarginParagraphBlock[];
@@ -93,9 +101,11 @@ const MARGIN_GAP = 6;
 const MarginThumbBox = React.memo<{
   panel: StoryboardPanel;
   index: number;
+  x: number;
+  y: number;
+  w: number;
   isHighlighted: boolean;
   hasShotGroup: boolean;
-  boxWidth: number;
   renderWidth: number;
   aspectRatio: number;
   canvasBgColor: string;
@@ -105,9 +115,11 @@ const MarginThumbBox = React.memo<{
 }>(({
   panel,
   index,
+  x,
+  y,
+  w,
   isHighlighted,
   hasShotGroup,
-  boxWidth,
   renderWidth,
   aspectRatio,
   canvasBgColor,
@@ -115,14 +127,16 @@ const MarginThumbBox = React.memo<{
   sketchLayerOpacity,
   registerWrapRef,
 }) => {
-  const strokeBoost = boxWidth < 130 ? 2.0 : boxWidth < 180 ? 1.2 : 0.4;
+  const strokeBoost = w < 130 ? 2.0 : w < 180 ? 1.2 : 0.4;
 
   return (
     <div
       data-margin-panel-index={index}
       style={{
-        width: '100%',
-        minWidth: 0,
+        position: 'absolute',
+        left: x,
+        top: y,
+        width: w,
         padding: hasShotGroup ? 2.5 : 0,
         borderRadius: 4,
         background: hasShotGroup ? '#6e6e6e' : 'transparent',
@@ -262,20 +276,21 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   sheetZoomRef.current = sheetZoom;
   sheetPanRef.current = sheetPan;
 
-  // Measured absolute Y positions for each block's right-margin thumbnails (zero script spacing changes!)
-  const [thumbTops, setThumbTops] = useState<Record<string, number>>({});
+  // Horizontally packed, text-aligned thumbnail positions across all columns
+  const [placedThumbs, setPlacedThumbs] = useState<PlacedMarginThumb[]>([]);
   const [sheetMinHeight, setSheetMinHeight] = useState<number>(900);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const leftColRef = useRef<HTMLDivElement>(null);
-  const scriptBlockRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const sentenceRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
+  const blockRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const thumbWrapRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const panelsRef = useRef(panels);
   panelsRef.current = panels;
   const hasFitInitialRef = useRef(false);
 
-  // Drawing, Spacebar-pan, & iPad 2-finger pinch-zoom/pan state
+  // Drawing, Spacebar-pan, & locked-anchor 2-finger pinch-zoom/pan state
   const spaceHeldRef = useRef(false);
   const activeScreenPointsRef = useRef<ScreenPoint[] | null>(null);
   const isErasingRef = useRef(false);
@@ -292,10 +307,22 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     maxFingers: number;
     startTime: number;
     moved: boolean;
-    prevDist: number | null;
-    prevMidX: number | null;
-    prevMidY: number | null;
-  }>({ maxFingers: 0, startTime: 0, moved: false, prevDist: null, prevMidX: null, prevMidY: null });
+    active: boolean;
+    startDist: number;
+    startZoom: number;
+    /** Exact sheet-space coordinate locked under the initial 2-finger midpoint (zero drift!) */
+    worldAnchorX: number;
+    worldAnchorY: number;
+  }>({
+    maxFingers: 0,
+    startTime: 0,
+    moved: false,
+    active: false,
+    startDist: 1,
+    startZoom: 1,
+    worldAnchorX: 0,
+    worldAnchorY: 0,
+  });
 
   const boxWidth = useMemo(() => {
     const usable = SHEET_MARGIN_COL_W - MARGIN_PAD_X * 2 - MARGIN_GAP * (thumbCols - 1);
@@ -316,6 +343,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     if (rect.width <= 40) return;
     const fitZ = Math.max(0.45, Math.min(1.25, (rect.width - 20) / SHEET_TOTAL_W));
     const centeredX = Math.max(10, Math.round((rect.width - SHEET_TOTAL_W * fitZ) * 0.5));
+    sheetZoomRef.current = fitZ;
+    sheetPanRef.current = { x: centeredX, y: 12 };
     setSheetZoom(fitZ);
     setSheetPan({ x: centeredX, y: 12 });
   }, []);
@@ -331,28 +360,71 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     return () => cancelAnimationFrame(raf);
   }, [fitSheetToViewport]);
 
-  // Measure left script blocks' untouched offsetTop and lay out right-margin thumbs without touching script spacing!
+  // Measure every script sentence's natural Y coordinate inside the untouched left column,
+  // then flow ALL thumbnails horizontally across all 5+ columns so they stay level with their text
+  // (never forcing a new row on a new line, shot, or scene unless the text itself has moved down!)
   useLayoutEffect(() => {
     const boxHeight = boxWidth / Math.max(0.5, aspectRatio);
-    const nextTops: Record<string, number> = {};
-    let cursorBottom = 16;
+    const rowStepY = boxHeight + 7 + MARGIN_GAP;
+    const colStepX = boxWidth + MARGIN_GAP;
+    const leftCol = leftColRef.current;
+
+    const getRelTop = (el: HTMLElement | null): number | null => {
+      if (!el || !leftCol) return null;
+      let y = 0;
+      let cur: HTMLElement | null = el;
+      while (cur && cur !== leftCol) {
+        y += cur.offsetTop;
+        cur = cur.offsetParent as HTMLElement | null;
+      }
+      return y;
+    };
+
+    const nextPlaced: PlacedMarginThumb[] = [];
+    let rowTop = 16;
+    let col = 0;
+    let hasPlacedAny = false;
 
     for (const block of paragraphBlocks) {
-      const el = scriptBlockRefs.current.get(block.key);
-      const naturalTop = el ? el.offsetTop : cursorBottom;
-      const top = Math.max(naturalTop, cursorBottom);
-      nextTops[block.key] = top;
+      const blockEl = blockRefs.current.get(block.key) || null;
+      const blockTop = getRelTop(blockEl) ?? rowTop;
 
-      const rows = Math.max(1, Math.ceil(block.allPanels.length / thumbCols));
-      const hasShot = block.allPanels.some((ap) => Boolean(ap.panel.shotId));
-      const rowH = boxHeight + (hasShot ? 5 : 0);
-      const clusterH = rows * rowH + (rows - 1) * MARGIN_GAP;
-      cursorBottom = top + clusterH + 5;
+      for (const sent of block.sentences) {
+        const sentEl = sentenceRefs.current.get(sent.primaryPanel.id) || null;
+        const targetY = getRelTop(sentEl) ?? blockTop;
+
+        for (const ap of sent.associatedPanels) {
+          if (!hasPlacedAny) {
+            rowTop = Math.max(16, targetY);
+            col = 0;
+            hasPlacedAny = true;
+          } else if (col >= thumbCols) {
+            // Current row is full (all 5+ columns used) -> advance to next row aligned with targetY
+            rowTop = Math.max(rowTop + rowStepY, targetY);
+            col = 0;
+          } else if (targetY >= rowTop + rowStepY * 0.72) {
+            // Associated script text is clearly down on a lower band -> jump to a fresh row aligned right beside it!
+            rowTop = Math.max(rowTop + rowStepY, targetY);
+            col = 0;
+          }
+          // Otherwise: keep packing horizontally into the next column (0..thumbCols-1) on the SAME row!
+
+          nextPlaced.push({
+            panel: ap.panel,
+            index: ap.index,
+            x: MARGIN_PAD_X + col * colStepX,
+            y: rowTop,
+            w: boxWidth,
+          });
+          col++;
+        }
+      }
     }
 
-    const leftH = leftColRef.current?.scrollHeight || 0;
-    setThumbTops(nextTops);
-    setSheetMinHeight(Math.max(leftH + 120, cursorBottom + 120, 900));
+    const leftH = leftCol?.scrollHeight || 0;
+    const bottomY = hasPlacedAny ? rowTop + rowStepY + 120 : 900;
+    setPlacedThumbs(nextPlaced);
+    setSheetMinHeight(Math.max(leftH + 120, bottomY, 900));
   }, [paragraphBlocks, thumbCols, boxWidth, aspectRatio]);
 
   // Track Spacebar for quick 2D drag-panning anywhere on the sheet & Enter to open Draw Mode
@@ -383,7 +455,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     };
   }, [currentIndex, onJumpToPanel, onClose]);
 
-  // Wheel scroll (vertical/horizontal) & Ctrl+Wheel / Trackpad pinch-zoom anchored at cursor!
+  // Wheel scroll (vertical/horizontal) & Ctrl+Wheel / Trackpad pinch-zoom strictly anchored at cursor (zero drift!)
   useEffect(() => {
     const vp = viewportRef.current;
     if (!vp) return;
@@ -392,23 +464,31 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       const rect = vp.getBoundingClientRect();
       if (e.ctrlKey || e.metaKey) {
         const oldZ = sheetZoomRef.current;
-        const factor = Math.exp(-e.deltaY * 0.0045);
+        const oldPan = sheetPanRef.current;
+        const factor = Math.exp(-e.deltaY * 0.005);
         const nextZ = Math.max(0.3, Math.min(4.2, oldZ * factor));
-        const ratio = nextZ / oldZ;
         const mx = e.clientX - rect.left;
         const my = e.clientY - rect.top;
+        // Exact world point under cursor stays pinned to (mx, my)
+        const worldX = (mx - oldPan.x) / oldZ;
+        const worldY = (my - oldPan.y) / oldZ;
+        const nextPan = {
+          x: mx - worldX * nextZ,
+          y: my - worldY * nextZ,
+        };
+        sheetZoomRef.current = nextZ;
+        sheetPanRef.current = nextPan;
         setSheetZoom(nextZ);
-        setSheetPan((p) => ({
-          x: mx - (mx - p.x) * ratio,
-          y: my - (my - p.y) * ratio,
-        }));
+        setSheetPan(nextPan);
       } else {
         const dx = e.shiftKey && Math.abs(e.deltaX) < 1 ? e.deltaY : e.deltaX;
         const dy = e.shiftKey && Math.abs(e.deltaX) < 1 ? 0 : e.deltaY;
-        setSheetPan((p) => ({
-          x: p.x - dx,
-          y: Math.min(48, p.y - dy),
-        }));
+        const nextPan = {
+          x: sheetPanRef.current.x - dx,
+          y: sheetPanRef.current.y - dy,
+        };
+        sheetPanRef.current = nextPan;
+        setSheetPan(nextPan);
       }
     };
     vp.addEventListener('wheel', onWheel, { passive: false });
@@ -427,10 +507,14 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     const padY = 64;
     if (tRect.top < vpRect.top + padY) {
       const shift = vpRect.top + padY - tRect.top;
-      setSheetPan((p) => ({ x: p.x, y: Math.min(48, p.y + shift) }));
+      const nextPan = { x: sheetPanRef.current.x, y: sheetPanRef.current.y + shift };
+      sheetPanRef.current = nextPan;
+      setSheetPan(nextPan);
     } else if (tRect.bottom > vpRect.bottom - padY) {
       const shift = tRect.bottom - (vpRect.bottom - padY);
-      setSheetPan((p) => ({ x: p.x, y: p.y - shift }));
+      const nextPan = { x: sheetPanRef.current.x, y: sheetPanRef.current.y - shift };
+      sheetPanRef.current = nextPan;
+      setSheetPan(nextPan);
     }
   }, [currentIndex, panels]);
 
@@ -599,10 +683,9 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   );
 
   // Unified pointer handlers on the entire 11×17 viewport:
-  // - 2-finger pinch-zoom & pan anywhere on the sheet (iPad/touch)
-  // - Spacebar / Middle-click / Right-click / Hand tool pans anywhere in 2D
+  // - 2-finger pinch-zoom locks the exact world point under the initial midpoint (ZERO center drift!)
+  // - Spacebar / Middle-click / Right-click / Hand tool / Left-script drag pans in 2D
   // - Left-click on right margin draws continuously across thumbnails (auto-highlighting words on left!)
-  // - Left-click on script sentence highlights its thumbnail on the right
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'touch') {
       touchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -612,27 +695,37 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
           maxFingers: 1,
           startTime: performance.now(),
           moved: false,
-          prevDist: null,
-          prevMidX: null,
-          prevMidY: null,
+          active: false,
+          startDist: 1,
+          startZoom: sheetZoomRef.current,
+          worldAnchorX: 0,
+          worldAnchorY: 0,
         };
       } else {
         pinchRef.current.maxFingers = Math.max(pinchRef.current.maxFingers, count);
         activeScreenPointsRef.current = null;
         isErasingRef.current = false;
         panDragRef.current = null;
-        if (count === 2) {
+        if (count === 2 && viewportRef.current) {
           const pts = Array.from(touchesRef.current.values());
-          pinchRef.current.prevDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-          pinchRef.current.prevMidX = (pts[0].x + pts[1].x) * 0.5;
-          pinchRef.current.prevMidY = (pts[0].y + pts[1].y) * 0.5;
+          const rect = viewportRef.current.getBoundingClientRect();
+          const midX = (pts[0].x + pts[1].x) * 0.5;
+          const midY = (pts[0].y + pts[1].y) * 0.5;
+          const startDist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+          const startZ = sheetZoomRef.current;
+          const startPan = sheetPanRef.current;
+          pinchRef.current.active = true;
+          pinchRef.current.startDist = startDist;
+          pinchRef.current.startZoom = startZ;
+          // Lock the exact sheet-world point directly beneath the midpoint of the two fingers!
+          pinchRef.current.worldAnchorX = (midX - rect.left - startPan.x) / startZ;
+          pinchRef.current.worldAnchorY = (midY - rect.top - startPan.y) / startZ;
         }
         renderOverlay();
         return;
       }
     }
 
-    // Pan mode: Spacebar+drag, Middle/Right button, or Hand tool anywhere on the 11×17 sheet
     if (e.button === 1 || e.button === 2 || spaceHeldRef.current || activeDrawTool === 'pan') {
       e.currentTarget.setPointerCapture(e.pointerId);
       panDragRef.current = {
@@ -647,13 +740,11 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
 
     if (e.button !== 0) return;
 
-    // Check if the pointer is on the right-side thumbnail margin (or inside a thumbnail)
     const target = e.target as HTMLElement | null;
     const isInMargin = Boolean(target?.closest('[data-script-margin-col="true"]'));
     const startHit = findPanelAtClient(e.clientX, e.clientY);
 
     if (!isInMargin && !startHit) {
-      // Clicked on left script area: allow sentence click handler (or drag-pan if user drags!)
       panDragRef.current = {
         startClientX: e.clientX,
         startClientY: e.clientY,
@@ -664,7 +755,6 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       return;
     }
 
-    // Highlight the touched thumbnail immediately so its associated script words light up!
     if (startHit) {
       onSelectPanel(startHit.index);
     }
@@ -726,45 +816,39 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   };
 
   const handleViewportPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    // 2-finger pinch-zoom & 2D pan anchored at finger midpoint!
+    // Locked-anchor 2-finger pinch-zoom & pan: the world point under the initial midpoint NEVER drifts!
     if (e.pointerType === 'touch') {
       if (touchesRef.current.has(e.pointerId)) {
         touchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       }
       if (touchesRef.current.size === 2) {
         const pts = Array.from(touchesRef.current.values());
-        const currDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-        const currMidX = (pts[0].x + pts[1].x) * 0.5;
-        const currMidY = (pts[0].y + pts[1].y) * 0.5;
         const g = pinchRef.current;
         const vp = viewportRef.current;
-
-        if (vp && g.prevDist && g.prevMidX !== null && g.prevMidY !== null) {
-          const dx = currMidX - g.prevMidX;
-          const dy = currMidY - g.prevMidY;
-          const dDist = Math.abs(currDist - g.prevDist);
-          if (Math.hypot(dx, dy) > 1.5 || dDist > 1.5) g.moved = true;
-
+        if (vp && g.active) {
           const rect = vp.getBoundingClientRect();
-          const oldZ = sheetZoomRef.current;
-          const nextZ = Math.max(
-            0.3,
-            Math.min(4.2, oldZ * (currDist / Math.max(12, g.prevDist)))
-          );
-          const ratio = nextZ / oldZ;
-          const mx = currMidX - rect.left;
-          const my = currMidY - rect.top;
+          const currDist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+          const currMidX = (pts[0].x + pts[1].x) * 0.5;
+          const currMidY = (pts[0].y + pts[1].y) * 0.5;
 
+          const nextZ = Math.max(0.3, Math.min(4.2, g.startZoom * (currDist / g.startDist)));
+          const nextPan = {
+            x: currMidX - rect.left - g.worldAnchorX * nextZ,
+            y: currMidY - rect.top - g.worldAnchorY * nextZ,
+          };
+
+          if (
+            Math.abs(nextZ - sheetZoomRef.current) > 0.002 ||
+            Math.hypot(nextPan.x - sheetPanRef.current.x, nextPan.y - sheetPanRef.current.y) > 1.5
+          ) {
+            g.moved = true;
+          }
+
+          sheetZoomRef.current = nextZ;
+          sheetPanRef.current = nextPan;
           setSheetZoom(nextZ);
-          setSheetPan((p) => ({
-            x: mx - (mx - p.x) * ratio + dx,
-            y: Math.min(48, my - (my - p.y) * ratio + dy),
-          }));
+          setSheetPan(nextPan);
         }
-
-        g.prevDist = currDist;
-        g.prevMidX = currMidX;
-        g.prevMidY = currMidY;
         return;
       }
       if (touchesRef.current.size > 2) return;
@@ -777,10 +861,12 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         panDragRef.current.moved = true;
       }
       if (panDragRef.current.moved) {
-        setSheetPan({
+        const nextPan = {
           x: panDragRef.current.startPanX + dx,
-          y: Math.min(48, panDragRef.current.startPanY + dy),
-        });
+          y: panDragRef.current.startPanY + dy,
+        };
+        sheetPanRef.current = nextPan;
+        setSheetPan(nextPan);
       }
       return;
     }
@@ -818,9 +904,9 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   const handleViewportPointerUp = (e?: React.PointerEvent<HTMLDivElement>) => {
     if (e && e.pointerType === 'touch') {
       touchesRef.current.delete(e.pointerId);
-      pinchRef.current.prevDist = null;
-      pinchRef.current.prevMidX = null;
-      pinchRef.current.prevMidY = null;
+      if (touchesRef.current.size < 2) {
+        pinchRef.current.active = false;
+      }
       if (touchesRef.current.size === 0) {
         const g = pinchRef.current;
         const elapsed = performance.now() - g.startTime;
@@ -862,7 +948,6 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
 
     if (!screenPts || screenPts.length === 0) return;
 
-    // Quick tap without moving -> simply highlight the tapped thumbnail & its script words
     if (
       screenPts.length <= 2 &&
       Math.hypot(
@@ -989,13 +1074,18 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     const cx = rect.width * 0.5;
     const cy = rect.height * 0.5;
     const oldZ = sheetZoomRef.current;
+    const oldPan = sheetPanRef.current;
     const nextZ = Math.max(0.3, Math.min(4.2, oldZ * factor));
-    const ratio = nextZ / oldZ;
+    const worldX = (cx - oldPan.x) / oldZ;
+    const worldY = (cy - oldPan.y) / oldZ;
+    const nextPan = {
+      x: cx - worldX * nextZ,
+      y: cy - worldY * nextZ,
+    };
+    sheetZoomRef.current = nextZ;
+    sheetPanRef.current = nextPan;
     setSheetZoom(nextZ);
-    setSheetPan((p) => ({
-      x: cx - (cx - p.x) * ratio,
-      y: Math.min(48, cy - (cy - p.y) * ratio),
-    }));
+    setSheetPan(nextPan);
   };
 
   const highlightedPanel = panels[currentIndex] || null;
@@ -1142,7 +1232,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
             marginLeft: 'auto',
           }}
         >
-          {activeLayerLabel} · Ctrl+Wheel / Pinch to zoom · Space+Drag to pan
+          {activeLayerLabel} · Pinch / Ctrl+Scroll to zoom · Space+Drag to pan
         </span>
       </div>
 
@@ -1227,7 +1317,6 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                 (ap) => ap.index === currentIndex
               );
 
-              // Exact authentic Final Draft vertical block spacing (untouched by right-side thumbs!)
               const blockMarginTop =
                 bIdx === 0 ? 0 : block.scriptType === 'slugline' ? 22 : 11;
 
@@ -1265,6 +1354,10 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                         </span>
                       )}
                       <span
+                        ref={(node) => {
+                          if (node) sentenceRefs.current.set(sent.primaryPanel.id, node);
+                          else sentenceRefs.current.delete(sent.primaryPanel.id);
+                        }}
                         onClick={(e) => {
                           e.stopPropagation();
                           onSelectPanel(sent.primaryIndex);
@@ -1309,8 +1402,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
 
                   <div
                     ref={(node) => {
-                      if (node) scriptBlockRefs.current.set(block.key, node);
-                      else scriptBlockRefs.current.delete(block.key);
+                      if (node) blockRefs.current.set(block.key, node);
+                      else blockRefs.current.delete(block.key);
                     }}
                     style={{
                       marginTop: blockMarginTop,
@@ -1390,7 +1483,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
             })}
           </div>
 
-          {/* RIGHT COLUMN: Pure Borderless-Header Margin Thumbnails aligned to left script blocks (5+ across, cross-panel drawable!) */}
+          {/* RIGHT COLUMN: Horizontally-packed 5+ column Margin Thumbnails aligned to their associated script lines */}
           <div
             data-script-margin-col="true"
             style={{
@@ -1401,42 +1494,26 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
               cursor: marginCursor,
             }}
           >
-            {paragraphBlocks.map((block) => {
-              const top = thumbTops[block.key];
-              if (top === undefined) return null;
-              return (
-                <div
-                  key={`thumbs-${block.key}`}
-                  style={{
-                    position: 'absolute',
-                    top,
-                    left: MARGIN_PAD_X,
-                    right: MARGIN_PAD_X,
-                    display: 'grid',
-                    gridTemplateColumns: `repeat(${thumbCols}, minmax(0, 1fr))`,
-                    alignItems: 'start',
-                    gap: MARGIN_GAP,
-                  }}
-                >
-                  {block.allPanels.map((ap) => (
-                    <MarginThumbBox
-                      key={ap.panel.id}
-                      panel={ap.panel}
-                      index={ap.index}
-                      isHighlighted={highlightedPanel?.id === ap.panel.id}
-                      hasShotGroup={Boolean(ap.panel.shotId && shotNumberById.has(ap.panel.shotId))}
-                      boxWidth={boxWidth}
-                      renderWidth={renderThumbWidth}
-                      aspectRatio={aspectRatio}
-                      canvasBgColor={canvasBgColor}
-                      sketchLayerEnabled={sketchLayerEnabled}
-                      sketchLayerOpacity={sketchLayerOpacity}
-                      registerWrapRef={registerWrapRef}
-                    />
-                  ))}
-                </div>
-              );
-            })}
+            {placedThumbs.map((item) => (
+              <MarginThumbBox
+                key={item.panel.id}
+                panel={item.panel}
+                index={item.index}
+                x={item.x}
+                y={item.y}
+                w={item.w}
+                isHighlighted={highlightedPanel?.id === item.panel.id}
+                hasShotGroup={Boolean(
+                  item.panel.shotId && shotNumberById.has(item.panel.shotId)
+                )}
+                renderWidth={renderThumbWidth}
+                aspectRatio={aspectRatio}
+                canvasBgColor={canvasBgColor}
+                sketchLayerEnabled={sketchLayerEnabled}
+                sketchLayerOpacity={sketchLayerOpacity}
+                registerWrapRef={registerWrapRef}
+              />
+            ))}
           </div>
         </div>
       </div>
