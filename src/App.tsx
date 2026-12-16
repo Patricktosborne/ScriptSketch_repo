@@ -4827,13 +4827,38 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                 activeDrawLayer === 'sketch' || project.sketchModeEnabled ? 'ss-btn-active' : ''
               }`}
               onClick={() => {
-                if (project.sketchModeEnabled) {
+                if (!project.sketchModeEnabled) {
+                  setProject((proj) => ({
+                    ...proj,
+                    sketchModeEnabled: true,
+                    sketchLayerOpacity: proj.sketchLayerOpacity ?? 0.35,
+                  }));
                   setActiveDrawLayer('sketch');
+                  setShowSketchPopover(true);
+                } else if (activeDrawLayer !== 'sketch') {
+                  setActiveDrawLayer('sketch');
+                  setShowSketchPopover(true);
+                } else {
+                  setProject((proj) => ({
+                    ...proj,
+                    sketchModeEnabled: false,
+                  }));
+                  setActiveDrawLayer('character');
+                  setShowSketchPopover(false);
                 }
-                setShowSketchPopover((v) => !v);
               }}
-              title="Sketch Layer / Sketch Mode (always on top, faded overlay across all frames)"
-              style={{ padding: '4px 5px', position: 'relative' }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                if (project.sketchModeEnabled) {
+                  setShowSketchPopover((v) => !v);
+                }
+              }}
+              title={`Sketch Layer: ${project.sketchModeEnabled ? 'ON' : 'OFF'} — click to toggle (right-click for settings)`}
+              style={{
+                padding: '4px 5px',
+                position: 'relative',
+                opacity: project.sketchModeEnabled ? 1 : 0.55,
+              }}
             >
               <Pencil size={14} />
               {project.sketchModeEnabled && (
@@ -4850,7 +4875,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                 />
               )}
             </button>
-            {showSketchPopover && currentPanel && (
+            {showSketchPopover && currentPanel && project.sketchModeEnabled && (
               <div
                 className="ss-panel-bar"
                 style={{
@@ -4868,23 +4893,19 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                   fontSize: 12,
                 }}
               >
-                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <span>Sketch Mode (All Frames)</span>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(project.sketchModeEnabled)}
-                    onChange={(e) => {
-                      const enabled = e.target.checked;
-                      setProject((proj) => ({
-                        ...proj,
-                        sketchModeEnabled: enabled,
-                        sketchLayerOpacity: proj.sketchLayerOpacity ?? 0.35,
-                      }));
-                      if (enabled) setActiveDrawLayer('sketch');
-                      else if (activeDrawLayer === 'sketch') setActiveDrawLayer('character');
-                    }}
-                  />
-                </label>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    fontWeight: 700,
+                    fontSize: 11,
+                    color: '#e5e5e5',
+                  }}
+                >
+                  <span>Sketch Layer (All Frames)</span>
+                  <span style={{ fontSize: 9.5, color: '#fde047' }}>ON</span>
+                </div>
 
                 {project.sketchModeEnabled && (
                   <>
