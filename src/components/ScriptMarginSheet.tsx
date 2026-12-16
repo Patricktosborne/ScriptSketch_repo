@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
-import { Columns2, Redo2, RotateCcw, Undo2, ZoomIn, ZoomOut } from 'lucide-react';
+import { Columns2, Link2, Redo2, RotateCcw, Undo2, Unlink2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   DEFAULT_CANVAS_BG,
   DEFAULT_PRESSURE_CURVE,
@@ -82,6 +82,8 @@ interface ScriptMarginSheetProps {
   onBatchUpdatePanels: (updates: { panelId: string; elements: VectorElement[] }[]) => void;
   onSelectPanel: (index: number) => void;
   onJumpToPanel: (index: number) => void;
+  onGroupShot: (panelIndices: number[]) => void;
+  onUngroupShot: (panelIndices: number[]) => void;
   onUndo: () => void;
   onRedo: () => void;
   canUndo: boolean;
@@ -105,6 +107,7 @@ const MarginThumbBox = React.memo<{
   y: number;
   w: number;
   isHighlighted: boolean;
+  isMultiSelected: boolean;
   hasShotGroup: boolean;
   renderWidth: number;
   aspectRatio: number;
@@ -119,6 +122,7 @@ const MarginThumbBox = React.memo<{
   y,
   w,
   isHighlighted,
+  isMultiSelected,
   hasShotGroup,
   renderWidth,
   aspectRatio,
@@ -141,7 +145,7 @@ const MarginThumbBox = React.memo<{
         borderRadius: 4,
         background: hasShotGroup ? '#6e6e6e' : 'transparent',
         boxSizing: 'border-box',
-        zIndex: isHighlighted ? 2 : 1,
+        zIndex: isMultiSelected ? 3 : isHighlighted ? 2 : 1,
       }}
     >
       <div
@@ -155,8 +159,10 @@ const MarginThumbBox = React.memo<{
           touchAction: 'none',
           boxSizing: 'border-box',
           border: '1px solid #0d0d0d',
-          boxShadow: isHighlighted
-            ? '0 0 0 1.5px rgba(210, 210, 210, 0.44), 0 0 10px 2px rgba(220, 220, 220, 0.24)'
+          boxShadow: isMultiSelected
+            ? '0 0 0 1.5px rgba(235, 235, 235, 0.58), 0 0 7px 1px rgba(235, 235, 235, 0.2)'
+            : isHighlighted
+            ? '0 0 0 1px rgba(190, 190, 190, 0.24), 0 0 6px 1px rgba(200, 200, 200, 0.11)'
             : '0 1px 3px rgba(0,0,0,0.35)',
           transition: 'box-shadow 140ms ease',
         }}
@@ -256,6 +262,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   onBatchUpdatePanels,
   onSelectPanel,
   onJumpToPanel,
+  onGroupShot,
+  onUngroupShot,
   onUndo,
   onRedo,
   canUndo,
@@ -265,6 +273,50 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
 }) => {
   const [thumbCols, setThumbCols] = useState<number>(5);
   const [entered, setEntered] = useState<boolean>(false);
+  const [selectedIndices, setSelectedIndices] = useState<Set<number>>(() => new Set());
+  const lastSelectAnchorRef = useRef<number | null>(currentIndex);
+
+  const selectedIndicesArray = useMemo(
+    () => Array.from(selectedIndices).sort((a, b) => a - b),
+    [selectedIndices]
+  );
+  const canGroupSelected = selectedIndicesArray.length >= 2;
+  const canUngroupSelected =
+    selectedIndicesArray.some((i) => Boolean(panels[i]?.shotId)) ||
+    (selectedIndicesArray.length === 0 && Boolean(panels[currentIndex]?.shotId));
+
+  const applyThumbSelection = useCallback(
+    (panelIdx: number, shiftKey: boolean, toggleKey: boolean) => {
+      if (shiftKey) {
+        const anchor = lastSelectAnchorRef.current ?? currentIndex;
+        const lo = Math.min(anchor, panelIdx);
+        const hi = Math.max(anchor, panelIdx);
+        setSelectedIndices((prev) => {
+          const next = new Set(prev);
+          next.add(anchor);
+          for (let i = lo; i <= hi; i++) next.add(i);
+          return next;
+        });
+        onSelectPanel(panelIdx);
+        return;
+      }
+      if (toggleKey) {
+        setSelectedIndices((prev) => {
+          const next = new Set(prev);
+          if (next.has(panelIdx)) next.delete(panelIdx);
+          else next.add(panelIdx);
+          return next;
+        });
+        lastSelectAnchorRef.current = panelIdx;
+        onSelectPanel(panelIdx);
+        return;
+      }
+      setSelectedIndices(new Set());
+      lastSelectAnchorRef.current = panelIdx;
+      onSelectPanel(panelIdx);
+    },
+    [currentIndex, onSelectPanel]
+  );
 
   // Continuous single-image 2D pan & zoom state for the entire 11×17 page
   const [sheetZoom, setSheetZoom] = useState<number>(1);
@@ -477,6 +529,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       }
       if (e.code === 'Space') {
         spaceHeldRef.current = true;
+      } else if (e.key === 'Escape' && selectedIndices.size > 0) {
+        setSelectedIndices(new Set());
       } else if (e.key === 'Enter') {
         e.preventDefault();
         onJumpToPanel(currentIndex);
@@ -492,7 +546,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [currentIndex, onJumpToPanel, onClose]);
+  }, [currentIndex, onJumpToPanel, onClose, selectedIndices.size]);
 
   // Wheel scroll (vertical/horizontal) & Ctrl+Wheel / Trackpad pinch-zoom strictly anchored at cursor (zero drift!)
   useEffect(() => {
@@ -802,6 +856,15 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     const isInMargin = Boolean(target?.closest('[data-script-margin-col="true"]'));
     const startHit = findPanelAtClient(e.clientX, e.clientY);
 
+    // Shift+Click or Ctrl/Cmd+Click on any thumbnail selects / adds to Shot Group selection (even when Pen is active!)
+    if (startHit && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      applyThumbSelection(startHit.index, e.shiftKey, e.ctrlKey || e.metaKey);
+      softCenterPanelIfNearEdge(startHit.index);
+      return;
+    }
+
     if (!isInMargin && !startHit) {
       panDragRef.current = {
         startClientX: e.clientX,
@@ -814,6 +877,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     }
 
     if (startHit) {
+      if (selectedIndices.size > 0) setSelectedIndices(new Set());
+      lastSelectAnchorRef.current = startHit.index;
       onSelectPanel(startHit.index);
     }
 
@@ -990,8 +1055,10 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       if (!wasMoved && e) {
         const hit = findPanelAtClient(e.clientX, e.clientY);
         if (hit) {
-          onSelectPanel(hit.index);
+          applyThumbSelection(hit.index, e.shiftKey, e.ctrlKey || e.metaKey);
           softCenterPanelIfNearEdge(hit.index);
+        } else if (selectedIndices.size > 0) {
+          setSelectedIndices(new Set());
         }
       }
       return;
@@ -1283,6 +1350,58 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
           <RotateCcw size={10} /> Fit
         </button>
 
+        {/* Shot Grouping controls (Shift+Click thumbnails to select a range and Group Shot) */}
+        {(selectedIndices.size > 0 || canUngroupSelected) && (
+          <>
+            <div style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.12)' }} />
+            {selectedIndices.size > 0 && (
+              <span className="font-script" style={{ fontSize: 10.5, color: '#e5e5e5' }}>
+                {selectedIndices.size} selected
+              </span>
+            )}
+            <button
+              type="button"
+              className={`ss-btn ${canGroupSelected ? 'ss-btn-active' : ''}`}
+              style={{ fontSize: 10.5, padding: '2px 7px', opacity: canGroupSelected ? 1 : 0.45 }}
+              disabled={!canGroupSelected}
+              onClick={() => {
+                onGroupShot(selectedIndicesArray);
+                setSelectedIndices(new Set());
+              }}
+              title="Group Shift-selected thumbnails into a single Shot"
+            >
+              <Link2 size={11} /> Group Shot
+            </button>
+            {canUngroupSelected && (
+              <button
+                type="button"
+                className="ss-btn"
+                style={{ fontSize: 10.5, padding: '2px 7px' }}
+                onClick={() => {
+                  const targets =
+                    selectedIndicesArray.length > 0 ? selectedIndicesArray : [currentIndex];
+                  onUngroupShot(targets);
+                  setSelectedIndices(new Set());
+                }}
+                title="Remove selected thumbnail(s) from their Shot group"
+              >
+                <Unlink2 size={11} /> Ungroup
+              </button>
+            )}
+            {selectedIndices.size > 0 && (
+              <button
+                type="button"
+                className="ss-btn"
+                style={{ fontSize: 10, padding: '2px 5px' }}
+                onClick={() => setSelectedIndices(new Set())}
+                title="Clear selection (Esc)"
+              >
+                <X size={11} />
+              </button>
+            )}
+          </>
+        )}
+
         <span
           className="font-script"
           style={{
@@ -1567,6 +1686,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                 y={item.y}
                 w={item.w}
                 isHighlighted={highlightedPanel?.id === item.panel.id}
+                isMultiSelected={selectedIndices.has(item.index)}
                 hasShotGroup={Boolean(
                   item.panel.shotId && shotNumberById.has(item.panel.shotId)
                 )}

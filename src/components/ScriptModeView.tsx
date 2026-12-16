@@ -652,6 +652,8 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
           onBatchUpdatePanels={onBatchUpdatePanels}
           onSelectPanel={onSelectPanel || onJumpToPanel}
           onJumpToPanel={onJumpToPanel}
+          onGroupShot={onGroupShot}
+          onUngroupShot={onUngroupShot}
           onUndo={onUndo || (() => {})}
           onRedo={onRedo || (() => {})}
           canUndo={canUndo}
