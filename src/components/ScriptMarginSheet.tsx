@@ -325,9 +325,42 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
 
   // Horizontally packed, text-aligned thumbnail positions across all columns
   const [placedThumbs, setPlacedThumbs] = useState<PlacedMarginThumb[]>([]);
-  const [sheetMinHeight, setSheetMinHeight] = useState<number>(900);
+  const [sheetMinHeight, setSheetMinHeight] = useState<number>(600);
+  const sheetMinHeightRef = useRef<number>(600);
+  sheetMinHeightRef.current = sheetMinHeight;
 
   const viewportRef = useRef<HTMLDivElement>(null);
+
+  // Clamp pan cleanly to the 11×17 sheet edges so you never scroll past top/bottom/sides into blank space
+  const clampSheetPan = useCallback((x: number, y: number, zoom: number) => {
+    const vp = viewportRef.current;
+    if (!vp) return { x, y };
+    const vpW = vp.clientWidth;
+    const vpH = vp.clientHeight;
+    const scaledW = SHEET_TOTAL_W * zoom;
+    const scaledH = sheetMinHeightRef.current * zoom;
+
+    const pad = 12;
+    let clampedY: number;
+    if (scaledH + pad * 2 <= vpH) {
+      clampedY = pad;
+    } else {
+      const minY = vpH - scaledH - pad;
+      const maxY = pad;
+      clampedY = Math.max(minY, Math.min(maxY, y));
+    }
+
+    let clampedX: number;
+    if (scaledW + pad * 2 <= vpW) {
+      clampedX = Math.round((vpW - scaledW) * 0.5);
+    } else {
+      const minX = vpW - scaledW - pad;
+      const maxX = pad;
+      clampedX = Math.max(minX, Math.min(maxX, x));
+    }
+
+    return { x: clampedX, y: clampedY };
+  }, []);
   const leftColRef = useRef<HTMLDivElement>(null);
   const sentenceRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
   const blockRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -349,32 +382,37 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     }
   }, []);
 
-  const glideSheetPanTo = useCallback((targetX: number, targetY: number) => {
-    panGlideTargetRef.current = { x: targetX, y: targetY };
-    if (panGlideRafRef.current !== null) return;
-    const step = () => {
-      const target = panGlideTargetRef.current;
-      if (!target) {
-        panGlideRafRef.current = null;
-        return;
-      }
-      const cur = sheetPanRef.current;
-      const dx = target.x - cur.x;
-      const dy = target.y - cur.y;
-      if (Math.hypot(dx, dy) < 0.6) {
-        sheetPanRef.current = { x: target.x, y: target.y };
-        setSheetPan({ x: target.x, y: target.y });
-        panGlideTargetRef.current = null;
-        panGlideRafRef.current = null;
-        return;
-      }
-      const next = { x: cur.x + dx * 0.14, y: cur.y + dy * 0.14 };
-      sheetPanRef.current = next;
-      setSheetPan(next);
+  const glideSheetPanTo = useCallback(
+    (targetX: number, targetY: number) => {
+      const clamped = clampSheetPan(targetX, targetY, sheetZoomRef.current);
+      panGlideTargetRef.current = clamped;
+      if (panGlideRafRef.current !== null) return;
+      const step = () => {
+        const target = panGlideTargetRef.current;
+        if (!target) {
+          panGlideRafRef.current = null;
+          return;
+        }
+        const cur = sheetPanRef.current;
+        const dx = target.x - cur.x;
+        const dy = target.y - cur.y;
+        if (Math.hypot(dx, dy) < 0.6) {
+          const fin = clampSheetPan(target.x, target.y, sheetZoomRef.current);
+          sheetPanRef.current = fin;
+          setSheetPan(fin);
+          panGlideTargetRef.current = null;
+          panGlideRafRef.current = null;
+          return;
+        }
+        const next = clampSheetPan(cur.x + dx * 0.14, cur.y + dy * 0.14, sheetZoomRef.current);
+        sheetPanRef.current = next;
+        setSheetPan(next);
+        panGlideRafRef.current = requestAnimationFrame(step);
+      };
       panGlideRafRef.current = requestAnimationFrame(step);
-    };
-    panGlideRafRef.current = requestAnimationFrame(step);
-  }, []);
+    },
+    [clampSheetPan]
+  );
 
   useEffect(() => () => cancelPanGlide(), [cancelPanGlide]);
 
@@ -510,10 +548,17 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     }
 
     const leftH = leftCol?.scrollHeight || 0;
-    const bottomY = hasPlacedAny ? rowTop + rowStepY + 120 : 900;
+    const bottomY = hasPlacedAny ? rowTop + rowStepY + 24 : 400;
+    const nextMinH = Math.max(leftH, bottomY, 400);
+    sheetMinHeightRef.current = nextMinH;
     setPlacedThumbs(nextPlaced);
-    setSheetMinHeight(Math.max(leftH + 120, bottomY, 900));
-  }, [paragraphBlocks, thumbCols, boxWidth, aspectRatio]);
+    setSheetMinHeight(nextMinH);
+    setSheetPan((p) => {
+      const c = clampSheetPan(p.x, p.y, sheetZoomRef.current);
+      sheetPanRef.current = c;
+      return c;
+    });
+  }, [paragraphBlocks, thumbCols, boxWidth, aspectRatio, clampSheetPan]);
 
   // Track Spacebar for quick 2D drag-panning anywhere on the sheet & Enter to open Draw Mode
   useEffect(() => {
@@ -563,10 +608,10 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         // Exact world point under cursor stays pinned to (mx, my)
         const worldX = (mx - oldPan.x) / oldZ;
         const worldY = (my - oldPan.y) / oldZ;
-        const nextPan = {
-          x: mx - worldX * nextZ,
-          y: my - worldY * nextZ,
-        };
+        const rawPanX = mx - worldX * nextZ;
+        const rawPanY = my - worldY * nextZ;
+        const nextPan =
+          nextZ < oldZ ? clampSheetPan(rawPanX, rawPanY, nextZ) : { x: rawPanX, y: rawPanY };
         sheetZoomRef.current = nextZ;
         sheetPanRef.current = nextPan;
         setSheetZoom(nextZ);
@@ -574,17 +619,18 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       } else {
         const dx = e.shiftKey && Math.abs(e.deltaX) < 1 ? e.deltaY : e.deltaX;
         const dy = e.shiftKey && Math.abs(e.deltaX) < 1 ? 0 : e.deltaY;
-        const nextPan = {
-          x: sheetPanRef.current.x - dx,
-          y: sheetPanRef.current.y - dy,
-        };
+        const nextPan = clampSheetPan(
+          sheetPanRef.current.x - dx,
+          sheetPanRef.current.y - dy,
+          sheetZoomRef.current
+        );
         sheetPanRef.current = nextPan;
         setSheetPan(nextPan);
       }
     };
     vp.addEventListener('wheel', onWheel, { passive: false });
     return () => vp.removeEventListener('wheel', onWheel);
-  }, []);
+  }, [clampSheetPan, cancelPanGlide]);
 
   // Softly glide-center a thumbnail if it sits near the edge of the viewport
   const softCenterPanelIfNearEdge = useCallback(
@@ -981,10 +1027,11 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         panDragRef.current.moved = true;
       }
       if (panDragRef.current.moved) {
-        const nextPan = {
-          x: panDragRef.current.startPanX + dx,
-          y: panDragRef.current.startPanY + dy,
-        };
+        const nextPan = clampSheetPan(
+          panDragRef.current.startPanX + dx,
+          panDragRef.current.startPanY + dy,
+          sheetZoomRef.current
+        );
         sheetPanRef.current = nextPan;
         setSheetPan(nextPan);
       }
@@ -1037,6 +1084,17 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         const wasMulti = g.maxFingers >= 2;
         pinchRef.current.maxFingers = 0;
         if (wasMulti) {
+          // Gently settle within page bounds after pinch completes (zero drift during active pinch!)
+          const clamped = clampSheetPan(
+            sheetPanRef.current.x,
+            sheetPanRef.current.y,
+            sheetZoomRef.current
+          );
+          if (
+            Math.hypot(clamped.x - sheetPanRef.current.x, clamped.y - sheetPanRef.current.y) > 1
+          ) {
+            glideSheetPanTo(clamped.x, clamped.y);
+          }
           activeScreenPointsRef.current = null;
           renderOverlay();
           return;
@@ -1206,10 +1264,11 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     const nextZ = Math.max(0.3, Math.min(4.2, oldZ * factor));
     const worldX = (cx - oldPan.x) / oldZ;
     const worldY = (cy - oldPan.y) / oldZ;
-    const nextPan = {
-      x: cx - worldX * nextZ,
-      y: cy - worldY * nextZ,
-    };
+    const nextPan = clampSheetPan(
+      cx - worldX * nextZ,
+      cy - worldY * nextZ,
+      nextZ
+    );
     sheetZoomRef.current = nextZ;
     sheetPanRef.current = nextPan;
     setSheetZoom(nextZ);
@@ -1551,7 +1610,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
             style={{
               width: SHEET_SCRIPT_COL_W,
               flexShrink: 0,
-              padding: '24px 22px 60px 26px',
+              padding: '24px 22px 28px 26px',
               boxSizing: 'border-box',
               position: 'relative',
             }}
