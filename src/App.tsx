@@ -502,6 +502,7 @@ export const App: React.FC = () => {
   const [gridNeighborRadius, setGridNeighborRadius] = useState(12);
   const [showOutlineView, setShowOutlineView] = useState(false);
   const [showScriptMode, setShowScriptMode] = useState(false);
+  const [scriptThumbSheetMode, setScriptThumbSheetMode] = useState(false);
   const [showPitchMode, setShowPitchMode] = useState(false);
   const [showTopDownStage, setShowTopDownStage] = useState(false);
   const [topDownWidth, setTopDownWidth] = useState<number>(() =>
@@ -3118,7 +3119,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
       if (e.key === 'Control' && ctrlTapCleanRef.current) {
         ctrlTapCleanRef.current = false;
         if (isTypingElement(e.target)) return;
-        if (showSplash || showOutlineView || showScriptMode || showPitchMode) return;
+        if (showSplash || showOutlineView || (showScriptMode && !scriptThumbSheetMode) || showPitchMode) return;
         setTool((prev) => (prev === 'pen' ? 'lasso-fill' : 'pen'));
       }
     };
@@ -3133,7 +3134,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
       window.removeEventListener('keyup', onKeyUpCtrl);
       window.removeEventListener('pointerdown', onPointerDownCtrl, true);
     };
-  }, [showSplash, showOutlineView, showScriptMode, showPitchMode]);
+  }, [showSplash, showOutlineView, showScriptMode, scriptThumbSheetMode, showPitchMode]);
 
   // Keyboard shortcuts (Left/Right arrows, Spacebar play, Tab sparse mode, Ctrl+C/V/Z/Y/S, tools)
   useEffect(() => {
@@ -4136,8 +4137,8 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         </div>
       )}
 
-      {/* RIGHT SPARSE PEN / DRAWING TOOL DOCK (stays in the exact same place in both Drawing Mode & Grid Mode!) */}
-      {!sparseMode && !showOutlineView && !showScriptMode && (
+      {/* RIGHT SPARSE PEN / DRAWING TOOL DOCK (Draw Mode, Grid Mode & Script 11×17 Margin Thumb Mode!) */}
+      {!sparseMode && !showOutlineView && (!showScriptMode || scriptThumbSheetMode) && (
         <div
           className="ss-panel-bar"
           style={{
@@ -5074,7 +5075,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
       )}
 
       {/* LEFT SPARSE COLOR PALETTE DOCK: INLINE COLOR SAMPLER + EYEDROPPER + 7 GREYS + 6 COLORS + BG */}
-      {!sparseMode && !showOutlineView && !showScriptMode && (
+      {!sparseMode && !showOutlineView && (!showScriptMode || scriptThumbSheetMode) && (
         <div
           ref={paletteDockRef}
           className="ss-panel-bar"
@@ -6133,7 +6134,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         />
       )}
 
-      {/* SCRIPT MODE EDITOR (FORMATTED SCREENPLAY + WORD-PROCESSOR TYPING + WORKING SECTION) */}
+      {/* SCRIPT MODE EDITOR (FORMATTED SCREENPLAY + WORD-PROCESSOR TYPING + 11×17 MARGIN THUMB SHEET) */}
       {showScriptMode && (
         <ScriptModeView
           panels={project.panels}
@@ -6141,6 +6142,58 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           aspectRatio={aspectPreset.ratio}
           characterColors={project.characterColors}
           workingSection={workingSection}
+          thumbSheetMode={scriptThumbSheetMode}
+          onToggleThumbSheetMode={() => {
+            setScriptThumbSheetMode((v) => {
+              const next = !v;
+              if (next && (tool === 'pan' || tool === 'select')) setTool('pen');
+              return next;
+            });
+          }}
+          canvasBgColor={project.canvasBgColor || DEFAULT_CANVAS_BG}
+          paintBucketGapSensitivity={paintBucketGapSensitivity}
+          activeLayer={
+            activeDrawLayer === 'sketch' && !project.sketchModeEnabled
+              ? 'character'
+              : activeDrawLayer
+          }
+          sketchLayerEnabled={Boolean(project.sketchModeEnabled)}
+          sketchLayerOpacity={project.sketchLayerOpacity ?? 0.35}
+          tool={tool}
+          color={color}
+          brushSize={brushSize}
+          brushMinSize={brushMinSize}
+          brushMaxSize={brushMaxSize}
+          smoothing={smoothing}
+          fillOpacity={fillOpacity}
+          pressureEnabled={pressureEnabled}
+          pressureCurve={pressureCurve}
+          gradientEndColor={gradientEndColor}
+          onBatchUpdatePanels={(updates) => {
+            const updateMap = new Map(updates.map((u) => [u.panelId, u.elements]));
+            const targetLayer =
+              activeDrawLayer === 'sketch' && !project.sketchModeEnabled
+                ? 'character'
+                : activeDrawLayer;
+            setProject((proj) => {
+              pushUndoSnapshot(proj.panels);
+              return {
+                ...proj,
+                panels: proj.panels.map((p) => {
+                  if (!updateMap.has(p.id)) return p;
+                  const nextEls = updateMap.get(p.id)!;
+                  if (targetLayer === 'background') return { ...p, backgroundElements: nextEls };
+                  if (targetLayer === 'sketch') return { ...p, sketchElements: nextEls };
+                  return { ...p, elements: nextEls };
+                }),
+              };
+            });
+          }}
+          onSelectPanel={(idx) => goToPanel(idx)}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          canUndo={undoStack.length > 0}
+          canRedo={redoStack.length > 0}
           onSetWorkingSection={(range) => {
             setWorkingSection(range);
             if (range) {

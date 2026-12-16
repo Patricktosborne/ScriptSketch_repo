@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Check,
   Code2,
+  Columns2,
   Eye,
   EyeOff,
   FilePlus,
@@ -18,10 +19,19 @@ import {
   Unlink2,
   X,
 } from 'lucide-react';
-import { getCharacterColor, ParsedScriptLine, ScriptChangeEntry, StoryboardPanel } from '../types';
+import {
+  getCharacterColor,
+  ParsedScriptLine,
+  PressureCurve,
+  ScriptChangeEntry,
+  StoryboardPanel,
+  ToolType,
+  VectorElement,
+} from '../types';
 import { formatSequenceCode, parseScreenplay } from '../parsers/screenplayParser';
 import { mergeRevisedScript, panelsToFountain } from '../parsers/scriptDiff';
 import { PanelThumbnail } from './PanelThumbnail';
+import { ScriptMarginSheet } from './ScriptMarginSheet';
 
 export interface WorkingSectionRange {
   startIndex: number;
@@ -70,6 +80,30 @@ interface ScriptModeViewProps {
   scriptChanges: ScriptChangeEntry[];
   onClearChanges: () => void;
   onApplyScript: (parsedLines: ParsedScriptLine[], silent?: boolean) => void;
+  /** 11x17 Script Margin Thumbnail drawing sheet mode (slides script left, drawable thumbs on right) */
+  thumbSheetMode?: boolean;
+  onToggleThumbSheetMode?: () => void;
+  canvasBgColor?: string;
+  paintBucketGapSensitivity?: number;
+  activeLayer?: 'background' | 'character' | 'sketch';
+  sketchLayerEnabled?: boolean;
+  sketchLayerOpacity?: number;
+  tool?: ToolType;
+  color?: string;
+  brushSize?: number;
+  brushMinSize?: number;
+  brushMaxSize?: number;
+  smoothing?: number;
+  fillOpacity?: number;
+  pressureEnabled?: boolean;
+  pressureCurve?: PressureCurve;
+  gradientEndColor?: string | null;
+  onBatchUpdatePanels?: (updates: { panelId: string; elements: VectorElement[] }[]) => void;
+  onSelectPanel?: (index: number) => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
   onClose: () => void;
 }
 
@@ -119,6 +153,29 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   scriptChanges,
   onClearChanges,
   onApplyScript,
+  thumbSheetMode = false,
+  onToggleThumbSheetMode,
+  canvasBgColor,
+  paintBucketGapSensitivity = 4,
+  activeLayer = 'character',
+  sketchLayerEnabled = false,
+  sketchLayerOpacity = 0.35,
+  tool = 'pen',
+  color = '#141414',
+  brushSize = 4,
+  brushMinSize,
+  brushMaxSize,
+  smoothing = 0.35,
+  fillOpacity = 0.85,
+  pressureEnabled = true,
+  pressureCurve,
+  gradientEndColor = null,
+  onBatchUpdatePanels,
+  onSelectPanel,
+  onUndo,
+  onRedo,
+  canUndo = false,
+  canRedo = false,
   onClose,
 }) => {
   const [viewMode, setViewMode] = useState<'formatted' | 'edit'>('formatted');
@@ -601,7 +658,44 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
         </div>
       )}
 
-      {/* Main Body: Left Vertical Script Tool Bar + Formatted Screenplay + Dual-Stripe Scene/SEQ Rail */}
+      {/* 11×17 SCRIPT MARGIN THUMBNAIL DRAWING SHEET MODE */}
+      {thumbSheetMode && viewMode === 'formatted' && onBatchUpdatePanels && onToggleThumbSheetMode ? (
+        <ScriptMarginSheet
+          panels={panels}
+          paragraphBlocks={paragraphBlocks}
+          currentIndex={currentIndex}
+          aspectRatio={aspectRatio}
+          characterColors={characterColors}
+          activeStart={activeStart}
+          activeEnd={activeEnd}
+          shotNumberById={shotNumberById}
+          canvasBgColor={canvasBgColor}
+          paintBucketGapSensitivity={paintBucketGapSensitivity}
+          activeLayer={activeLayer}
+          sketchLayerEnabled={sketchLayerEnabled}
+          sketchLayerOpacity={sketchLayerOpacity}
+          tool={tool}
+          color={color}
+          brushSize={brushSize}
+          brushMinSize={brushMinSize}
+          brushMaxSize={brushMaxSize}
+          smoothing={smoothing}
+          fillOpacity={fillOpacity}
+          pressureEnabled={pressureEnabled}
+          pressureCurve={pressureCurve}
+          gradientEndColor={gradientEndColor}
+          onBatchUpdatePanels={onBatchUpdatePanels}
+          onSelectPanel={onSelectPanel || onJumpToPanel}
+          onJumpToPanel={onJumpToPanel}
+          onUndo={onUndo || (() => {})}
+          onRedo={onRedo || (() => {})}
+          canUndo={canUndo}
+          canRedo={canRedo}
+          onExitSheetMode={onToggleThumbSheetMode}
+          onClose={onClose}
+        />
+      ) : (
+      /* Main Body: Left Vertical Script Tool Bar + Formatted Screenplay + Dual-Stripe Scene/SEQ Rail */
       <div
         style={{
           flex: 1,
@@ -667,14 +761,27 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
           </div>
 
           {viewMode === 'formatted' && (
-            <button
-              className={`ss-btn ${showThumbs ? 'ss-btn-active' : ''}`}
-              style={{ justifyContent: 'flex-start', fontSize: 11.5 }}
-              onClick={() => setShowThumbs((v) => !v)}
-            >
-              {showThumbs ? <Eye size={13} /> : <EyeOff size={13} />}
-              {showThumbs ? 'Hide Thumbs' : 'Show Thumbs'}
-            </button>
+            <>
+              {onToggleThumbSheetMode && (
+                <button
+                  className={`ss-btn ${thumbSheetMode ? 'ss-btn-active' : ''}`}
+                  style={{ justifyContent: 'flex-start', fontSize: 11.5 }}
+                  onClick={onToggleThumbSheetMode}
+                  title="Slide script to the left and draw directly on 11×17 right-margin thumbnails aligned with each line"
+                >
+                  <Columns2 size={13} />
+                  11×17 Margin Thumbs
+                </button>
+              )}
+              <button
+                className={`ss-btn ${showThumbs ? 'ss-btn-active' : ''}`}
+                style={{ justifyContent: 'flex-start', fontSize: 11.5 }}
+                onClick={() => setShowThumbs((v) => !v)}
+              >
+                {showThumbs ? <Eye size={13} /> : <EyeOff size={13} />}
+                {showThumbs ? 'Hide Thumbs' : 'Show Thumbs'}
+              </button>
+            </>
           )}
 
           {/* Insert Sequence Marker (+ SEQ) */}
@@ -2273,6 +2380,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 };
