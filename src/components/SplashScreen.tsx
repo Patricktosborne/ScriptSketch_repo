@@ -279,33 +279,57 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     setDriveError(null);
   };
 
+  // Close overlay dialog on Escape when a project is already loaded underneath
+  useEffect(() => {
+    if (!hasActiveProject || !onResumeCurrent) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onResumeCurrent();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hasActiveProject, onResumeCurrent]);
+
   const visibleRecents = recentFiles.slice(0, 5);
 
   return (
     <div
+      onClick={(e) => {
+        if (hasActiveProject && onResumeCurrent && e.target === e.currentTarget) {
+          onResumeCurrent();
+        }
+      }}
       style={{
         position: 'fixed',
         inset: 0,
         zIndex: 100,
-        background: 'radial-gradient(circle at 50% 35%, #242424 0%, #141414 70%)',
+        background: hasActiveProject
+          ? 'rgba(10, 10, 10, 0.58)'
+          : 'radial-gradient(circle at 50% 35%, #242424 0%, #141414 70%)',
+        backdropFilter: hasActiveProject ? 'blur(5px)' : undefined,
+        WebkitBackdropFilter: hasActiveProject ? 'blur(5px)' : undefined,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 20,
+        padding: 'calc(20px + var(--ss-safe-top)) 20px calc(20px + var(--ss-safe-bottom))',
         overflowY: 'auto',
       }}
     >
       <div
         className="ss-panel-bar"
+        onClick={(e) => e.stopPropagation()}
         style={{
           width: 'min(840px, 100%)',
           borderRadius: 16,
           padding: '24px 26px 20px',
-          boxShadow: '0 24px 70px rgba(0, 0, 0, 0.7)',
+          boxShadow: '0 24px 70px rgba(0, 0, 0, 0.78)',
+          border: '1px solid rgba(255, 255, 255, 0.14)',
           display: 'flex',
           flexDirection: 'column',
           gap: 18,
-          maxHeight: 'calc(100vh - 36px)',
+          maxHeight: 'calc(100vh - 36px - var(--ss-safe-top) - var(--ss-safe-bottom))',
           overflowY: 'auto',
         }}
       >

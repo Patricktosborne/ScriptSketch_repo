@@ -496,7 +496,7 @@ export const App: React.FC = () => {
   const [showSplashSavePrompt, setShowSplashSavePrompt] = useState(false);
   const requestReturnToSplash = useCallback(() => {
     setShowFileMenu(false);
-    setShowSplashSavePrompt(true);
+    setShowSplash(true);
   }, []);
   const [sparseMode, setSparseMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -3418,6 +3418,8 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
   );
 
   const currentCharColor = getCharacterColor(currentPanel?.character, project.characterColors);
+  // Keep the currently loaded file & workspace visible underneath when opening the Splash dialog on top
+  const hideWorkspaceForColdSplash = showSplash && !hasEnteredWorkspace;
 
   return (
     <div style={{ position: 'relative', width: '100vw', height: '100vh', overflow: 'hidden' }}>
@@ -3514,7 +3516,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         <div style={{ display: 'flex', width: '100%', height: '100%' }}>
           {showTopDownStage &&
             !sparseMode &&
-            !showSplash &&
+            !hideWorkspaceForColdSplash &&
             !showGridView &&
             !showOutlineView &&
             !showScriptMode &&
@@ -3669,7 +3671,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
               panelScriptType={currentPanel.scriptType}
               showFrameActions={
                 !sparseMode &&
-                !showSplash &&
+                !hideWorkspaceForColdSplash &&
                 !showGridView &&
                 !showOutlineView &&
                 !showScriptMode &&
@@ -3742,12 +3744,12 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
       />
 
       {/* CONSISTENT CENTERED MODE SWITCHER ACROSS DRAW, GRID, OUTLINE, SCRIPT, AND PITCH */}
-      {!showSplash && !showPitchMode && (
+      {!hideWorkspaceForColdSplash && !showPitchMode && (
         <div
           className="ss-panel-bar"
           style={{
             position: 'fixed',
-            top: 9,
+            top: 'calc(9px + var(--ss-safe-top))',
             left: '50%',
             transform: 'translateX(-50%)',
             zIndex: 55,
@@ -3842,7 +3844,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
       )}
 
       {/* UNIFIED TOP BAR — IDENTICAL ACROSS DRAW, GRID, OUTLINE, AND SCRIPT MODES! */}
-      {!sparseMode && !showSplash && !showPitchMode && (
+      {!sparseMode && !hideWorkspaceForColdSplash && !showPitchMode && (
         <div
           className="ss-panel-bar"
           style={{
@@ -5305,7 +5307,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
       )}
 
       {/* PERSPECTIVE EDIT MODE BANNER (clear indicator + Done button when placing/dragging vanishing points) */}
-      {!showSplash &&
+      {!hideWorkspaceForColdSplash &&
         !showGridView &&
         !showOutlineView &&
         !showScriptMode &&
@@ -5347,7 +5349,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         )}
 
       {/* DRAW MODE A/B ALT STACK BAR (appears only when this panel has an Alt drawing stacked behind it!) */}
-      {!showSplash &&
+      {!hideWorkspaceForColdSplash &&
         !showGridView &&
         !showOutlineView &&
         !showScriptMode &&
@@ -5435,7 +5437,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         )}
 
       {/* SOFT-FADING 5-PANEL FLIP CAROUSEL ABOVE BOTTOM SCRIPT BAR */}
-      {!showSplash && !showGridView && !showOutlineView && currentPanel && (
+      {!hideWorkspaceForColdSplash && !showGridView && !showOutlineView && currentPanel && (
         <FlipCarousel
           panels={project.panels}
           currentIndex={safeIndex}
@@ -5463,7 +5465,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             gap: 8,
           }}
         >
-          {!sparseMode && !showSplash && !showGridView && !showOutlineView && !showScriptMode && !showPitchMode && (
+          {!sparseMode && !hideWorkspaceForColdSplash && !showGridView && !showOutlineView && !showScriptMode && !showPitchMode && (
             <button
               type="button"
               className={`ss-panel-bar ss-btn font-script ${showTopDownStage ? 'ss-btn-active' : ''}`}
@@ -5931,7 +5933,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
       )}
 
       {/* TOP-RIGHT PROGRESS PIE CHART -> EXPANDS INTO PROJECT STATS PANEL */}
-      {!showSplash && !showPitchMode && (
+      {!hideWorkspaceForColdSplash && !showPitchMode && (
         <ProgressWidget
           drawnCount={drawnPanelCount}
           totalCount={project.panels.length}
@@ -5948,7 +5950,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
       )}
 
       {/* EXPANDABLE NOTES BUBBLE DIRECTLY UNDER THE % DONE CIRCLE GRAPH */}
-      {!showSplash && !showPitchMode && (
+      {!hideWorkspaceForColdSplash && !showPitchMode && (
         <NotesWidget
           notes={project.notes || []}
           panels={project.panels}
