@@ -91,6 +91,7 @@ interface ScriptModeViewProps {
   fillOpacity?: number;
   pressureEnabled?: boolean;
   pressureCurve?: PressureCurve;
+  opacityPressureCurve?: PressureCurve;
   gradientEndColor?: string | null;
   onBatchUpdatePanels?: (updates: { panelId: string; elements: VectorElement[] }[]) => void;
   onSelectPanel?: (index: number) => void;
@@ -168,6 +169,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   fillOpacity = 0.85,
   pressureEnabled = true,
   pressureCurve,
+  opacityPressureCurve,
   gradientEndColor = null,
   onBatchUpdatePanels,
   onSelectPanel,
@@ -657,6 +659,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
           fillOpacity={fillOpacity}
           pressureEnabled={pressureEnabled}
           pressureCurve={pressureCurve}
+          opacityPressureCurve={opacityPressureCurve}
           gradientEndColor={gradientEndColor}
           onBatchUpdatePanels={onBatchUpdatePanels}
           onSelectPanel={onSelectPanel || onJumpToPanel}

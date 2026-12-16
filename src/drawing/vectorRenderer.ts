@@ -32,6 +32,9 @@ export function simplifyStrokePoints(
       x: round1(p.x),
       y: round1(p.y),
       pressure: round2(Number.isFinite(p.pressure) && p.pressure > 0 ? Math.min(1, p.pressure) : 0.5),
+      ...(p.opacity !== undefined && Number.isFinite(p.opacity)
+        ? { opacity: round2(Math.max(0.02, Math.min(1, p.opacity))) }
+        : {}),
     }));
   }
 
@@ -101,6 +104,9 @@ export function simplifyStrokePoints(
         x: round1(p.x),
         y: round1(p.y),
         pressure: round2(Number.isFinite(p.pressure) && p.pressure > 0 ? Math.min(1, p.pressure) : 0.5),
+        ...(p.opacity !== undefined && Number.isFinite(p.opacity)
+          ? { opacity: round2(Math.max(0.02, Math.min(1, p.opacity))) }
+          : {}),
       });
     }
   }
@@ -236,6 +242,7 @@ export function smoothStrokePoints(
       x: p.x,
       y: p.y,
       pressure: Number.isFinite(p.pressure) && p.pressure > 0 ? p.pressure : 0.5,
+      ...(p.opacity !== undefined && Number.isFinite(p.opacity) ? { opacity: p.opacity } : {}),
     }));
   if (curr.length < 3) return curr;
 
@@ -248,10 +255,17 @@ export function smoothStrokePoints(
       const avgX = (prev.x + nxt.x) * 0.5;
       const avgY = (prev.y + nxt.y) * 0.5;
       const avgP = (prev.pressure + nxt.pressure) * 0.5;
+      const hasOp = p.opacity !== undefined;
+      const avgOp = hasOp
+        ? ((prev.opacity ?? p.opacity!) + (nxt.opacity ?? p.opacity!)) * 0.5
+        : undefined;
       next.push({
         x: p.x + (avgX - p.x) * weight,
         y: p.y + (avgY - p.y) * weight,
         pressure: p.pressure + (avgP - p.pressure) * weight,
+        ...(hasOp && avgOp !== undefined
+          ? { opacity: p.opacity! + (avgOp - p.opacity!) * weight }
+          : {}),
       });
     }
     next.push(curr[curr.length - 1]);
@@ -496,19 +510,24 @@ function buildCharcoalBins(stroke: VectorStroke): CachedCharcoalMesh | null {
   if (pts.length < 2) return null;
 
   // 1. Build smoothly spaced spine samples (~9px spacing for fast, smooth ribbons)
-  const samples: { x: number; y: number; pressure: number }[] = [];
+  const samples: { x: number; y: number; pressure: number; opacity?: number }[] = [];
   const getP = (idx: number) => {
     const raw = pts[idx].pressure;
     return Number.isFinite(raw) ? Math.max(0.05, Math.min(1, raw)) : 0.6;
   };
+  const getOp = (idx: number) => {
+    const raw = pts[idx].opacity;
+    return raw !== undefined && Number.isFinite(raw) ? Math.max(0.04, Math.min(1, raw)) : undefined;
+  };
 
-  samples.push({ x: pts[0].x, y: pts[0].y, pressure: getP(0) });
+  samples.push({ x: pts[0].x, y: pts[0].y, pressure: getP(0), opacity: getOp(0) });
   const minStep = Math.max(7, Math.min(14, stroke.size * 0.55));
 
   for (let i = 1; i < pts.length; i++) {
     const prev = samples[samples.length - 1];
     const curr = pts[i];
     const currP = getP(i);
+    const currOp = getOp(i);
     const dist = Math.hypot(curr.x - prev.x, curr.y - prev.y);
     if (dist < minStep && i < pts.length - 1) continue;
 
@@ -516,14 +535,19 @@ function buildCharcoalBins(stroke: VectorStroke): CachedCharcoalMesh | null {
       const steps = Math.min(12, Math.ceil(dist / minStep));
       for (let s = 1; s <= steps; s++) {
         const t = s / steps;
+        const interpOp =
+          prev.opacity !== undefined || currOp !== undefined
+            ? (prev.opacity ?? 1) + ((currOp ?? 1) - (prev.opacity ?? 1)) * t
+            : undefined;
         samples.push({
           x: prev.x + (curr.x - prev.x) * t,
           y: prev.y + (curr.y - prev.y) * t,
           pressure: prev.pressure + (currP - prev.pressure) * t,
+          opacity: interpOp,
         });
       }
     } else if (dist > 0.25) {
-      samples.push({ x: curr.x, y: curr.y, pressure: currP });
+      samples.push({ x: curr.x, y: curr.y, pressure: currP, opacity: currOp });
     }
   }
 
@@ -532,6 +556,7 @@ function buildCharcoalBins(stroke: VectorStroke): CachedCharcoalMesh | null {
       x: samples[0].x + 0.5,
       y: samples[0].y + 0.5,
       pressure: samples[0].pressure,
+      opacity: samples[0].opacity,
     });
   }
 
@@ -562,7 +587,10 @@ function buildCharcoalBins(stroke: VectorStroke): CachedCharcoalMesh | null {
     sumP += p;
     const w = computePressureStrokeWidth(stroke, p, 3.0, true);
     hwArr[i] = w * 0.5;
-    alphaArr[i] = Math.max(0.08, Math.min(1, 0.08 + Math.pow(p, 0.95) * 0.92));
+    alphaArr[i] =
+      samples[i].opacity !== undefined
+        ? Math.max(0.05, Math.min(1, samples[i].opacity!))
+        : Math.max(0.08, Math.min(1, 0.08 + Math.pow(p, 0.95) * 0.92));
 
     let tx = 0;
     let ty = 0;
@@ -695,7 +723,9 @@ function drawCharcoalStroke(
       stroke.size * (stroke.pressureEnabled ? 0.48 + Math.pow(p0, 0.55) * 1.1 : 1.0)
     );
     const singleAlpha = stroke.pressureEnabled
-      ? Math.max(0.1, Math.min(1, 0.1 + Math.pow(p0, 0.9) * 0.9))
+      ? validPts[0].opacity !== undefined && Number.isFinite(validPts[0].opacity)
+        ? Math.max(0.05, Math.min(1, validPts[0].opacity))
+        : Math.max(0.1, Math.min(1, 0.1 + Math.pow(p0, 0.9) * 0.9))
       : 1;
     const pattern = getCharcoalPaperPattern(ctx, color, 1);
 
@@ -839,10 +869,15 @@ export function drawVectorStroke(
       (stroke.pressureEnabled ? computePressureStrokeWidth(stroke, p.pressure, 1.6) : stroke.size) +
       strokeBoost;
     const r = Math.max(0.8, w / 2);
+    ctx.save();
+    if (stroke.pressureEnabled && p.opacity !== undefined && Number.isFinite(p.opacity)) {
+      ctx.globalAlpha *= Math.max(0.02, Math.min(1, p.opacity));
+    }
     ctx.fillStyle = color;
     ctx.beginPath();
     ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
     return;
   }
 
@@ -865,8 +900,9 @@ export function drawVectorStroke(
     return;
   }
 
-  // Pressure-sensitive variable-width smooth quadratic Bézier segments
+  // Pressure-sensitive variable-width & variable-opacity smooth quadratic Bézier segments
   ctx.save();
+  const baseAlpha = ctx.globalAlpha;
   ctx.strokeStyle = color;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -878,6 +914,10 @@ export function drawVectorStroke(
     const b = pts[1];
     if (Number.isFinite(a.x) && Number.isFinite(a.y) && Number.isFinite(b.x) && Number.isFinite(b.y)) {
       ctx.lineWidth = getWidth((a.pressure + b.pressure) * 0.5);
+      if (a.opacity !== undefined || b.opacity !== undefined) {
+        const op = ((a.opacity ?? 1) + (b.opacity ?? 1)) * 0.5;
+        ctx.globalAlpha = baseAlpha * Math.max(0.02, Math.min(1, op));
+      }
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
@@ -900,6 +940,11 @@ export function drawVectorStroke(
     const midY = i < pts.length - 1 ? (curr.y + next.y) * 0.5 : curr.y;
 
     ctx.lineWidth = getWidth(curr.pressure);
+    if (curr.opacity !== undefined && Number.isFinite(curr.opacity)) {
+      ctx.globalAlpha = baseAlpha * Math.max(0.02, Math.min(1, curr.opacity));
+    } else {
+      ctx.globalAlpha = baseAlpha;
+    }
     ctx.beginPath();
     ctx.moveTo(prevMidX, prevMidY);
     ctx.quadraticCurveTo(curr.x, curr.y, midX, midY);
@@ -1185,6 +1230,7 @@ export function cloneVectorElements(
           x: p.x + offsetX,
           y: p.y + offsetY,
           pressure: p.pressure,
+          ...(p.opacity !== undefined ? { opacity: p.opacity } : {}),
         })),
       };
     }

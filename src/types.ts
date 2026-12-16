@@ -53,7 +53,9 @@ export function getFrameBounds(ratio: number) {
 export interface VectorPoint {
   x: number;
   y: number;
-  pressure: number; // 0..1
+  pressure: number; // 0..1 (size pressure output)
+  /** Optional per-point opacity (0..1) evaluated from the Opacity Pressure Curve */
+  opacity?: number;
 }
 
 export type BrushKind = 'pen' | 'charcoal';
@@ -330,14 +332,27 @@ export interface PressureCurve {
   maxOutput?: number;
 }
 
-export const DEFAULT_PRESSURE_CURVE: PressureCurve = {
+/** Default Size Pressure Curve: flat (50% -> 50% = constant base brush size, unaffected by pressure) */
+export const DEFAULT_SIZE_PRESSURE_CURVE: PressureCurve = {
+  x1: 0.33,
+  y1: 0.5,
+  x2: 0.67,
+  y2: 0.5,
+  minOutput: 0.5,
+  maxOutput: 0.5,
+};
+
+/** Default Opacity Pressure Curve: smooth linear response from light (12%) to full (100%) opacity */
+export const DEFAULT_OPACITY_PRESSURE_CURVE: PressureCurve = {
   x1: 0.33,
   y1: 0.33,
   x2: 0.67,
   y2: 0.67,
-  minOutput: 0,
+  minOutput: 0.12,
   maxOutput: 1,
 };
+
+export const DEFAULT_PRESSURE_CURVE: PressureCurve = DEFAULT_SIZE_PRESSURE_CURVE;
 
 /**
  * Evaluate a cubic Bézier pressure response curve from (0,0) -> (x1,y1) -> (x2,y2) -> (1,1)

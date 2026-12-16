@@ -57,9 +57,11 @@ import {
   createDefaultToolSettings,
   DEFAULT_CANVAS_BG,
   DEFAULT_ONION_SKIN,
+  DEFAULT_OPACITY_PRESSURE_CURVE,
   DEFAULT_PALETTE,
   DEFAULT_PDF_OPTIONS,
   DEFAULT_PRESSURE_CURVE,
+  DEFAULT_SIZE_PRESSURE_CURVE,
   DeletedPanelItem,
   DrawingToolId,
   getAspectRatioPreset,
@@ -461,22 +463,44 @@ export const App: React.FC = () => {
   }, []);
   const [pressureCurve, setPressureCurveState] = useState<PressureCurve>(() => {
     try {
-      const raw = localStorage.getItem('scriptsketch_pressure_curve_v1');
+      const raw = localStorage.getItem('scriptsketch_size_pressure_curve_v2');
       if (raw) {
         const parsed = JSON.parse(raw) as PressureCurve;
         if (typeof parsed.x1 === 'number' && typeof parsed.y1 === 'number') {
-          return { ...DEFAULT_PRESSURE_CURVE, ...parsed };
+          return { ...DEFAULT_SIZE_PRESSURE_CURVE, ...parsed };
         }
       }
     } catch {
       // ignore
     }
-    return { ...DEFAULT_PRESSURE_CURVE };
+    return { ...DEFAULT_SIZE_PRESSURE_CURVE };
   });
   const setPressureCurve = useCallback((next: PressureCurve) => {
     setPressureCurveState(next);
     try {
-      localStorage.setItem('scriptsketch_pressure_curve_v1', JSON.stringify(next));
+      localStorage.setItem('scriptsketch_size_pressure_curve_v2', JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }, []);
+  const [opacityPressureCurve, setOpacityPressureCurveState] = useState<PressureCurve>(() => {
+    try {
+      const raw = localStorage.getItem('scriptsketch_opacity_pressure_curve_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as PressureCurve;
+        if (typeof parsed.x1 === 'number' && typeof parsed.y1 === 'number') {
+          return { ...DEFAULT_OPACITY_PRESSURE_CURVE, ...parsed };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return { ...DEFAULT_OPACITY_PRESSURE_CURVE };
+  });
+  const setOpacityPressureCurve = useCallback((next: PressureCurve) => {
+    setOpacityPressureCurveState(next);
+    try {
+      localStorage.setItem('scriptsketch_opacity_pressure_curve_v1', JSON.stringify(next));
     } catch {
       // ignore
     }
@@ -3806,6 +3830,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
               fillOpacity={fillOpacity}
               pressureEnabled={pressureEnabled}
               pressureCurve={pressureCurve}
+              opacityPressureCurve={opacityPressureCurve}
               onionSkin={onionSkin}
               selectedIds={selectedIds}
               onSelectedIdsChange={setSelectedIds}
@@ -4551,8 +4576,10 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             {showPressurePopover && pressureEnabled && (
               <PressureCurveEditor
                 enabled={pressureEnabled}
-                curve={pressureCurve}
-                onChangeCurve={setPressureCurve}
+                sizeCurve={pressureCurve}
+                opacityCurve={opacityPressureCurve}
+                onChangeSizeCurve={setPressureCurve}
+                onChangeOpacityCurve={setOpacityPressureCurve}
               />
             )}
           </div>
@@ -6391,6 +6418,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           fillOpacity={fillOpacity}
           pressureEnabled={pressureEnabled}
           pressureCurve={pressureCurve}
+          opacityPressureCurve={opacityPressureCurve}
           gradientEndColor={gradientEndColor}
           onBatchUpdatePanels={(updates) => {
             const updateMap = new Map(updates.map((u) => [u.panelId, u.elements]));

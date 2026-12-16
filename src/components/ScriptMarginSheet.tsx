@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { ClipboardPaste, Code2, Copy, CopyPlus, FileText, Link2, Plus, Redo2, RotateCcw, Undo2, Unlink2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   DEFAULT_CANVAS_BG,
+  DEFAULT_OPACITY_PRESSURE_CURVE,
   DEFAULT_PRESSURE_CURVE,
   evaluatePressureCurve,
   getCharacterColor,
@@ -50,6 +51,7 @@ interface ScreenPoint {
   clientX: number;
   clientY: number;
   pressure: number;
+  opacity?: number;
 }
 
 interface PlacedMarginThumb {
@@ -94,6 +96,7 @@ interface ScriptMarginSheetProps {
   fillOpacity: number;
   pressureEnabled: boolean;
   pressureCurve?: PressureCurve;
+  opacityPressureCurve?: PressureCurve;
   gradientEndColor?: string | null;
   onBatchUpdatePanels: (updates: { panelId: string; elements: VectorElement[] }[]) => void;
   onSelectPanel: (index: number) => void;
@@ -300,6 +303,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   fillOpacity,
   pressureEnabled,
   pressureCurve = DEFAULT_PRESSURE_CURVE,
+  opacityPressureCurve = DEFAULT_OPACITY_PRESSURE_CURVE,
   gradientEndColor = null,
   onBatchUpdatePanels,
   onSelectPanel,
@@ -1234,6 +1238,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         x: p.clientX,
         y: p.clientY,
         pressure: p.pressure,
+        ...(p.opacity !== undefined ? { opacity: p.opacity } : {}),
       }));
       if (smoothing > 0 && previewPts.length >= 3) {
         const passes = Math.max(1, Math.round(smoothing * 1.2));
@@ -1652,11 +1657,13 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
 
     const rawP = e.pointerType === 'pen' ? Math.max(0.05, Math.min(1, e.pressure || 0.5)) : 0.65;
     const mappedP = pressureEnabled ? evaluatePressureCurve(rawP, pressureCurve) : 0.5;
+    const mappedOp = pressureEnabled ? evaluatePressureCurve(rawP, opacityPressureCurve) : undefined;
     activeScreenPointsRef.current = [
       {
         clientX: e.clientX,
         clientY: e.clientY,
         pressure: mappedP,
+        ...(mappedOp !== undefined && mappedOp < 0.995 ? { opacity: mappedOp } : {}),
       },
     ];
     renderOverlay();
@@ -1772,10 +1779,14 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         const rawP =
           ev.pointerType === 'pen' ? Math.max(0.05, Math.min(1, ev.pressure || 0.5)) : 0.65;
         const mappedP = pressureEnabled ? evaluatePressureCurve(rawP, pressureCurve) : 0.5;
+        const mappedOp = pressureEnabled
+          ? evaluatePressureCurve(rawP, opacityPressureCurve)
+          : undefined;
         pts.push({
           clientX: ev.clientX,
           clientY: ev.clientY,
           pressure: mappedP,
+          ...(mappedOp !== undefined && mappedOp < 0.995 ? { opacity: mappedOp } : {}),
         });
       }
     }
@@ -2083,6 +2094,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         x: frame.left + ((p.clientX - rect.left) / rect.width) * frame.width,
         y: frame.top + ((p.clientY - rect.top) / rect.height) * frame.height,
         pressure: p.pressure,
+        ...(p.opacity !== undefined ? { opacity: p.opacity } : {}),
       }));
 
       if (

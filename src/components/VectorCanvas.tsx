@@ -41,6 +41,7 @@ interface VectorCanvasProps {
   fillOpacity?: number;
   pressureEnabled: boolean;
   pressureCurve?: PressureCurve;
+  opacityPressureCurve?: PressureCurve;
   onionSkin: OnionSkinSettings;
   selectedIds: Set<string>;
   onSelectedIdsChange: (ids: Set<string>) => void;
@@ -115,6 +116,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
   fillOpacity = 1,
   pressureEnabled,
   pressureCurve,
+  opacityPressureCurve,
   onionSkin,
   selectedIds,
   onSelectedIdsChange,
@@ -1276,10 +1278,15 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
     const rawPressure = e.pointerType === 'pen' ? e.pressure : 0.65;
     straightLineModeRef.current = e.shiftKey;
     const baseP = rawPressure > 0 ? Math.min(1, rawPressure) : 0.5;
+    const mappedOp =
+      pressureEnabled && opacityPressureCurve
+        ? evaluatePressureCurve(baseP, opacityPressureCurve)
+        : undefined;
     const p: VectorPoint = {
       x: pt.x,
       y: pt.y,
       pressure: evaluatePressureCurve(baseP, pressureCurve),
+      ...(mappedOp !== undefined && mappedOp < 0.995 ? { opacity: mappedOp } : {}),
     };
     activeStrokeRef.current = {
       id: uuidv4(),
@@ -1587,14 +1594,22 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
         const last = pts[pts.length - 1];
         if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 1.5) {
           const rawP = ev.pointerType === 'pen' ? ev.pressure : 0.65;
+          const validRawP = Number.isFinite(rawP) && rawP > 0 ? Math.min(1, rawP) : null;
           const safePressure =
-            Number.isFinite(rawP) && rawP > 0
-              ? evaluatePressureCurve(Math.min(1, rawP), pressureCurve)
+            validRawP !== null
+              ? evaluatePressureCurve(validRawP, pressureCurve)
               : last?.pressure ?? evaluatePressureCurve(0.5, pressureCurve);
+          const safeOp =
+            pressureEnabled && opacityPressureCurve
+              ? validRawP !== null
+                ? evaluatePressureCurve(validRawP, opacityPressureCurve)
+                : last?.opacity ?? evaluatePressureCurve(0.5, opacityPressureCurve)
+              : undefined;
           pts.push({
             x: pt.x,
             y: pt.y,
             pressure: safePressure,
+            ...(safeOp !== undefined && safeOp < 0.995 ? { opacity: safeOp } : {}),
           });
         }
       }
@@ -1612,6 +1627,7 @@ export const VectorCanvas: React.FC<VectorCanvasProps> = ({
             x: start.x + (end.x - start.x) * t,
             y: start.y + (end.y - start.y) * t,
             pressure: pts[i].pressure,
+            ...(pts[i].opacity !== undefined ? { opacity: pts[i].opacity } : {}),
           };
         }
       }
