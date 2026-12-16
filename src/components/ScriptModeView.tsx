@@ -5,18 +5,14 @@ import {
   Check,
   Code2,
   Columns2,
-  Eye,
-  EyeOff,
   FilePlus,
   FileText,
   GripVertical,
   History,
   Layers,
-  Link2,
   StickyNote,
   Pencil,
   Trash2,
-  Unlink2,
   X,
 } from 'lucide-react';
 import {
@@ -30,7 +26,6 @@ import {
 } from '../types';
 import { formatSequenceCode, parseScreenplay } from '../parsers/screenplayParser';
 import { mergeRevisedScript, panelsToFountain } from '../parsers/scriptDiff';
-import { PanelThumbnail } from './PanelThumbnail';
 import { ScriptMarginSheet } from './ScriptMarginSheet';
 
 export interface WorkingSectionRange {
@@ -179,7 +174,6 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   onClose,
 }) => {
   const [viewMode, setViewMode] = useState<'formatted' | 'edit'>('formatted');
-  const [showThumbs, setShowThumbs] = useState<boolean>(false);
   const [draftText, setDraftText] = useState<string>(() => panelsToFountain(panels));
   const rawBaselineRef = useRef<string>(panelsToFountain(panels));
   const [showChangesPanel, setShowChangesPanel] = useState<boolean>(false);
@@ -197,8 +191,6 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   const [dropBlockPanelIdx, setDropBlockPanelIdx] = useState<number | null>(null);
   const [hoveredSeqBannerKey, setHoveredSeqBannerKey] = useState<string | null>(null);
   const [isRailHovered, setIsRailHovered] = useState<boolean>(false);
-  const [selectedThumbIndices, setSelectedThumbIndices] = useState<Set<number>>(new Set());
-  const lastThumbClickRef = useRef<number | null>(null);
 
   const shotNumberById = useMemo(() => {
     const map = new Map<string, number>();
@@ -211,33 +203,6 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     }
     return map;
   }, [panels]);
-
-  const selectedThumbArray = useMemo(
-    () => Array.from(selectedThumbIndices).sort((a, b) => a - b),
-    [selectedThumbIndices]
-  );
-  const canGroupSelectedThumbs = selectedThumbArray.length >= 2;
-  const canUngroupSelectedThumbs = selectedThumbArray.some((i) => Boolean(panels[i]?.shotId));
-
-  const handleThumbSelectClick = (panelIdx: number, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (e.shiftKey && lastThumbClickRef.current !== null) {
-      const lo = Math.min(lastThumbClickRef.current, panelIdx);
-      const hi = Math.max(lastThumbClickRef.current, panelIdx);
-      const next = new Set(selectedThumbIndices);
-      for (let i = lo; i <= hi; i++) next.add(i);
-      setSelectedThumbIndices(next);
-    } else if (e.ctrlKey || e.metaKey) {
-      const next = new Set(selectedThumbIndices);
-      if (next.has(panelIdx)) next.delete(panelIdx);
-      else next.add(panelIdx);
-      setSelectedThumbIndices(next);
-      lastThumbClickRef.current = panelIdx;
-    } else {
-      setSelectedThumbIndices(new Set([panelIdx]));
-      lastThumbClickRef.current = panelIdx;
-    }
-  };
   const [showNotePopover, setShowNotePopover] = useState<boolean>(false);
   const [noteTitleDraft, setNoteTitleDraft] = useState<string>('');
   const [noteBodyDraft, setNoteBodyDraft] = useState<string>('');
@@ -760,28 +725,16 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
             </button>
           </div>
 
-          {viewMode === 'formatted' && (
-            <>
-              {onToggleThumbSheetMode && (
-                <button
-                  className={`ss-btn ${thumbSheetMode ? 'ss-btn-active' : ''}`}
-                  style={{ justifyContent: 'flex-start', fontSize: 11.5 }}
-                  onClick={onToggleThumbSheetMode}
-                  title="Slide script to the left and draw directly on 11×17 right-margin thumbnails aligned with each line"
-                >
-                  <Columns2 size={13} />
-                  11×17 Margin Thumbs
-                </button>
-              )}
-              <button
-                className={`ss-btn ${showThumbs ? 'ss-btn-active' : ''}`}
-                style={{ justifyContent: 'flex-start', fontSize: 11.5 }}
-                onClick={() => setShowThumbs((v) => !v)}
-              >
-                {showThumbs ? <Eye size={13} /> : <EyeOff size={13} />}
-                {showThumbs ? 'Hide Thumbs' : 'Show Thumbs'}
-              </button>
-            </>
+          {viewMode === 'formatted' && onToggleThumbSheetMode && (
+            <button
+              className={`ss-btn ${thumbSheetMode ? 'ss-btn-active' : ''}`}
+              style={{ justifyContent: 'flex-start', fontSize: 11.5 }}
+              onClick={onToggleThumbSheetMode}
+              title="Slide script to the left and draw directly on 11×17 right-margin thumbnails aligned with each line"
+            >
+              <Columns2 size={13} />
+              Margin Thumbs
+            </button>
           )}
 
           {/* Insert Sequence Marker (+ SEQ) */}
@@ -1009,54 +962,6 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
             )}
           </button>
 
-          {/* Contextual Thumbnail Shot Grouping Controls */}
-          {viewMode === 'formatted' && selectedThumbIndices.size > 0 && (
-            <div
-              style={{
-                borderTop: '1px solid rgba(255,255,255,0.08)',
-                paddingTop: 8,
-                marginTop: 4,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 5,
-              }}
-            >
-              <span className="font-script" style={{ fontSize: 10.5, color: '#cccccc' }}>
-                {selectedThumbIndices.size} thumb{selectedThumbIndices.size === 1 ? '' : 's'} selected
-              </span>
-              <button
-                className="ss-btn ss-btn-active"
-                style={{ justifyContent: 'center', fontSize: 11 }}
-                disabled={!canGroupSelectedThumbs}
-                onClick={() => {
-                  onGroupShot(selectedThumbArray);
-                  setSelectedThumbIndices(new Set());
-                }}
-              >
-                <Link2 size={11} /> Group Shot
-              </button>
-              {canUngroupSelectedThumbs && (
-                <button
-                  className="ss-btn"
-                  style={{ justifyContent: 'center', fontSize: 11 }}
-                  onClick={() => {
-                    onUngroupShot(selectedThumbArray);
-                    setSelectedThumbIndices(new Set());
-                  }}
-                >
-                  <Unlink2 size={11} /> Ungroup
-                </button>
-              )}
-              <button
-                className="ss-btn"
-                style={{ justifyContent: 'center', fontSize: 10.5 }}
-                onClick={() => setSelectedThumbIndices(new Set())}
-              >
-                <X size={11} /> Clear
-              </button>
-            </div>
-          )}
-
           {/* Contextual Right-Side Line Selection Controls */}
           {viewMode === 'formatted' && selectedLineIndices.size > 0 && (
             <div
@@ -1118,7 +1023,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
           <div
             style={{
               flex: '1 1 720px',
-              maxWidth: showThumbs ? 920 : 820,
+              maxWidth: 820,
               height: '100%',
               overflowY: 'auto',
               background: '#181818',
@@ -1558,7 +1463,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                   style={{
                     display: 'flex',
                     alignItems: 'stretch',
-                    gap: showThumbs ? 18 : 12,
+                    gap: 12,
                     paddingTop: blockTopPad,
                     paddingBottom: 2,
                     paddingLeft: 18,
@@ -1589,10 +1494,10 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                     transition: 'background 140ms ease, opacity 140ms ease',
                   }}
                 >
-                  {/* Left gutter: Panel # + Optional Stacked Thumbnails (only loaded for Working Section!) */}
+                  {/* Left gutter: Panel # indicator */}
                   <div
                     style={{
-                      width: showThumbs ? 116 : 36,
+                      width: 36,
                       flexShrink: 0,
                       display: 'flex',
                       flexDirection: 'column',
@@ -1601,115 +1506,36 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                       paddingTop: 2,
                     }}
                   >
-                    {showThumbs && inWorkingSection ? (
-                      block.allPanels.map((ap) => {
-                        const isCurrentThumb = ap.index === currentIndex;
-                        const isThumbSelected = selectedThumbIndices.has(ap.index);
-                        const shotNum = ap.panel.shotId
-                          ? shotNumberById.get(ap.panel.shotId)
-                          : undefined;
-                        return (
-                          <div
-                            key={ap.panel.id}
-                            onClick={(e) => handleThumbSelectClick(ap.index, e)}
-                            onDoubleClick={(e) => {
-                              e.stopPropagation();
-                              onJumpToPanel(ap.index);
-                              onClose();
-                            }}
-                            style={{
-                              width: 114,
-                              padding: shotNum !== undefined ? 4 : 0,
-                              borderRadius: 6,
-                              background: shotNum !== undefined ? '#808080' : 'transparent',
-                              cursor: 'pointer',
-                              transition: 'transform 100ms ease',
-                            }}
-                            title={`Panel #${ap.index + 1}${shotNum !== undefined ? ` · SH${String(shotNum).padStart(2, '0')}` : ''} — Click to select (Shift+Click range to Group Shot), Double-click to draw`}
-                          >
-                            <div
-                              style={{
-                                width: '100%',
-                                background: '#0e0e0e',
-                                borderRadius: 4,
-                                overflow: 'hidden',
-                                border: isThumbSelected
-                                  ? '2px solid #ffffff'
-                                  : isCurrentThumb
-                                  ? '2px solid #fde047'
-                                  : ap.panel.elements.length > 0
-                                  ? '1px solid rgba(255,255,255,0.22)'
-                                  : '1px solid rgba(255,255,255,0.08)',
-                                boxShadow: isCurrentThumb
-                                  ? '0 0 0 2px rgba(253, 224, 71, 0.28)'
-                                  : isThumbSelected
-                                  ? '0 0 0 2px rgba(255, 255, 255, 0.25)'
-                                  : 'none',
-                              }}
-                            >
-                              <PanelThumbnail
-                                elements={ap.panel.elements}
-                                backgroundElements={ap.panel.backgroundElements}
-                                aspectRatio={aspectRatio}
-                                width={180}
-                              />
-                              <div
-                                style={{
-                                  fontSize: 8.5,
-                                  color: isCurrentThumb ? '#fde047' : '#a3a3a3',
-                                  fontWeight: isCurrentThumb ? 700 : 400,
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'space-between',
-                                  padding: '1px 4px',
-                                  background: isCurrentThumb ? '#262626' : '#141414',
-                                }}
-                              >
-                                <span>
-                                  {shotNum !== undefined
-                                    ? `SH${String(shotNum).padStart(2, '0')}`
-                                    : isCurrentThumb
-                                    ? '●'
-                                    : ''}
-                                </span>
-                                <span>#{ap.index + 1}</span>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })
-                    ) : (
+                    <span
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        onJumpToPanel(idx);
+                        onClose();
+                      }}
+                      style={{
+                        fontSize: 9.5,
+                        color: hasAnyDrawing ? '#cccccc' : '#666666',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 3,
+                        cursor: 'pointer',
+                        userSelect: 'none',
+                        padding: '1px 3px',
+                        borderRadius: 4,
+                      }}
+                      title={`Panel #${idx + 1} — double-click to open in Drawing Mode`}
+                    >
                       <span
-                        onDoubleClick={(e) => {
-                          e.stopPropagation();
-                          onJumpToPanel(idx);
-                          onClose();
-                        }}
                         style={{
-                          fontSize: 9.5,
-                          color: hasAnyDrawing ? '#cccccc' : '#666666',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 3,
-                          cursor: 'pointer',
-                          userSelect: 'none',
-                          padding: '1px 3px',
-                          borderRadius: 4,
+                          width: 5,
+                          height: 5,
+                          borderRadius: '50%',
+                          background: hasAnyDrawing ? '#4ade80' : 'transparent',
+                          border: hasAnyDrawing ? 'none' : '1px solid #555555',
                         }}
-                        title={`Panel #${idx + 1} — double-click to open in Drawing Mode`}
-                      >
-                        <span
-                          style={{
-                            width: 5,
-                            height: 5,
-                            borderRadius: '50%',
-                            background: hasAnyDrawing ? '#4ade80' : 'transparent',
-                            border: hasAnyDrawing ? 'none' : '1px solid #555555',
-                          }}
-                        />
-                        {idx + 1}
-                      </span>
-                    )}
+                      />
+                      {idx + 1}
+                    </span>
                   </div>
 
                   {/* Right column: Authentic Final Draft 6.0" Courier Page Margins */}

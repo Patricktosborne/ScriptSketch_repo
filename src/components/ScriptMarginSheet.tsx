@@ -110,16 +110,16 @@ const MarginThumbCard = React.memo<{
   onSelect,
   onOpenFullDraw,
 }) => {
-  const strokeBoost = thumbWidth < 190 ? 1.4 : thumbWidth < 240 ? 0.8 : 0;
+  const strokeBoost = thumbWidth < 130 ? 2.2 : thumbWidth < 180 ? 1.4 : thumbWidth < 240 ? 0.8 : 0;
 
   return (
     <div
       data-margin-panel-index={index}
       style={{
-        width: thumbWidth,
-        flexShrink: 0,
-        padding: shotNum !== undefined ? 4 : 0,
-        borderRadius: 6,
+        width: '100%',
+        minWidth: 0,
+        padding: shotNum !== undefined ? 3 : 0,
+        borderRadius: 5,
         background: shotNum !== undefined ? '#6e6e6e' : 'transparent',
         boxSizing: 'border-box',
       }}
@@ -128,7 +128,7 @@ const MarginThumbCard = React.memo<{
         style={{
           width: '100%',
           background: '#111111',
-          borderRadius: 5,
+          borderRadius: 4,
           overflow: 'hidden',
           border: isHighlighted
             ? '2px solid #fde047'
@@ -136,12 +136,12 @@ const MarginThumbCard = React.memo<{
             ? '1px solid rgba(255,255,255,0.24)'
             : '1px solid rgba(255,255,255,0.11)',
           boxShadow: isHighlighted
-            ? '0 0 0 2px rgba(253, 224, 71, 0.28), 0 4px 12px rgba(0,0,0,0.45)'
-            : '0 2px 6px rgba(0,0,0,0.32)',
+            ? '0 0 0 2px rgba(253, 224, 71, 0.28), 0 3px 8px rgba(0,0,0,0.45)'
+            : '0 1px 4px rgba(0,0,0,0.32)',
           transition: 'border-color 110ms ease, box-shadow 110ms ease',
         }}
       >
-        {/* Compact clickable header: click highlights panel + words on left, double-click opens full Draw Mode */}
+        {/* Ultra-compact clickable header so thumbs stay trim and don't stretch script spacing */}
         <div
           onPointerDown={(e) => {
             e.stopPropagation();
@@ -155,26 +155,27 @@ const MarginThumbCard = React.memo<{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: '2px 6px',
+            padding: '1px 4px',
             background: isHighlighted ? '#2b2818' : '#1b1b1b',
             borderBottom: '1px solid rgba(255,255,255,0.08)',
             cursor: 'pointer',
             userSelect: 'none',
-            fontSize: 9.5,
+            fontSize: 8.5,
+            lineHeight: 1.2,
             fontFamily: "'Courier New', Courier, monospace",
             color: isHighlighted ? '#fde047' : '#a8a8a8',
             fontWeight: isHighlighted ? 700 : 500,
           }}
           title="Click to highlight associated script words · Double-click to open in full Draw Mode"
         >
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <span>#{String(index + 1).padStart(3, '0')}</span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <span>#{index + 1}</span>
             {shotNum !== undefined && (
               <span
                 style={{
-                  fontSize: 8.5,
-                  padding: '0 4px',
-                  borderRadius: 3,
+                  fontSize: 7.5,
+                  padding: '0 3px',
+                  borderRadius: 2,
                   background: 'rgba(255,255,255,0.14)',
                   color: '#f0f0f0',
                   fontWeight: 700,
@@ -195,14 +196,14 @@ const MarginThumbCard = React.memo<{
               background: 'transparent',
               border: 'none',
               color: 'inherit',
-              padding: 1,
+              padding: 0,
               cursor: 'pointer',
               display: 'inline-flex',
-              opacity: isHighlighted ? 0.95 : 0.5,
+              opacity: isHighlighted ? 0.95 : 0.45,
             }}
             title="Open panel in full Draw Mode"
           >
-            <Maximize2 size={10} />
+            <Maximize2 size={9} />
           </button>
         </div>
 
@@ -223,7 +224,7 @@ const MarginThumbCard = React.memo<{
             sketchLayerEnabled={sketchLayerEnabled}
             sketchLayerOpacity={sketchLayerOpacity}
             aspectRatio={aspectRatio}
-            width={Math.min(480, Math.round(thumbWidth * 1.8))}
+            width={Math.max(200, Math.min(420, Math.round(thumbWidth * 2)))}
             canvasBgColor={canvasBgColor}
             strokeBoost={strokeBoost}
           />
@@ -325,8 +326,9 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   onExitSheetMode,
   onClose,
 }) => {
-  const [thumbWidth, setThumbWidth] = useState<number>(216);
+  const [thumbCols, setThumbCols] = useState<number>(5);
   const [entered, setEntered] = useState<boolean>(false);
+  const approxThumbWidth = Math.round(620 / Math.max(3, thumbCols));
   const scrollRef = useRef<HTMLDivElement>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const thumbWrapRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -445,7 +447,10 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     }
 
     const frame = getFrameBounds(aspectRatio);
-    const approxScale = thumbWidth / frame.width;
+    const sampleThumb = thumbWrapRefs.current.values().next().value as HTMLDivElement | undefined;
+    const approxScale = sampleThumb
+      ? sampleThumb.getBoundingClientRect().width / frame.width
+      : approxThumbWidth / frame.width;
 
     if (activeDrawTool === 'pen' || activeDrawTool === 'charcoal') {
       const previewStroke: VectorStroke = {
@@ -478,7 +483,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     ctx.restore();
   }, [
     aspectRatio,
-    thumbWidth,
+    approxThumbWidth,
     activeDrawTool,
     color,
     fillOpacity,
@@ -912,15 +917,15 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
             marginLeft: 4,
           }}
         >
-          <span>Thumb Size</span>
+          <span>Cols: {thumbCols}</span>
           <input
             type="range"
-            min={140}
-            max={340}
-            step={8}
-            value={thumbWidth}
-            onChange={(e) => setThumbWidth(Number(e.target.value))}
-            style={{ width: 92 }}
+            min={3}
+            max={8}
+            step={1}
+            value={thumbCols}
+            onChange={(e) => setThumbCols(Number(e.target.value))}
+            style={{ width: 84 }}
           />
         </label>
 
@@ -1001,7 +1006,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
             );
 
             const blockTopPad =
-              bIdx === 0 ? 10 : block.scriptType === 'slugline' ? 24 : 12;
+              bIdx === 0 ? 8 : block.scriptType === 'slugline' ? 20 : 8;
 
             const renderSentencesWithWordHighlight = (isDialogue = false) =>
               block.sentences.map((sent, sIdx) => {
@@ -1099,17 +1104,17 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                     transition: 'background 120ms ease',
                   }}
                 >
-                  {/* LEFT SIDE: Slid-left authentic screenplay page column */}
+                  {/* LEFT SIDE: Slid-left authentic screenplay page column (preserves natural script flow) */}
                   <div
                     className="font-script"
                     style={{
-                      flex: '0 0 43%',
-                      maxWidth: 560,
-                      minWidth: 280,
+                      flex: '0 0 42%',
+                      maxWidth: 540,
+                      minWidth: 260,
                       paddingTop: blockTopPad,
-                      paddingBottom: 10,
-                      paddingLeft: 24,
-                      paddingRight: 20,
+                      paddingBottom: 4,
+                      paddingLeft: 20,
+                      paddingRight: 16,
                       boxSizing: 'border-box',
                       opacity: inWorkingSection || blockContainsHighlighted ? 1 : 0.68,
                       boxShadow: blockContainsHighlighted
@@ -1186,7 +1191,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                     )}
                   </div>
 
-                  {/* RIGHT SIDE: 11×17 Margin Thumbnails aligned beside their script lines (cross-panel drawable!) */}
+                  {/* RIGHT SIDE: 11×17 Margin Thumbnails aligned beside their script lines (at least 5 across by default!) */}
                   <div
                     onPointerDown={handleRightMarginPointerDown}
                     onPointerMove={handleRightMarginPointerMove}
@@ -1196,15 +1201,14 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                       flex: 1,
                       minWidth: 0,
                       borderLeft: '1px solid rgba(255,255,255,0.1)',
-                      paddingTop: Math.max(8, blockTopPad - 4),
-                      paddingBottom: 10,
-                      paddingLeft: 18,
-                      paddingRight: 18,
-                      display: 'flex',
-                      flexWrap: 'wrap',
-                      alignItems: 'flex-start',
-                      justifyContent: 'flex-start',
-                      gap: 10,
+                      paddingTop: Math.max(4, blockTopPad - 4),
+                      paddingBottom: 4,
+                      paddingLeft: 12,
+                      paddingRight: 12,
+                      display: 'grid',
+                      gridTemplateColumns: `repeat(${thumbCols}, minmax(0, 1fr))`,
+                      alignItems: 'start',
+                      gap: 6,
                       cursor: marginCursor,
                       touchAction: 'none',
                       userSelect: 'none',
@@ -1219,7 +1223,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                         shotNum={
                           ap.panel.shotId ? shotNumberById.get(ap.panel.shotId) : undefined
                         }
-                        thumbWidth={thumbWidth}
+                        thumbWidth={approxThumbWidth}
                         aspectRatio={aspectRatio}
                         canvasBgColor={canvasBgColor}
                         sketchLayerEnabled={sketchLayerEnabled}
