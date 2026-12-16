@@ -1,16 +1,19 @@
 import React, { useRef, useState } from 'react';
 import {
   DEFAULT_OPACITY_PRESSURE_CURVE,
+  DEFAULT_PRESSURE_CURVE,
   DEFAULT_SIZE_PRESSURE_CURVE,
   PressureCurve,
 } from '../types';
 
 interface PressureCurveEditorProps {
   enabled: boolean;
+  /** When true (Charcoal/Brush), show dual Opacity + Size curve tabs; when false (Pen), show single Size curve */
+  dualMode?: boolean;
   sizeCurve: PressureCurve;
-  opacityCurve: PressureCurve;
+  opacityCurve?: PressureCurve;
   onChangeSizeCurve: (next: PressureCurve) => void;
-  onChangeOpacityCurve: (next: PressureCurve) => void;
+  onChangeOpacityCurve?: (next: PressureCurve) => void;
 }
 
 const PRESETS: { id: string; label: string; curve: PressureCurve }[] = [
@@ -63,17 +66,20 @@ function isFlatCurve(c: PressureCurve): boolean {
 
 export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({
   enabled,
+  dualMode = false,
   sizeCurve,
-  opacityCurve,
+  opacityCurve = DEFAULT_OPACITY_PRESSURE_CURVE,
   onChangeSizeCurve,
   onChangeOpacityCurve,
 }) => {
   const svgRef = useRef<SVGSVGElement>(null);
-  const [activeTab, setActiveTab] = useState<'opacity' | 'size'>('opacity');
+  const [activeTab, setActiveTab] = useState<'opacity' | 'size'>(dualMode ? 'opacity' : 'size');
   const [draggingHandle, setDraggingHandle] = useState<'p1' | 'p2' | null>(null);
 
-  const curve = activeTab === 'size' ? sizeCurve : opacityCurve;
-  const onChangeCurve = activeTab === 'size' ? onChangeSizeCurve : onChangeOpacityCurve;
+  const effectiveTab: 'opacity' | 'size' = dualMode ? activeTab : 'size';
+  const curve = effectiveTab === 'size' ? sizeCurve : opacityCurve;
+  const onChangeCurve =
+    effectiveTab === 'size' ? onChangeSizeCurve : onChangeOpacityCurve || onChangeSizeCurve;
 
   const minOut = curve.minOutput ?? 0;
   const maxOut = curve.maxOutput ?? 1;
@@ -101,7 +107,7 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({
     const baseCurve = isFlatCurve(curve)
       ? {
           ...curve,
-          minOutput: activeTab === 'opacity' ? 0.12 : 0,
+          minOutput: effectiveTab === 'opacity' ? 0.12 : 0,
           maxOutput: 1,
         }
       : curve;
@@ -174,11 +180,12 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({
           color: '#e5e5e5',
         }}
       >
-        <span>Pressure Curves</span>
+        <span>{dualMode ? 'Brush Pressure' : 'Pen Pressure Curve'}</span>
         <span style={{ fontSize: 9.5, color: '#38bdf8' }}>ON</span>
       </div>
 
-      {/* Dual Curve Tabs: Opacity | Size */}
+      {/* Dual Curve Tabs (Brush/Charcoal only): Opacity | Size */}
+      {dualMode && (
       <div
         style={{
           display: 'grid',
@@ -192,7 +199,7 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({
       >
         <button
           type="button"
-          className={`ss-btn ${activeTab === 'opacity' ? 'ss-btn-active' : ''}`}
+          className={`ss-btn ${effectiveTab === 'opacity' ? 'ss-btn-active' : ''}`}
           onClick={() => setActiveTab('opacity')}
           style={{
             justifyContent: 'center',
@@ -208,7 +215,7 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({
         </button>
         <button
           type="button"
-          className={`ss-btn ${activeTab === 'size' ? 'ss-btn-active' : ''}`}
+          className={`ss-btn ${effectiveTab === 'size' ? 'ss-btn-active' : ''}`}
           onClick={() => setActiveTab('size')}
           style={{
             justifyContent: 'center',
@@ -223,6 +230,7 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({
           </span>
         </button>
       </div>
+      )}
 
       {/* Interactive 2D Pressure Curve Graph */}
       <svg
@@ -338,7 +346,7 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({
             disabled={!enabled}
             onClick={() => {
               if (p.id === 'flat') {
-                const flatVal = activeTab === 'opacity' ? 1 : 0.5;
+                const flatVal = effectiveTab === 'opacity' ? 1 : 0.5;
                 onChangeCurve({
                   x1: 0.33,
                   y1: 0.5,
@@ -352,7 +360,7 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({
               const wasFlat = isFlatCurve(curve);
               onChangeCurve({
                 ...p.curve,
-                minOutput: wasFlat ? (activeTab === 'opacity' ? 0.12 : 0) : minOut,
+                minOutput: wasFlat ? (effectiveTab === 'opacity' ? 0.12 : 0) : minOut,
                 maxOutput: wasFlat ? 1 : maxOut,
               });
             }}
@@ -426,13 +434,15 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({
         style={{ justifyContent: 'center', fontSize: 10.5, padding: '3px 6px' }}
         onClick={() =>
           onChangeCurve(
-            activeTab === 'size'
+            !dualMode
+              ? { ...DEFAULT_PRESSURE_CURVE }
+              : effectiveTab === 'size'
               ? { ...DEFAULT_SIZE_PRESSURE_CURVE }
               : { ...DEFAULT_OPACITY_PRESSURE_CURVE }
           )
         }
       >
-        Reset {activeTab === 'size' ? 'Size' : 'Opacity'} Curve
+        Reset {dualMode ? (effectiveTab === 'size' ? 'Size' : 'Opacity') : ''} Curve
       </button>
     </div>
   );

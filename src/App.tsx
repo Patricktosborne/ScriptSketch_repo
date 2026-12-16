@@ -463,9 +463,33 @@ export const App: React.FC = () => {
       // ignore
     }
   }, []);
+  // Pen pressure curve (classic linear size response, unchanged!)
   const [pressureCurve, setPressureCurveState] = useState<PressureCurve>(() => {
     try {
-      const raw = localStorage.getItem('scriptsketch_size_pressure_curve_v2');
+      const raw = localStorage.getItem('scriptsketch_pressure_curve_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as PressureCurve;
+        if (typeof parsed.x1 === 'number' && typeof parsed.y1 === 'number') {
+          return { ...DEFAULT_PRESSURE_CURVE, ...parsed };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return { ...DEFAULT_PRESSURE_CURVE };
+  });
+  const setPressureCurve = useCallback((next: PressureCurve) => {
+    setPressureCurveState(next);
+    try {
+      localStorage.setItem('scriptsketch_pressure_curve_v1', JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }, []);
+  // Brush (Charcoal) dual pressure curves: Size defaults flat (constant), Opacity defaults responsive
+  const [charcoalSizeCurve, setCharcoalSizeCurveState] = useState<PressureCurve>(() => {
+    try {
+      const raw = localStorage.getItem('scriptsketch_charcoal_size_curve_v1');
       if (raw) {
         const parsed = JSON.parse(raw) as PressureCurve;
         if (typeof parsed.x1 === 'number' && typeof parsed.y1 === 'number') {
@@ -477,17 +501,17 @@ export const App: React.FC = () => {
     }
     return { ...DEFAULT_SIZE_PRESSURE_CURVE };
   });
-  const setPressureCurve = useCallback((next: PressureCurve) => {
-    setPressureCurveState(next);
+  const setCharcoalSizeCurve = useCallback((next: PressureCurve) => {
+    setCharcoalSizeCurveState(next);
     try {
-      localStorage.setItem('scriptsketch_size_pressure_curve_v2', JSON.stringify(next));
+      localStorage.setItem('scriptsketch_charcoal_size_curve_v1', JSON.stringify(next));
     } catch {
       // ignore
     }
   }, []);
   const [opacityPressureCurve, setOpacityPressureCurveState] = useState<PressureCurve>(() => {
     try {
-      const raw = localStorage.getItem('scriptsketch_opacity_pressure_curve_v1');
+      const raw = localStorage.getItem('scriptsketch_charcoal_opacity_curve_v1');
       if (raw) {
         const parsed = JSON.parse(raw) as PressureCurve;
         if (typeof parsed.x1 === 'number' && typeof parsed.y1 === 'number') {
@@ -502,7 +526,7 @@ export const App: React.FC = () => {
   const setOpacityPressureCurve = useCallback((next: PressureCurve) => {
     setOpacityPressureCurveState(next);
     try {
-      localStorage.setItem('scriptsketch_opacity_pressure_curve_v1', JSON.stringify(next));
+      localStorage.setItem('scriptsketch_charcoal_opacity_curve_v1', JSON.stringify(next));
     } catch {
       // ignore
     }
@@ -3849,8 +3873,8 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
               smoothing={smoothing}
               fillOpacity={fillOpacity}
               pressureEnabled={pressureEnabled}
-              pressureCurve={pressureCurve}
-              opacityPressureCurve={opacityPressureCurve}
+              pressureCurve={tool === 'charcoal' ? charcoalSizeCurve : pressureCurve}
+              opacityPressureCurve={tool === 'charcoal' ? opacityPressureCurve : undefined}
               onionSkin={onionSkin}
               selectedIds={selectedIds}
               onSelectedIdsChange={setSelectedIds}
@@ -4607,10 +4631,12 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             </button>
             {showPressurePopover && pressureEnabled && (
               <PressureCurveEditor
+                key={tool === 'charcoal' ? 'charcoal' : 'pen'}
                 enabled={pressureEnabled}
-                sizeCurve={pressureCurve}
+                dualMode={tool === 'charcoal'}
+                sizeCurve={tool === 'charcoal' ? charcoalSizeCurve : pressureCurve}
                 opacityCurve={opacityPressureCurve}
-                onChangeSizeCurve={setPressureCurve}
+                onChangeSizeCurve={tool === 'charcoal' ? setCharcoalSizeCurve : setPressureCurve}
                 onChangeOpacityCurve={setOpacityPressureCurve}
               />
             )}
@@ -6474,8 +6500,8 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           smoothing={smoothing}
           fillOpacity={fillOpacity}
           pressureEnabled={pressureEnabled}
-          pressureCurve={pressureCurve}
-          opacityPressureCurve={opacityPressureCurve}
+          pressureCurve={tool === 'charcoal' ? charcoalSizeCurve : pressureCurve}
+          opacityPressureCurve={tool === 'charcoal' ? opacityPressureCurve : undefined}
           gradientEndColor={gradientEndColor}
           onBatchUpdatePanels={(updates) => {
             const updateMap = new Map(updates.map((u) => [u.panelId, u.elements]));

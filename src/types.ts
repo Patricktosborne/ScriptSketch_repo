@@ -332,7 +332,17 @@ export interface PressureCurve {
   maxOutput?: number;
 }
 
-/** Default Size Pressure Curve: flat (50% -> 50% = constant base brush size, unaffected by pressure) */
+/** Default Pen Pressure Curve: classic linear size response (0% -> 100%) */
+export const DEFAULT_PRESSURE_CURVE: PressureCurve = {
+  x1: 0.33,
+  y1: 0.33,
+  x2: 0.67,
+  y2: 0.67,
+  minOutput: 0,
+  maxOutput: 1,
+};
+
+/** Default Brush/Charcoal Size Pressure Curve: flat (50% -> 50% = constant base brush size) */
 export const DEFAULT_SIZE_PRESSURE_CURVE: PressureCurve = {
   x1: 0.33,
   y1: 0.5,
@@ -342,7 +352,7 @@ export const DEFAULT_SIZE_PRESSURE_CURVE: PressureCurve = {
   maxOutput: 0.5,
 };
 
-/** Default Opacity Pressure Curve: smooth linear response from light (12%) to full (100%) opacity */
+/** Default Brush/Charcoal Opacity Pressure Curve: smooth linear response from light (12%) to full (100%) opacity */
 export const DEFAULT_OPACITY_PRESSURE_CURVE: PressureCurve = {
   x1: 0.33,
   y1: 0.33,
@@ -351,8 +361,6 @@ export const DEFAULT_OPACITY_PRESSURE_CURVE: PressureCurve = {
   minOutput: 0.12,
   maxOutput: 1,
 };
-
-export const DEFAULT_PRESSURE_CURVE: PressureCurve = DEFAULT_SIZE_PRESSURE_CURVE;
 
 /**
  * Evaluate a cubic Bézier pressure response curve from (0,0) -> (x1,y1) -> (x2,y2) -> (1,1)

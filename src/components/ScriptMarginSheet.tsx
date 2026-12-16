@@ -303,7 +303,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   fillOpacity,
   pressureEnabled,
   pressureCurve = DEFAULT_PRESSURE_CURVE,
-  opacityPressureCurve = DEFAULT_OPACITY_PRESSURE_CURVE,
+  opacityPressureCurve,
   gradientEndColor = null,
   onBatchUpdatePanels,
   onSelectPanel,
@@ -1742,7 +1742,10 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
 
     const rawP = e.pointerType === 'pen' ? Math.max(0.05, Math.min(1, e.pressure || 0.5)) : 0.65;
     const mappedP = pressureEnabled ? evaluatePressureCurve(rawP, pressureCurve) : 0.5;
-    const mappedOp = pressureEnabled ? evaluatePressureCurve(rawP, opacityPressureCurve) : undefined;
+    const mappedOp =
+      pressureEnabled && opacityPressureCurve
+        ? evaluatePressureCurve(rawP, opacityPressureCurve)
+        : undefined;
     activeScreenPointsRef.current = [
       {
         clientX: e.clientX,
@@ -1888,9 +1891,10 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         const rawP =
           ev.pointerType === 'pen' ? Math.max(0.05, Math.min(1, ev.pressure || 0.5)) : 0.65;
         const mappedP = pressureEnabled ? evaluatePressureCurve(rawP, pressureCurve) : 0.5;
-        const mappedOp = pressureEnabled
-          ? evaluatePressureCurve(rawP, opacityPressureCurve)
-          : undefined;
+        const mappedOp =
+          pressureEnabled && opacityPressureCurve
+            ? evaluatePressureCurve(rawP, opacityPressureCurve)
+            : undefined;
         pts.push({
           clientX: ev.clientX,
           clientY: ev.clientY,
