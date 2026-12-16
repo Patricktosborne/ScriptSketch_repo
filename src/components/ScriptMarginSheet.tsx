@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
-import { Code2, FileText, Link2, Redo2, RotateCcw, Undo2, Unlink2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { Code2, CopyPlus, FileText, Link2, Plus, Redo2, RotateCcw, Undo2, Unlink2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   DEFAULT_CANVAS_BG,
   DEFAULT_PRESSURE_CURVE,
@@ -82,6 +82,8 @@ interface ScriptMarginSheetProps {
   onBatchUpdatePanels: (updates: { panelId: string; elements: VectorElement[] }[]) => void;
   onSelectPanel: (index: number) => void;
   onJumpToPanel: (index: number) => void;
+  onAddPanel?: (mode?: 'same-line' | 'blank') => void;
+  onDuplicatePanels?: (panelIndices: number[]) => void;
   onGroupShot: (panelIndices: number[]) => void;
   onUngroupShot: (panelIndices: number[]) => void;
   onUndo: () => void;
@@ -258,6 +260,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   onBatchUpdatePanels,
   onSelectPanel,
   onJumpToPanel,
+  onAddPanel,
+  onDuplicatePanels,
   onGroupShot,
   onUngroupShot,
   onUndo,
@@ -1428,6 +1432,46 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         >
           <Redo2 size={12} />
         </button>
+
+        {onAddPanel && (
+          <>
+            <div style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.12)' }} />
+            <button
+              type="button"
+              className="ss-btn"
+              style={{ padding: '2px 8px', fontSize: 10.5 }}
+              onClick={() => onAddPanel('same-line')}
+              title="Add a new panel on the same script line (auto-splits highlighted words)"
+            >
+              <Plus size={12} /> Panel
+            </button>
+            <button
+              type="button"
+              className="ss-btn"
+              style={{ padding: '2px 7px', fontSize: 10.5, color: '#bdbdbd' }}
+              onClick={() => onAddPanel('blank')}
+              title="Add a blank panel after the active panel"
+            >
+              + Blank
+            </button>
+            {onDuplicatePanels && (
+              <button
+                type="button"
+                className="ss-btn"
+                style={{ padding: '2px 7px', fontSize: 10.5 }}
+                onClick={() => {
+                  const targets =
+                    selectedIndicesArray.length > 0 ? selectedIndicesArray : [currentIndex];
+                  onDuplicatePanels(targets);
+                  setSelectedIndices(new Set());
+                }}
+                title="Duplicate active or selected panel(s)"
+              >
+                <CopyPlus size={11} /> Dup
+              </button>
+            )}
+          </>
+        )}
 
         <div style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.12)' }} />
 

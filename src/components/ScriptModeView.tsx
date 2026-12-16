@@ -94,6 +94,8 @@ interface ScriptModeViewProps {
   gradientEndColor?: string | null;
   onBatchUpdatePanels?: (updates: { panelId: string; elements: VectorElement[] }[]) => void;
   onSelectPanel?: (index: number) => void;
+  onAddPanel?: (mode?: 'same-line' | 'blank') => void;
+  onDuplicatePanels?: (panelIndices: number[]) => void;
   onUndo?: () => void;
   onRedo?: () => void;
   canUndo?: boolean;
@@ -166,6 +168,8 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   gradientEndColor = null,
   onBatchUpdatePanels,
   onSelectPanel,
+  onAddPanel,
+  onDuplicatePanels,
   onUndo,
   onRedo,
   canUndo = false,
@@ -651,6 +655,8 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
           onBatchUpdatePanels={onBatchUpdatePanels}
           onSelectPanel={onSelectPanel || onJumpToPanel}
           onJumpToPanel={onJumpToPanel}
+          onAddPanel={onAddPanel}
+          onDuplicatePanels={onDuplicatePanels}
           onGroupShot={onGroupShot}
           onUngroupShot={onUngroupShot}
           onUndo={onUndo || (() => {})}

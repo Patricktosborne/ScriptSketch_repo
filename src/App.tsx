@@ -6190,6 +6190,8 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             });
           }}
           onSelectPanel={(idx) => goToPanel(idx)}
+          onAddPanel={handleAddPanelAfter}
+          onDuplicatePanels={handleDuplicatePanels}
           onUndo={handleUndo}
           onRedo={handleRedo}
           canUndo={undoStack.length > 0}
