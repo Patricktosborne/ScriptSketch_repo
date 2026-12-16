@@ -6152,6 +6152,37 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           onSelectPanel={(idx) => goToPanel(idx)}
           onAddPanel={handleAddPanelAfter}
           onDuplicatePanels={handleDuplicatePanels}
+          onCopyVectors={(els) => {
+            if (els.length === 0) return;
+            setClipboard(cloneVectorElements(els, uuidv4, 0, 0));
+            showToast(`Copied ${els.length} vector element(s)`);
+          }}
+          onPasteToPanel={(panelId) => {
+            if (clipboard.length === 0) return;
+            const cloned = cloneVectorElements(clipboard, uuidv4, 16, 16);
+            const targetLayer =
+              activeDrawLayer === 'sketch' && !project.sketchModeEnabled
+                ? 'character'
+                : activeDrawLayer;
+            setProject((proj) => {
+              pushUndoSnapshot(proj.panels);
+              return {
+                ...proj,
+                panels: proj.panels.map((p) => {
+                  if (p.id !== panelId) return p;
+                  if (targetLayer === 'background') {
+                    return { ...p, backgroundElements: [...(p.backgroundElements || []), ...cloned] };
+                  }
+                  if (targetLayer === 'sketch') {
+                    return { ...p, sketchElements: [...(p.sketchElements || []), ...cloned] };
+                  }
+                  return { ...p, elements: [...p.elements, ...cloned] };
+                }),
+              };
+            });
+            showToast(`Pasted ${cloned.length} vector element(s)`);
+          }}
+          hasClipboard={clipboard.length > 0}
           onUndo={handleUndo}
           onRedo={handleRedo}
           canUndo={undoStack.length > 0}

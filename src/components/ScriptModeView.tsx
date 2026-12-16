@@ -96,6 +96,9 @@ interface ScriptModeViewProps {
   onSelectPanel?: (index: number) => void;
   onAddPanel?: (mode?: 'same-line' | 'blank') => void;
   onDuplicatePanels?: (panelIndices: number[]) => void;
+  onCopyVectors?: (elements: VectorElement[]) => void;
+  onPasteToPanel?: (panelId: string) => void;
+  hasClipboard?: boolean;
   onUndo?: () => void;
   onRedo?: () => void;
   canUndo?: boolean;
@@ -170,6 +173,9 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   onSelectPanel,
   onAddPanel,
   onDuplicatePanels,
+  onCopyVectors,
+  onPasteToPanel,
+  hasClipboard = false,
   onUndo,
   onRedo,
   canUndo = false,
@@ -657,6 +663,9 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
           onJumpToPanel={onJumpToPanel}
           onAddPanel={onAddPanel}
           onDuplicatePanels={onDuplicatePanels}
+          onCopyVectors={onCopyVectors}
+          onPasteToPanel={onPasteToPanel}
+          hasClipboard={hasClipboard}
           onGroupShot={onGroupShot}
           onUngroupShot={onUngroupShot}
           onUndo={onUndo || (() => {})}
