@@ -688,7 +688,7 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
     <div
       style={{
         position: 'fixed',
-        top: 52,
+        top: 'var(--ss-topbar-h)',
         left: 0,
         right: 0,
         bottom: 0,

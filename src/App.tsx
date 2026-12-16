@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import {
   Archive,
@@ -86,7 +86,6 @@ import {
   makeNormalizedKey,
   parseScreenplay,
 } from './parsers/screenplayParser';
-import { extractScreenplayFromPdfBytes } from './parsers/pdfScreenplayExtractor';
 import { mergeRevisedScript } from './parsers/scriptDiff';
 import {
   applyScriptComparePlan,
@@ -94,44 +93,73 @@ import {
   ReconciliationOverrides,
   ScriptComparePlan,
 } from './parsers/scriptCompare';
-import { ScriptCompareModal } from './components/ScriptCompareModal';
 import { cloneVectorElements, optimizeProjectVectors } from './drawing/vectorRenderer';
-import { exportMiyazakiPdf } from './exporters/miyazakiPdfExporter';
 import {
   DEFAULT_EDIT_EXPORT_OPTIONS,
   EditTimelineExportOptions,
-  exportEditTimeline,
 } from './exporters/editTimelineExporter';
 import {
   DEFAULT_IMAGE_SEQ_OPTIONS,
-  exportImageSequence,
   ImageSequenceExportOptions,
 } from './exporters/imageSequenceExporter';
 import { VectorCanvas } from './components/VectorCanvas';
-import { TopDownStageView } from './components/TopDownStageView';
 import { ColorSamplerBox } from './components/ColorSamplerBox';
 import { PressureCurveEditor } from './components/PressureCurveEditor';
 import { ScratchPad, ScratchPadRect } from './components/ScratchPad';
-import { GridView } from './components/GridView';
 import { NumericField } from './components/NumericField';
 import { FlipCarousel } from './components/FlipCarousel';
-import { OutlineView } from './components/OutlineView';
 import { computeSceneSpans, ScriptModeView, WorkingSectionRange } from './components/ScriptModeView';
-import { PitchModeView } from './components/PitchModeView';
 import { ProgressWidget, SceneTimeSlice } from './components/ProgressWidget';
 import { NotesWidget } from './components/NotesWidget';
-import { ScrapBinModal } from './components/ScrapBinModal';
-import { RecycleBinModal } from './components/RecycleBinModal';
-import { PdfExportModal } from './components/PdfExportModal';
-import { ImageSequenceExportModal } from './components/ImageSequenceExportModal';
-import { EditExportModal } from './components/EditExportModal';
-import { MovieExportModal } from './components/MovieExportModal';
-import { ScriptAlignedPdfModal } from './components/ScriptAlignedPdfModal';
-import {
-  MergeProjectModal,
+import type {
   ProjectMergeStrategy,
   SequenceMergeItem,
 } from './components/MergeProjectModal';
+
+// Lazy-load secondary modes & heavy export modals so the app opens straight into the Splash/Loading screen fast (especially on iPad!)
+const TopDownStageView = lazy(() =>
+  import('./components/TopDownStageView').then((m) => ({ default: m.TopDownStageView }))
+);
+const GridView = lazy(() =>
+  import('./components/GridView').then((m) => ({ default: m.GridView }))
+);
+const OutlineView = lazy(() =>
+  import('./components/OutlineView').then((m) => ({ default: m.OutlineView }))
+);
+const PitchModeView = lazy(() =>
+  import('./components/PitchModeView').then((m) => ({ default: m.PitchModeView }))
+);
+const ScriptCompareModal = lazy(() =>
+  import('./components/ScriptCompareModal').then((m) => ({ default: m.ScriptCompareModal }))
+);
+const ScrapBinModal = lazy(() =>
+  import('./components/ScrapBinModal').then((m) => ({ default: m.ScrapBinModal }))
+);
+const RecycleBinModal = lazy(() =>
+  import('./components/RecycleBinModal').then((m) => ({ default: m.RecycleBinModal }))
+);
+const PdfExportModal = lazy(() =>
+  import('./components/PdfExportModal').then((m) => ({ default: m.PdfExportModal }))
+);
+const ImageSequenceExportModal = lazy(() =>
+  import('./components/ImageSequenceExportModal').then((m) => ({
+    default: m.ImageSequenceExportModal,
+  }))
+);
+const EditExportModal = lazy(() =>
+  import('./components/EditExportModal').then((m) => ({ default: m.EditExportModal }))
+);
+const MovieExportModal = lazy(() =>
+  import('./components/MovieExportModal').then((m) => ({ default: m.MovieExportModal }))
+);
+const ScriptAlignedPdfModal = lazy(() =>
+  import('./components/ScriptAlignedPdfModal').then((m) => ({
+    default: m.ScriptAlignedPdfModal,
+  }))
+);
+const MergeProjectModal = lazy(() =>
+  import('./components/MergeProjectModal').then((m) => ({ default: m.MergeProjectModal }))
+);
 import {
   CloudStorageConfig,
   CollabSessionConfig,
@@ -3029,6 +3057,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         showToast(`Parsing screenplay PDF "${file.name}"...`);
         const buf = await file.arrayBuffer();
         setCachedOriginalPdf({ bytes: new Uint8Array(buf.slice(0)), fileName: file.name });
+        const { extractScreenplayFromPdfBytes } = await import('./parsers/pdfScreenplayExtractor');
         const extracted = await extractScreenplayFromPdfBytes(buf, (p, total) => {
           showToast(`Parsing "${file.name}" (page ${p} / ${total})...`);
         });
@@ -3055,6 +3084,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           const bytes = new Uint8Array(bin.length);
           for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
           setCachedOriginalPdf({ bytes: new Uint8Array(bytes), fileName: res.fileName });
+          const { extractScreenplayFromPdfBytes } = await import('./parsers/pdfScreenplayExtractor');
           const extracted = await extractScreenplayFromPdfBytes(bytes, (p, total) => {
             showToast(`Parsing "${res.fileName}" (page ${p} / ${total})...`);
           });
@@ -3076,6 +3106,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
     setShowPdfModal(false);
     setPdfOptions(opts);
     showToast('Rendering Miyazaki Storyboard PDF...');
+    const { exportMiyazakiPdf } = await import('./exporters/miyazakiPdfExporter');
     const res = await exportMiyazakiPdf(project, opts);
     if (res?.filePath) showToast(`Exported PDF: ${res.filePath.split(/[\\/]/).pop()}`);
     else if (res?.downloaded) showToast('Exported Miyazaki Storyboard PDF');
@@ -3085,6 +3116,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
     setShowImageSeqModal(false);
     setImageSeqOptions(opts);
     showToast(`Exporting ${project.panels.length} PNG frames...`);
+    const { exportImageSequence } = await import('./exporters/imageSequenceExporter');
     const res = await exportImageSequence(project, opts);
     if (res?.exportDir) {
       showToast(`Exported ${res.count} PNGs to: ${res.exportDir.split(/[\\/]/).pop()}`);
@@ -3097,6 +3129,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
     setShowEditExportModal(false);
     setEditExportOptions(opts);
     showToast('Exporting edit timeline (.otio / .xml) & frames...');
+    const { exportEditTimeline } = await import('./exporters/editTimelineExporter');
     const res = await exportEditTimeline(project, opts);
     if (res?.exportDir) {
       showToast(`Exported edit to: ${res.exportDir.split(/[\\/]/).pop()}`);
@@ -3458,6 +3491,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             !showPitchMode && (
               <>
                 <div style={{ width: topDownWidth, height: '100%', flexShrink: 0 }}>
+                  <Suspense fallback={null}>
                   <TopDownStageView
                     sceneId={currentSceneContext.sceneId}
                     sceneLabel={currentSceneContext.label}
@@ -3499,6 +3533,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                     }}
                     onClose={() => setShowTopDownStage(false)}
                   />
+                  </Suspense>
                 </div>
                 {/* Draggable split-screen barrier between Top-Down Map & Drawing Canvas */}
                 <div
@@ -3762,7 +3797,13 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
       {sparseMode && !showGridView && (
         <button
           className="ss-panel-bar ss-btn"
-          style={{ position: 'fixed', top: 13, right: 110, zIndex: 35, borderRadius: 8 }}
+          style={{
+            position: 'fixed',
+            top: 'calc(13px + var(--ss-safe-top))',
+            right: 110,
+            zIndex: 35,
+            borderRadius: 8,
+          }}
           onClick={() => setSparseMode(false)}
           title="Show Interface (Tab)"
         >
@@ -3779,14 +3820,15 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             top: 0,
             left: 0,
             right: 0,
-            height: 52,
+            height: 'var(--ss-topbar-h)',
             zIndex: 52,
             borderRadius: 0,
             borderTop: 'none',
             borderLeft: 'none',
             borderRight: 'none',
             borderBottom: '1px solid rgba(255,255,255,0.09)',
-            padding: '5px 12px 5px 12px',
+            padding:
+              'calc(5px + var(--ss-safe-top)) calc(12px + var(--ss-safe-right)) 5px calc(12px + var(--ss-safe-left))',
             display: 'flex',
             alignItems: 'center',
             gap: 6,
@@ -5243,7 +5285,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             className="ss-panel-bar"
             style={{
               position: 'fixed',
-              top: 62,
+              top: 'calc(62px + var(--ss-safe-top))',
               left: '50%',
               transform: 'translateX(-50%)',
               zIndex: 49,
@@ -5286,7 +5328,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             className="ss-panel-bar"
             style={{
               position: 'fixed',
-              top: 62,
+              top: 'calc(62px + var(--ss-safe-top))',
               left: '50%',
               transform: 'translateX(-50%)',
               zIndex: 48,
@@ -6001,6 +6043,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         />
       )}
 
+      <Suspense fallback={null}>
       {/* MULTI-FRAME GRID VIEW */}
       {showGridView && (
         <GridView
@@ -6541,6 +6584,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           onClose={() => setShowScriptAlignedPdfModal(false)}
         />
       )}
+      </Suspense>
 
       {/* 10-MINUTE SAVE REMINDER BANNER */}
       {showSaveReminder && !showSplash && (
@@ -6548,7 +6592,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           className="ss-panel-bar"
           style={{
             position: 'fixed',
-            top: sparseMode ? 14 : 60,
+            top: `calc(${sparseMode ? 14 : 60}px + var(--ss-safe-top))`,
             left: '50%',
             transform: 'translateX(-50%)',
             zIndex: 68,

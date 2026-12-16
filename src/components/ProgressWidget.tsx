@@ -132,7 +132,7 @@ export const ProgressWidget: React.FC<ProgressWidgetProps> = ({
       onMouseLeave={() => setHovered(false)}
       style={{
         position: 'fixed',
-        top: topOffset,
+        top: `calc(${topOffset}px + var(--ss-safe-top))`,
         right: rightOffset,
         zIndex: isExpanded ? 120 : 48,
         display: 'flex',

@@ -93,7 +93,7 @@ export const NotesWidget: React.FC<NotesWidgetProps> = ({
       ref={wrapRef}
       style={{
         position: 'fixed',
-        top: topOffset,
+        top: `calc(${topOffset}px + var(--ss-safe-top))`,
         right: rightOffset,
         zIndex: 51,
         display: 'flex',

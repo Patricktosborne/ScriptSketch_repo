@@ -1,3 +1,20 @@
+:root {
+  --ss-safe-top: env(safe-area-inset-top, 0px);
+  --ss-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --ss-safe-left: env(safe-area-inset-left, 0px);
+  --ss-safe-right: env(safe-area-inset-right, 0px);
+  --ss-topbar-h: calc(52px + var(--ss-safe-top));
+}
+
+/* iPadOS / iOS Home Screen standalone PWA: ensure clean clearance under the system status bar & multitasking pill */
+@media (display-mode: standalone) {
+  @supports (-webkit-touch-callout: none) {
+    :root {
+      --ss-safe-top: max(env(safe-area-inset-top, 0px), 26px);
+    }
+  }
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
