@@ -113,6 +113,7 @@ import { ColorSamplerBox } from './components/ColorSamplerBox';
 import { PressureCurveEditor } from './components/PressureCurveEditor';
 import { ScratchPad, ScratchPadRect } from './components/ScratchPad';
 import { GridView } from './components/GridView';
+import { NumericField } from './components/NumericField';
 import { FlipCarousel } from './components/FlipCarousel';
 import { OutlineView } from './components/OutlineView';
 import { computeSceneSpans, ScriptModeView, WorkingSectionRange } from './components/ScriptModeView';
@@ -4382,22 +4383,12 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                       onChange={(e) => setFillOpacity(Math.max(0.1, Math.min(1, Number(e.target.value) / 100)))}
                       style={{ flex: 1, minWidth: 80 }}
                     />
-                    <input
-                      type="number"
-                      className="ss-input"
+                    <NumericField
                       min={10}
                       max={100}
-                      step={5}
                       value={Math.round(fillOpacity * 100)}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        if (!Number.isNaN(v)) {
-                          setFillOpacity(Math.max(0.1, Math.min(1, v / 100)));
-                        }
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === 'Escape') setShowSizePopover(false);
-                      }}
+                      onCommit={(v) => setFillOpacity(Math.max(0.1, Math.min(1, v / 100)))}
+                      onDone={() => setShowSizePopover(false)}
                       style={{ width: 48, textAlign: 'right', padding: '2px 4px', fontSize: 11 }}
                     />
                   </div>
@@ -4428,20 +4419,13 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                     >
                       <label style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
                         <span style={{ fontSize: 9, color: '#999999', textTransform: 'uppercase' }}>Min</span>
-                        <input
-                          type="number"
-                          className="ss-input"
+                        <NumericField
                           min={0.5}
                           max={brushSize}
-                          step={0.5}
+                          allowDecimal
                           value={brushMinSize}
-                          onChange={(e) => {
-                            const v = Number(e.target.value);
-                            if (!Number.isNaN(v)) setBrushMinSize(v);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === 'Escape') setShowSizePopover(false);
-                          }}
+                          onCommit={(v) => setBrushMinSize(v)}
+                          onDone={() => setShowSizePopover(false)}
                           style={{ width: '100%', textAlign: 'center', padding: '2px 3px', fontSize: 11 }}
                           title="Smallest brush width at light pressure (px)"
                         />
@@ -4450,20 +4434,13 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                         <span style={{ fontSize: 9, color: '#e5e5e5', fontWeight: 700, textTransform: 'uppercase' }}>
                           Base
                         </span>
-                        <input
-                          type="number"
-                          className="ss-input"
+                        <NumericField
                           min={1}
                           max={80}
-                          step={1}
+                          allowDecimal
                           value={brushSize}
-                          onChange={(e) => {
-                            const v = Number(e.target.value);
-                            if (!Number.isNaN(v)) setBrushSize(v);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === 'Escape') setShowSizePopover(false);
-                          }}
+                          onCommit={(v) => setBrushSize(v)}
+                          onDone={() => setShowSizePopover(false)}
                           style={{
                             width: '100%',
                             textAlign: 'center',
@@ -4477,20 +4454,13 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                       </label>
                       <label style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
                         <span style={{ fontSize: 9, color: '#999999', textTransform: 'uppercase' }}>Max</span>
-                        <input
-                          type="number"
-                          className="ss-input"
+                        <NumericField
                           min={brushSize}
                           max={160}
-                          step={0.5}
+                          allowDecimal
                           value={brushMaxSize}
-                          onChange={(e) => {
-                            const v = Number(e.target.value);
-                            if (!Number.isNaN(v)) setBrushMaxSize(v);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === 'Escape') setShowSizePopover(false);
-                          }}
+                          onCommit={(v) => setBrushMaxSize(v)}
+                          onDone={() => setShowSizePopover(false)}
                           style={{ width: '100%', textAlign: 'center', padding: '2px 3px', fontSize: 11 }}
                           title="Biggest brush width at full pressure (px)"
                         />
@@ -4551,22 +4521,12 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                   onChange={(e) => setSmoothing(Math.max(0, Math.min(10, Number(e.target.value))))}
                   style={{ flex: 1, minWidth: 80 }}
                 />
-                <input
-                  type="number"
-                  className="ss-input"
+                <NumericField
                   min={0}
                   max={10}
-                  step={1}
                   value={smoothing}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (!Number.isNaN(v)) {
-                      setSmoothing(Math.max(0, Math.min(10, Math.round(v))));
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === 'Escape') setShowSmoothPopover(false);
-                  }}
+                  onCommit={(v) => setSmoothing(Math.max(0, Math.min(10, Math.round(v))))}
+                  onDone={() => setShowSmoothPopover(false)}
                   style={{ width: 44, textAlign: 'right', padding: '2px 4px', fontSize: 11 }}
                 />
               </div>
@@ -5830,18 +5790,16 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           {/* Panel Duration & Zoom Controls */}
           {!sparseMode && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-              <input
-                type="number"
+              <NumericField
                 className="ss-input font-script"
-                step={0.1}
                 min={0.1}
+                allowDecimal
                 value={currentPanel.durationSeconds}
-                onChange={(e) => {
-                  const val = Math.max(0.1, Number(e.target.value) || 0.1);
+                onCommit={(val) => {
                   setProject((proj) => ({
                     ...proj,
                     panels: proj.panels.map((p, idx) =>
-                      idx === safeIndex ? { ...p, durationSeconds: val } : p
+                      idx === safeIndex ? { ...p, durationSeconds: Math.max(0.1, val) } : p
                     ),
                   }));
                 }}
