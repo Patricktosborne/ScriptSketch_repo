@@ -21,8 +21,9 @@ import {
   LinkedDriveFile,
   listDriveSkskFiles,
 } from '../cloud/googleDriveSync';
+import { requestGoogleTokenViaGis } from '../cloud/localSessionStore';
 
-const DEFAULT_GOOGLE_CLIENT_ID =
+export const DEFAULT_GOOGLE_CLIENT_ID =
   '721567483041-4fg9f7ti496mku54a8cgnok1vvggbf4l.apps.googleusercontent.com';
 
 export interface RecentProjectEntry {
@@ -225,6 +226,41 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
   const handleGoogleSignIn = async () => {
     const clientId = cloudConfig.googleClientId?.trim() || DEFAULT_GOOGLE_CLIENT_ID;
+
+    // On web / iPad, try in-page Google Identity Services (GIS) first so we stay in the open project without a page reload!
+    if (!window.scriptSketchAPI?.cloudOpenAuth) {
+      const gisRes = await requestGoogleTokenViaGis({
+        clientId,
+        hintEmail: cloudConfig.googleAccountEmail,
+        prompt: cloudConfig.googleAccountEmail ? '' : 'select_account',
+        timeoutMs: 25000,
+      });
+      if (gisRes?.accessToken) {
+        const baseNext: CloudStorageConfig = {
+          ...cloudConfig,
+          provider: 'google-drive',
+          googleClientId: clientId,
+          googleAccessToken: gisRes.accessToken,
+          googleTokenExpiresAt: Date.now() + gisRes.expiresIn * 1000,
+          googleConnected: true,
+        };
+        onUpdateCloudConfig(baseNext);
+        fetchGoogleUserProfile(gisRes.accessToken)
+          .then((profile) => {
+            if (profile) {
+              onUpdateCloudConfig({
+                ...baseNext,
+                googleAccountEmail: profile.email,
+                googleAccountName: profile.name,
+              });
+              if (profile.name) setCollabNameDraft(profile.name);
+            }
+          })
+          .catch(() => {});
+        return;
+      }
+    }
+
     const rawPath = window.location.pathname.replace(/index\.html$/i, '');
     const normalizedPath = rawPath.endsWith('/') ? rawPath : `${rawPath}/`;
     const redirectUri = window.scriptSketchAPI?.isElectron
@@ -232,12 +268,14 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       : `${window.location.origin}${normalizedPath}`;
 
     const scope = 'https://www.googleapis.com/auth/drive email profile';
-    // prompt=select_account always asks which Google Drive account you want to log into!
+    const hintParam = cloudConfig.googleAccountEmail
+      ? `&login_hint=${encodeURIComponent(cloudConfig.googleAccountEmail)}`
+      : '&prompt=select_account';
     const authUrl =
       `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}` +
       `&redirect_uri=${encodeURIComponent(redirectUri)}` +
       `&response_type=token` +
-      `&prompt=select_account` +
+      hintParam +
       `&scope=${encodeURIComponent(scope)}`;
 
     onUpdateCloudConfig({

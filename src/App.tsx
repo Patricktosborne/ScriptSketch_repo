@@ -163,6 +163,7 @@ const MergeProjectModal = lazy(() =>
 import {
   CloudStorageConfig,
   CollabSessionConfig,
+  DEFAULT_GOOGLE_CLIENT_ID,
   RecentProjectEntry,
   SplashScreen,
 } from './components/SplashScreen';
@@ -175,12 +176,18 @@ import {
   downloadDriveFile,
   DriveAuthExpiredError,
   DriveSkskFile,
+  fetchGoogleUserProfile,
   getDriveFileMeta,
   LinkedDriveFile,
   mergeProjects3Way,
   saveBackupToDriveSubfolder,
   updateDriveSkskFileInPlace,
 } from './cloud/googleDriveSync';
+import {
+  loadLastWorkspaceSession,
+  requestGoogleTokenViaGis,
+  saveLastWorkspaceSession,
+} from './cloud/localSessionStore';
 import { SAMPLE_FOUNTAIN_SCRIPT } from './sampleScript';
 
 const SCENE_PIE_COLORS = [
@@ -1740,6 +1747,146 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
     }
   }, []);
 
+  // Capture Google OAuth redirect #access_token=... even when Splash is skipped (auto-resume mode!)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.location.hash) return;
+    const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const token = params.get('access_token');
+    if (!token) return;
+    const expiresIn = Number(params.get('expires_in') || 3600);
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    setCloudConfig((prev) => {
+      const next: CloudStorageConfig = {
+        ...prev,
+        provider: 'google-drive',
+        googleAccessToken: token,
+        googleTokenExpiresAt: Date.now() + expiresIn * 1000,
+        googleConnected: true,
+      };
+      try {
+        localStorage.setItem('scriptsketch_cloud_config_v1', JSON.stringify(next));
+      } catch {}
+      fetchGoogleUserProfile(token)
+        .then((profile) => {
+          if (!profile) return;
+          setCloudConfig((curr) => {
+            const enriched: CloudStorageConfig = {
+              ...curr,
+              googleAccountEmail: profile.email,
+              googleAccountName: profile.name,
+            };
+            try {
+              localStorage.setItem('scriptsketch_cloud_config_v1', JSON.stringify(enriched));
+            } catch {}
+            return enriched;
+          });
+        })
+        .catch(() => {});
+      return next;
+    });
+  }, []);
+
+  // Auto-resume the last open project, panel, & linked Google Drive file from IndexedDB on startup!
+  const hasAttemptedAutoResumeRef = useRef(false);
+  useEffect(() => {
+    if (hasAttemptedAutoResumeRef.current) return;
+    hasAttemptedAutoResumeRef.current = true;
+    loadLastWorkspaceSession().then((saved) => {
+      if (!saved) return;
+      const restoredPanels = saved.project.panels;
+      const clampedIdx = Math.max(0, Math.min(saved.currentIndex || 0, restoredPanels.length - 1));
+      setProject(saved.project);
+      setCurrentIndex(clampedIdx);
+      if (saved.linkedDriveFile) {
+        setLinkedDriveFile(saved.linkedDriveFile);
+        driveBaseSnapshotRef.current = JSON.parse(JSON.stringify(saved.project));
+      }
+      setHasEnteredWorkspace(true);
+      setShowSplash(false);
+      showToast(`Resumed "${saved.project.name}"`);
+    });
+  }, []);
+
+  // Continuously persist active workspace snapshot to IndexedDB (debounced + immediate on iPad app switch/hide)
+  const linkedDriveFileRef = useRef<LinkedDriveFile | null>(linkedDriveFile);
+  linkedDriveFileRef.current = linkedDriveFile;
+  const currentIndexRef = useRef<number>(currentIndex);
+  currentIndexRef.current = currentIndex;
+
+  useEffect(() => {
+    if (!hasEnteredWorkspace) return;
+    const timer = window.setTimeout(() => {
+      saveLastWorkspaceSession({
+        project: projectLatestRef.current,
+        currentIndex: currentIndexRef.current,
+        linkedDriveFile: linkedDriveFileRef.current,
+        savedAt: Date.now(),
+      });
+    }, 1100);
+    return () => window.clearTimeout(timer);
+  }, [hasEnteredWorkspace, project, currentIndex, linkedDriveFile]);
+
+  useEffect(() => {
+    if (!hasEnteredWorkspace) return;
+    const flushNow = () => {
+      saveLastWorkspaceSession({
+        project: projectLatestRef.current,
+        currentIndex: currentIndexRef.current,
+        linkedDriveFile: linkedDriveFileRef.current,
+        savedAt: Date.now(),
+      });
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', flushNow);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', flushNow);
+    };
+  }, [hasEnteredWorkspace]);
+
+  // Proactive silent Google Drive token refresh (refreshes ~4 min before 1-hour expiry if account is remembered)
+  useEffect(() => {
+    if (!cloudConfig.googleAccountEmail || window.scriptSketchAPI?.isElectron) return;
+    const clientId = cloudConfig.googleClientId?.trim() || DEFAULT_GOOGLE_CLIENT_ID;
+    const trySilentRefresh = async () => {
+      const res = await requestGoogleTokenViaGis({
+        clientId,
+        hintEmail: cloudConfig.googleAccountEmail,
+        prompt: 'none',
+        timeoutMs: 8000,
+      });
+      if (res?.accessToken) {
+        handleUpdateCloudConfig({
+          ...cloudConfig,
+          provider: 'google-drive',
+          googleClientId: clientId,
+          googleAccessToken: res.accessToken,
+          googleTokenExpiresAt: Date.now() + res.expiresIn * 1000,
+          googleConnected: true,
+        });
+      }
+    };
+
+    const now = Date.now();
+    const exp = cloudConfig.googleTokenExpiresAt || 0;
+    if (!cloudConfig.googleAccessToken || now >= exp - 240000) {
+      trySilentRefresh();
+      return;
+    }
+    const waitMs = Math.max(5000, exp - now - 240000);
+    const t = window.setTimeout(trySilentRefresh, waitMs);
+    return () => window.clearTimeout(t);
+  }, [
+    cloudConfig.googleAccountEmail,
+    cloudConfig.googleAccessToken,
+    cloudConfig.googleTokenExpiresAt,
+    cloudConfig.googleClientId,
+    handleUpdateCloudConfig,
+  ]);
+
   const handleUpdateCurrentBackgroundElements = useCallback(
     (nextElements: VectorElement[], commitHistory = true) => {
       if (!currentPanel) return;
@@ -2410,11 +2557,35 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
 
   const handleSaveToDrive = useCallback(
     async (createNew = false) => {
-      const token = cloudConfig.googleAccessToken;
+      let token = cloudConfig.googleAccessToken;
       const isExpired =
         Boolean(cloudConfig.googleTokenExpiresAt) &&
         Date.now() >= (cloudConfig.googleTokenExpiresAt || 0) - 30000;
-      if (!token || isExpired) {
+
+      // Option A: if token is missing/expired but we remember the Google account, try seamless 1-tap in-page GIS refresh first!
+      if ((!token || isExpired) && cloudConfig.googleAccountEmail && !window.scriptSketchAPI?.isElectron) {
+        showToast('Refreshing Google Drive session...');
+        const clientId = cloudConfig.googleClientId?.trim() || DEFAULT_GOOGLE_CLIENT_ID;
+        const refreshed = await requestGoogleTokenViaGis({
+          clientId,
+          hintEmail: cloudConfig.googleAccountEmail,
+          prompt: '',
+          timeoutMs: 20000,
+        });
+        if (refreshed?.accessToken) {
+          token = refreshed.accessToken;
+          handleUpdateCloudConfig({
+            ...cloudConfig,
+            provider: 'google-drive',
+            googleClientId: clientId,
+            googleAccessToken: refreshed.accessToken,
+            googleTokenExpiresAt: Date.now() + refreshed.expiresIn * 1000,
+            googleConnected: true,
+          });
+        }
+      }
+
+      if (!token || (isExpired && token === cloudConfig.googleAccessToken)) {
         if (isExpired) {
           handleUpdateCloudConfig({
             ...cloudConfig,
@@ -2426,7 +2597,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         setShowSplash(true);
         showToast(
           isExpired
-            ? 'Google Drive session expired — please sign in again'
+            ? 'Google Drive session expired — tap Sign In to reconnect'
             : 'Sign in to Google Drive to save & sync'
         );
         return false;
