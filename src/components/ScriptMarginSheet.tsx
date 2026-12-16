@@ -1052,26 +1052,34 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       ? tool
       : 'pen';
 
-  const findPanelAtClient = useCallback((clientX: number, clientY: number) => {
-    const list = panelsRef.current;
-    for (let i = 0; i < list.length; i++) {
-      const panel = list[i];
-      const el = thumbWrapRefs.current.get(panel.id);
-      if (!el) continue;
-      const rect = el.getBoundingClientRect();
-      if (
-        rect.width > 0 &&
-        rect.height > 0 &&
-        clientX >= rect.left &&
-        clientX <= rect.right &&
-        clientY >= rect.top &&
-        clientY <= rect.bottom
-      ) {
-        return { panel, index: i, rect };
-      }
-    }
-    return null;
+  const getThumbCanvasRect = useCallback((panelId: string): DOMRect | null => {
+    const wrap = thumbWrapRefs.current.get(panelId);
+    if (!wrap) return null;
+    const canvasEl = wrap.querySelector('canvas');
+    const rect = (canvasEl || wrap).getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 ? rect : null;
   }, []);
+
+  const findPanelAtClient = useCallback(
+    (clientX: number, clientY: number) => {
+      const list = panelsRef.current;
+      for (let i = 0; i < list.length; i++) {
+        const panel = list[i];
+        const rect = getThumbCanvasRect(panel.id);
+        if (!rect) continue;
+        if (
+          clientX >= rect.left &&
+          clientX <= rect.right &&
+          clientY >= rect.top &&
+          clientY <= rect.bottom
+        ) {
+          return { panel, index: i, rect };
+        }
+      }
+      return null;
+    },
+    [getThumbCanvasRect]
+  );
 
   const renderOverlay = useCallback(() => {
     const canvas = overlayCanvasRef.current;
@@ -1080,15 +1088,17 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     const cRect = canvas.getBoundingClientRect();
     const w = Math.max(1, cRect.width);
     const h = Math.max(1, cRect.height);
-    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
-      canvas.width = Math.floor(w * dpr);
-      canvas.height = Math.floor(h * dpr);
+    const targetW = Math.max(1, Math.round(w * dpr));
+    const targetH = Math.max(1, Math.round(h * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
     }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     ctx.save();
-    ctx.scale(dpr, dpr);
+    ctx.scale(canvas.width / w, canvas.height / h);
     ctx.clearRect(0, 0, w, h);
     ctx.translate(-cRect.left, -cRect.top);
 
@@ -1121,26 +1131,23 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       // 2. Persistent dashed selection box around Lasso-selected vectors
       const sel = vectorSelRef.current;
       const selPanel = panelsRef.current.find((p) => p.id === sel.panelId);
-      const selElNode = thumbWrapRefs.current.get(sel.panelId);
-      if (selPanel && selElNode) {
-        const rect = selElNode.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          const picked = getLayerElements(selPanel).filter((el) => sel.ids.has(el.id));
-          const b = getElementsBoundingBox(picked);
-          if (b) {
-            const x1 = rect.left + ((b.minX - frame.left) / frame.width) * rect.width;
-            const y1 = rect.top + ((b.minY - frame.top) / frame.height) * rect.height;
-            const x2 = rect.left + ((b.maxX - frame.left) / frame.width) * rect.width;
-            const y2 = rect.top + ((b.maxY - frame.top) / frame.height) * rect.height;
-            ctx.save();
-            ctx.fillStyle = 'rgba(56, 189, 248, 0.1)';
-            ctx.strokeStyle = '#38bdf8';
-            ctx.lineWidth = 1.5;
-            ctx.setLineDash([5, 4]);
-            ctx.fillRect(x1 - 4, y1 - 4, x2 - x1 + 8, y2 - y1 + 8);
-            ctx.strokeRect(x1 - 4, y1 - 4, x2 - x1 + 8, y2 - y1 + 8);
-            ctx.restore();
-          }
+      const rect = getThumbCanvasRect(sel.panelId);
+      if (selPanel && rect) {
+        const picked = getLayerElements(selPanel).filter((el) => sel.ids.has(el.id));
+        const b = getElementsBoundingBox(picked);
+        if (b) {
+          const x1 = rect.left + ((b.minX - frame.left) / frame.width) * rect.width;
+          const y1 = rect.top + ((b.minY - frame.top) / frame.height) * rect.height;
+          const x2 = rect.left + ((b.maxX - frame.left) / frame.width) * rect.width;
+          const y2 = rect.top + ((b.maxY - frame.top) / frame.height) * rect.height;
+          ctx.save();
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.1)';
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 4]);
+          ctx.fillRect(x1 - 4, y1 - 4, x2 - x1 + 8, y2 - y1 + 8);
+          ctx.strokeRect(x1 - 4, y1 - 4, x2 - x1 + 8, y2 - y1 + 8);
+          ctx.restore();
         }
       }
     }
@@ -1151,22 +1158,56 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       return;
     }
 
-    const sampleThumb = thumbWrapRefs.current.values().next().value as HTMLDivElement | undefined;
-    const approxScale = sampleThumb
-      ? sampleThumb.getBoundingClientRect().width / frame.width
+    const firstId = thumbWrapRefs.current.keys().next().value as string | undefined;
+    const sampleRect = firstId ? getThumbCanvasRect(firstId) : null;
+    const approxScale = sampleRect
+      ? sampleRect.width / frame.width
       : (boxWidth * sheetZoomRef.current) / frame.width;
+    const thumbStrokeBoost = boxWidth < 130 ? 2.0 : boxWidth < 180 ? 1.2 : 0.4;
 
     if (activeDrawTool === 'pen' || activeDrawTool === 'charcoal') {
+      // Match the exact Laplacian smoothing passes applied on commit so strokes NEVER jump on pointerUp!
+      let previewPts: VectorPoint[] = pts.map((p) => ({
+        x: p.clientX,
+        y: p.clientY,
+        pressure: p.pressure,
+      }));
+      if (smoothing > 0 && previewPts.length >= 3) {
+        const passes = Math.max(1, Math.round(smoothing * 1.2));
+        const weight = Math.min(0.45, 0.16 + smoothing * 0.025);
+        for (let pass = 0; pass < passes; pass++) {
+          const next: VectorPoint[] = [previewPts[0]];
+          for (let i = 1; i < previewPts.length - 1; i++) {
+            const prev = previewPts[i - 1];
+            const p = previewPts[i];
+            const nxt = previewPts[i + 1];
+            next.push({
+              x: p.x + ((prev.x + nxt.x) * 0.5 - p.x) * weight,
+              y: p.y + ((prev.y + nxt.y) * 0.5 - p.y) * weight,
+              pressure: p.pressure + ((prev.pressure + nxt.pressure) * 0.5 - p.pressure) * weight,
+            });
+          }
+          next.push(previewPts[previewPts.length - 1]);
+          previewPts = next;
+        }
+      }
+
       const previewStroke: VectorStroke = {
         id: 'preview',
         kind: 'stroke',
         brushType: activeDrawTool === 'charcoal' ? 'charcoal' : 'pen',
         color,
-        size: Math.max(1.1, brushSize * approxScale),
-        minSize: brushMinSize !== undefined ? Math.max(0.5, brushMinSize * approxScale) : undefined,
-        maxSize: brushMaxSize !== undefined ? Math.max(1.5, brushMaxSize * approxScale) : undefined,
+        size: Math.max(0.8, (brushSize + thumbStrokeBoost) * approxScale),
+        minSize:
+          brushMinSize !== undefined
+            ? Math.max(0.4, (brushMinSize + thumbStrokeBoost) * approxScale)
+            : undefined,
+        maxSize:
+          brushMaxSize !== undefined
+            ? Math.max(1.2, (brushMaxSize + thumbStrokeBoost) * approxScale)
+            : undefined,
         pressureEnabled,
-        points: pts.map((p) => ({ x: p.clientX, y: p.clientY, pressure: p.pressure })),
+        points: previewPts,
       };
       drawVectorStroke(ctx, previewStroke);
     } else if (
@@ -1208,7 +1249,9 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     brushMinSize,
     brushMaxSize,
     pressureEnabled,
+    smoothing,
     getLayerElements,
+    getThumbCanvasRect,
   ]);
 
   useEffect(() => {
@@ -1399,12 +1442,11 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     if (activeDrawTool === 'select' && vectorSelRef.current && vectorSelRef.current.ids.size > 0) {
       const sel = vectorSelRef.current;
       const selPanel = panelsRef.current.find((p) => p.id === sel.panelId);
-      const selNode = thumbWrapRefs.current.get(sel.panelId);
-      if (selPanel && selNode) {
-        const rect = selNode.getBoundingClientRect();
+      const rect = getThumbCanvasRect(sel.panelId);
+      if (selPanel && rect) {
         const picked = getLayerElements(selPanel).filter((el) => sel.ids.has(el.id));
         const b = getElementsBoundingBox(picked);
-        if (b && rect.width > 0 && rect.height > 0) {
+        if (b) {
           const frame = getFrameBounds(aspectRatio);
           const x1 = rect.left + ((b.minX - frame.left) / frame.width) * rect.width - 8;
           const y1 = rect.top + ((b.minY - frame.top) / frame.height) * rect.height - 8;
@@ -1628,7 +1670,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     for (const ev of list) {
       const pts = activeScreenPointsRef.current;
       const last = pts[pts.length - 1];
-      if (!last || Math.hypot(ev.clientX - last.clientX, ev.clientY - last.clientY) >= 1.5) {
+      if (!last || Math.hypot(ev.clientX - last.clientX, ev.clientY - last.clientY) >= 0.75) {
         const rawP =
           ev.pointerType === 'pen' ? Math.max(0.05, Math.min(1, ev.pressure || 0.5)) : 0.65;
         const mappedP = pressureEnabled ? evaluatePressureCurve(rawP, pressureCurve) : 0.5;
@@ -1887,12 +1929,9 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       if (!targetHit) {
         for (let i = 0; i < allPanels.length; i++) {
           const panel = allPanels[i];
-          const el = thumbWrapRefs.current.get(panel.id);
-          if (!el) continue;
-          const rect = el.getBoundingClientRect();
+          const rect = getThumbCanvasRect(panel.id);
+          if (!rect) continue;
           if (
-            rect.width > 0 &&
-            rect.height > 0 &&
             maxX >= rect.left &&
             minX <= rect.right &&
             maxY >= rect.top &&
@@ -1925,14 +1964,12 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     const batchUpdates: { panelId: string; elements: VectorElement[] }[] = [];
     let lastTouchedPanelIndex: number | null = null;
 
-    // Project continuous stroke across EVERY thumbnail it crosses!
+    // Project continuous stroke across EVERY thumbnail canvas it crosses!
     const allPanels = panelsRef.current;
     for (let i = 0; i < allPanels.length; i++) {
       const panel = allPanels[i];
-      const el = thumbWrapRefs.current.get(panel.id);
-      if (!el) continue;
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) continue;
+      const rect = getThumbCanvasRect(panel.id);
+      if (!rect) continue;
 
       const pad = 4;
       const intersects =
@@ -2769,9 +2806,10 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         ref={overlayCanvasRef}
         style={{
           position: 'fixed',
-          inset: 0,
-          width: '100vw',
-          height: '100vh',
+          left: 0,
+          top: 0,
+          width: '100%',
+          height: '100%',
           pointerEvents: 'none',
           zIndex: 46,
         }}
