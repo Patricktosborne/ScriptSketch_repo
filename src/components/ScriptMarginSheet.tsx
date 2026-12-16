@@ -513,14 +513,64 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   // Smooth rAF glide for softly centering edge-clicked thumbnails (cancelled immediately on user pan/wheel/pinch)
   const panGlideTargetRef = useRef<{ x: number; y: number } | null>(null);
   const panGlideRafRef = useRef<number | null>(null);
+  const panInertiaVelRef = useRef<{ vx: number; vy: number; lastTime: number } | null>(null);
 
   const cancelPanGlide = useCallback(() => {
     panGlideTargetRef.current = null;
+    panInertiaVelRef.current = null;
     if (panGlideRafRef.current !== null) {
       cancelAnimationFrame(panGlideRafRef.current);
       panGlideRafRef.current = null;
     }
   }, []);
+
+  const startPanInertia = useCallback(
+    (initVx: number, initVy: number) => {
+      const speed = Math.hypot(initVx, initVy);
+      if (speed < 0.14) return;
+      // Gentle, controlled inertia cap so flicks feel natural on iPad without flying off-page
+      const maxSpeed = 2.2;
+      const scale = speed > maxSpeed ? maxSpeed / speed : 1;
+      cancelPanGlide();
+      panInertiaVelRef.current = {
+        vx: initVx * scale,
+        vy: initVy * scale,
+        lastTime: performance.now(),
+      };
+      const step = (now: number) => {
+        const st = panInertiaVelRef.current;
+        if (!st) {
+          panGlideRafRef.current = null;
+          return;
+        }
+        const dt = Math.max(4, Math.min(34, now - st.lastTime));
+        st.lastTime = now;
+        const cur = sheetPanRef.current;
+        const rawX = cur.x + st.vx * dt;
+        const rawY = cur.y + st.vy * dt;
+        const next = clampSheetPan(rawX, rawY, sheetZoomRef.current);
+        // If clamped against a page edge, zero that axis's momentum cleanly
+        if (Math.abs(next.x - rawX) > 0.5) st.vx = 0;
+        if (Math.abs(next.y - rawY) > 0.5) st.vy = 0;
+
+        sheetPanRef.current = next;
+        setSheetPan(next);
+
+        const decay = Math.pow(0.915, dt / 16.67);
+        st.vx *= decay;
+        st.vy *= decay;
+
+        if (Math.hypot(st.vx, st.vy) < 0.025) {
+          panInertiaVelRef.current = null;
+          panGlideRafRef.current = null;
+          return;
+        }
+        panGlideRafRef.current = requestAnimationFrame(step);
+      };
+      panGlideRafRef.current = requestAnimationFrame(step);
+    },
+    [cancelPanGlide, clampSheetPan]
+  );
 
   const glideSheetPanTo = useCallback(
     (targetX: number, targetY: number) => {
@@ -566,6 +616,11 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     startClientY: number;
     startPanX: number;
     startPanY: number;
+    lastClientX: number;
+    lastClientY: number;
+    lastTime: number;
+    vx: number;
+    vy: number;
     moved: boolean;
   } | null>(null);
   const touchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -579,6 +634,11 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     /** Exact sheet-space coordinate locked under the initial 2-finger midpoint (zero drift!) */
     worldAnchorX: number;
     worldAnchorY: number;
+    lastPanX: number;
+    lastPanY: number;
+    lastPanTime: number;
+    vx: number;
+    vy: number;
   }>({
     maxFingers: 0,
     startTime: 0,
@@ -588,6 +648,11 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     startZoom: 1,
     worldAnchorX: 0,
     worldAnchorY: 0,
+    lastPanX: 0,
+    lastPanY: 0,
+    lastPanTime: 0,
+    vx: 0,
+    vy: 0,
   });
 
   const boxWidth = useMemo(() => {
@@ -1417,6 +1482,11 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
           startZoom: sheetZoomRef.current,
           worldAnchorX: 0,
           worldAnchorY: 0,
+          lastPanX: sheetPanRef.current.x,
+          lastPanY: sheetPanRef.current.y,
+          lastPanTime: performance.now(),
+          vx: 0,
+          vy: 0,
         };
       } else {
         pinchRef.current.maxFingers = Math.max(pinchRef.current.maxFingers, count);
@@ -1443,6 +1513,11 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
           // Lock the exact sheet-world point directly beneath the midpoint of the two fingers!
           pinchRef.current.worldAnchorX = (midX - rect.left - startPan.x) / startZ;
           pinchRef.current.worldAnchorY = (midY - rect.top - startPan.y) / startZ;
+          pinchRef.current.lastPanX = startPan.x;
+          pinchRef.current.lastPanY = startPan.y;
+          pinchRef.current.lastPanTime = performance.now();
+          pinchRef.current.vx = 0;
+          pinchRef.current.vy = 0;
         }
         renderOverlay();
         return;
@@ -1484,6 +1559,11 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         startClientY: e.clientY,
         startPanX: sheetPanRef.current.x,
         startPanY: sheetPanRef.current.y,
+        lastClientX: e.clientX,
+        lastClientY: e.clientY,
+        lastTime: performance.now(),
+        vx: 0,
+        vy: 0,
         moved: false,
       };
       // In Hand/Pan tool, press-and-hold on a thumbnail (~0.38s) pops it out to drag up/down a row
@@ -1536,6 +1616,11 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         startClientY: e.clientY,
         startPanX: sheetPanRef.current.x,
         startPanY: sheetPanRef.current.y,
+        lastClientX: e.clientX,
+        lastClientY: e.clientY,
+        lastTime: performance.now(),
+        vx: 0,
+        vy: 0,
         moved: false,
       };
       return;
@@ -1698,6 +1783,18 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
             g.moved = true;
           }
 
+          const now = performance.now();
+          const dt = now - g.lastPanTime;
+          if (dt >= 4) {
+            const instVx = (nextPan.x - g.lastPanX) / dt;
+            const instVy = (nextPan.y - g.lastPanY) / dt;
+            g.vx = g.vx * 0.35 + instVx * 0.65;
+            g.vy = g.vy * 0.35 + instVy * 0.65;
+            g.lastPanX = nextPan.x;
+            g.lastPanY = nextPan.y;
+            g.lastPanTime = now;
+          }
+
           sheetZoomRef.current = nextZ;
           sheetPanRef.current = nextPan;
           setSheetZoom(nextZ);
@@ -1742,15 +1839,27 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     }
 
     if (panDragRef.current) {
-      const dx = e.clientX - panDragRef.current.startClientX;
-      const dy = e.clientY - panDragRef.current.startClientY;
-      if (!panDragRef.current.moved && Math.hypot(dx, dy) >= 5) {
-        panDragRef.current.moved = true;
+      const pd = panDragRef.current;
+      const dx = e.clientX - pd.startClientX;
+      const dy = e.clientY - pd.startClientY;
+      if (!pd.moved && Math.hypot(dx, dy) >= 5) {
+        pd.moved = true;
       }
-      if (panDragRef.current.moved) {
+      if (pd.moved) {
+        const now = performance.now();
+        const dt = now - pd.lastTime;
+        if (dt >= 4) {
+          const instVx = (e.clientX - pd.lastClientX) / dt;
+          const instVy = (e.clientY - pd.lastClientY) / dt;
+          pd.vx = pd.vx * 0.35 + instVx * 0.65;
+          pd.vy = pd.vy * 0.35 + instVy * 0.65;
+          pd.lastClientX = e.clientX;
+          pd.lastClientY = e.clientY;
+          pd.lastTime = now;
+        }
         const nextPan = clampSheetPan(
-          panDragRef.current.startPanX + dx,
-          panDragRef.current.startPanY + dy,
+          pd.startPanX + dx,
+          pd.startPanY + dy,
           sheetZoomRef.current
         );
         sheetPanRef.current = nextPan;
@@ -1819,6 +1928,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
             Math.hypot(clamped.x - sheetPanRef.current.x, clamped.y - sheetPanRef.current.y) > 1
           ) {
             glideSheetPanTo(clamped.x, clamped.y);
+          } else if (g.moved && performance.now() - g.lastPanTime < 90) {
+            startPanInertia(g.vx, g.vy);
           }
           activeScreenPointsRef.current = null;
           renderOverlay();
@@ -1957,9 +2068,15 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     }
 
     if (panDragRef.current) {
-      const wasMoved = panDragRef.current.moved;
+      const pd = panDragRef.current;
+      const wasMoved = pd.moved;
       panDragRef.current = null;
-      if (!wasMoved && e) {
+      if (wasMoved) {
+        // Apply gentle momentum inertia if the finger/pointer was still moving on release
+        if (performance.now() - pd.lastTime < 90) {
+          startPanInertia(pd.vx, pd.vy);
+        }
+      } else if (e) {
         const hit = findPanelAtClient(e.clientX, e.clientY);
         if (hit) {
           applyThumbSelection(hit.index, e.shiftKey, e.ctrlKey || e.metaKey);
