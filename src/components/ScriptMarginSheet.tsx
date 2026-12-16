@@ -184,7 +184,7 @@ const MarginThumbBox = React.memo<{
         top: y,
         width: w,
         boxSizing: 'border-box',
-        zIndex: isDraggingRow ? 20 : isMultiSelected ? 3 : isHighlighted ? 2 : 1,
+        zIndex: isDraggingRow ? 20 : isMultiSelected ? 4 : isHighlighted ? 3 : 2,
         opacity: isDraggingRow ? 0.94 : fadeOpacity,
         filter: inWorkArea ? 'none' : 'grayscale(1) brightness(0.88)',
         transform: isDraggingRow ? 'scale(1.045) translateY(-3px)' : 'none',
@@ -205,9 +205,9 @@ const MarginThumbBox = React.memo<{
           boxShadow: isDraggingRow
             ? '0 0 0 1.5px rgba(245, 245, 245, 0.72), 0 10px 22px rgba(0, 0, 0, 0.72)'
             : isMultiSelected
-            ? '0 0 0 1.5px rgba(235, 235, 235, 0.58), 0 0 7px 1px rgba(235, 235, 235, 0.2)'
+            ? '0 0 0 1.5px rgba(235, 235, 235, 0.52), 0 0 10px 2px rgba(235, 235, 235, 0.16)'
             : isHighlighted
-            ? '0 0 0 1px rgba(190, 190, 190, 0.24), 0 0 6px 1px rgba(200, 200, 200, 0.11)'
+            ? '0 1px 5px rgba(0,0,0,0.5)'
             : '0 1px 3px rgba(0,0,0,0.35)',
           transition: 'box-shadow 140ms ease',
         }}
@@ -2772,6 +2772,35 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                         }}
                       />
                     ))}
+                    {/* Soft 20% radial flashlight glow illuminating the grey sheet behind the active panel */}
+                    {highlightedPanel &&
+                      (() => {
+                        const activeItem = pageThumbs.find(
+                          (t) => t.panel.id === highlightedPanel.id
+                        );
+                        if (!activeItem) return null;
+                        const itemH = (activeItem.w - 2) / Math.max(0.5, aspectRatio) + 2;
+                        const padX = Math.round(activeItem.w * 0.34);
+                        const padY = Math.round(itemH * 0.48);
+                        return (
+                          <div
+                            style={{
+                              position: 'absolute',
+                              left: activeItem.x - padX,
+                              top: activeItem.y - padY,
+                              width: activeItem.w + padX * 2,
+                              height: itemH + padY * 2,
+                              background:
+                                'radial-gradient(ellipse 52% 52% at 50% 50%, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.20) 42%, rgba(255, 255, 255, 0.11) 66%, rgba(255, 255, 255, 0.03) 84%, rgba(255, 255, 255, 0) 100%)',
+                              pointerEvents: 'none',
+                              zIndex: 1,
+                              opacity: activeItem.fadeOpacity,
+                              transition:
+                                'left 120ms ease, top 120ms ease, width 120ms ease, height 120ms ease',
+                            }}
+                          />
+                        );
+                      })()}
                     {pageThumbs.map((item) => (
                       <MarginThumbBox
                         key={item.panel.id}
