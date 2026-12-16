@@ -156,6 +156,8 @@ export interface StoryboardPanel {
   bgColor?: string;
   /** Optional Draw Mode faded sketch overlay layer (off by default) */
   sketchElements?: VectorElement[];
+  /** Optional freehand script markup strokes anchored to this script line's top-left (in logical script px) */
+  scriptMarkupElements?: VectorElement[];
   sketchLayerEnabled?: boolean;
   sketchLayerOpacity?: number;
   /** Optional Draw Mode per-panel 1/2/3-point perspective guide */

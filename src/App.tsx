@@ -608,6 +608,7 @@ export const App: React.FC = () => {
   const [showOutlineView, setShowOutlineView] = useState(false);
   const [showScriptMode, setShowScriptMode] = useState(false);
   const [scriptThumbSheetMode, setScriptThumbSheetMode] = useState(false);
+  const [scriptMarkupMode, setScriptMarkupMode] = useState(false);
   const [showPitchMode, setShowPitchMode] = useState(false);
   const [showTopDownStage, setShowTopDownStage] = useState(false);
   const [topDownWidth, setTopDownWidth] = useState<number>(() =>
@@ -4464,8 +4465,8 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         </div>
       )}
 
-      {/* RIGHT SPARSE PEN / DRAWING TOOL DOCK (Draw Mode, Grid Mode & Script 11×17 Margin Thumb Mode!) */}
-      {!sparseMode && !showOutlineView && (!showScriptMode || scriptThumbSheetMode) && (
+      {/* RIGHT SPARSE PEN / DRAWING TOOL DOCK (Draw Mode, Grid Mode, Page-Thumbs & Script Markup Mode!) */}
+      {!sparseMode && !showOutlineView && (!showScriptMode || scriptThumbSheetMode || scriptMarkupMode) && (
         <div
           className="ss-panel-bar"
           style={{
@@ -5386,7 +5387,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
       )}
 
       {/* LEFT SPARSE COLOR PALETTE DOCK: INLINE COLOR SAMPLER + EYEDROPPER + 7 GREYS + 6 COLORS + BG */}
-      {!sparseMode && !showOutlineView && (!showScriptMode || scriptThumbSheetMode) && (
+      {!sparseMode && !showOutlineView && (!showScriptMode || scriptThumbSheetMode || scriptMarkupMode) && (
         <div
           ref={paletteDockRef}
           className="ss-panel-bar"
@@ -6481,6 +6482,27 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
               const next = !v;
               if (next && (tool === 'pan' || tool === 'select')) setTool('pen');
               return next;
+            });
+          }}
+          scriptMarkupMode={scriptMarkupMode}
+          onToggleScriptMarkupMode={() => {
+            setScriptMarkupMode((v) => {
+              const next = !v;
+              if (next && (tool === 'pan' || tool === 'select')) setTool('pen');
+              return next;
+            });
+          }}
+          onUpdateScriptMarkup={(panelId, nextMarkup) => {
+            setProject((proj) => {
+              pushUndoSnapshot(proj.panels);
+              return {
+                ...proj,
+                panels: proj.panels.map((p) =>
+                  p.id === panelId
+                    ? { ...p, scriptMarkupElements: nextMarkup.length > 0 ? nextMarkup : undefined }
+                    : p
+                ),
+              };
             });
           }}
           canvasBgColor={project.canvasBgColor || DEFAULT_CANVAS_BG}

@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { v4 as uuidv4 } from 'uuid';
 import {
   ArrowDown,
   ArrowUp,
@@ -9,12 +10,14 @@ import {
   GripVertical,
   History,
   Layers,
+  PenTool,
   StickyNote,
   Pencil,
   Trash2,
   X,
 } from 'lucide-react';
 import {
+  evaluatePressureCurve,
   getCharacterColor,
   ParsedScriptLine,
   PressureCurve,
@@ -22,10 +25,25 @@ import {
   StoryboardPanel,
   ToolType,
   VectorElement,
+  VectorFill,
+  VectorPoint,
+  VectorStroke,
 } from '../types';
 import { formatSequenceCode, parseScreenplay } from '../parsers/screenplayParser';
 import { mergeRevisedScript, panelsToFountain } from '../parsers/scriptDiff';
+import {
+  drawVectorFill,
+  drawVectorStroke,
+  optimizeVectorElement,
+  smoothPolygonPoints,
+  smoothStrokePoints,
+} from '../drawing/vectorRenderer';
 import { ScriptMarginSheet } from './ScriptMarginSheet';
+import {
+  eraseScriptMarkupAtClient,
+  findNearestScriptAnchor,
+  ScriptMarkupOverlay,
+} from './ScriptMarkupOverlay';
 
 export interface WorkingSectionRange {
   startIndex: number;
@@ -77,6 +95,9 @@ interface ScriptModeViewProps {
   /** 11x17 Script Margin Thumbnail drawing sheet mode (slides script left, drawable thumbs on right) */
   thumbSheetMode?: boolean;
   onToggleThumbSheetMode?: () => void;
+  scriptMarkupMode?: boolean;
+  onToggleScriptMarkupMode?: () => void;
+  onUpdateScriptMarkup?: (panelId: string, nextElements: VectorElement[]) => void;
   canvasBgColor?: string;
   paintBucketGapSensitivity?: number;
   activeLayer?: 'background' | 'character' | 'sketch';
@@ -155,6 +176,9 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   onApplyScript,
   thumbSheetMode = false,
   onToggleThumbSheetMode,
+  scriptMarkupMode = false,
+  onToggleScriptMarkupMode,
+  onUpdateScriptMarkup,
   canvasBgColor,
   paintBucketGapSensitivity = 4,
   activeLayer = 'character',
@@ -226,6 +250,258 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const snippetInputRef = useRef<HTMLInputElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
+  const formattedPageRef = useRef<HTMLDivElement>(null);
+  const formattedSentenceRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const markupLiveCanvasRef = useRef<HTMLCanvasElement>(null);
+  const markupLivePtsRef = useRef<
+    { clientX: number; clientY: number; pressure: number; opacity?: number }[] | null
+  >(null);
+  const isErasingPageMarkupRef = useRef(false);
+  const [markupLayoutTick, setMarkupLayoutTick] = useState(0);
+
+  useEffect(() => {
+    if (viewMode !== 'formatted' || thumbSheetMode) return;
+    const raf = requestAnimationFrame(() => setMarkupLayoutTick((t) => t + 1));
+    return () => cancelAnimationFrame(raf);
+  }, [viewMode, thumbSheetMode, panels]);
+
+  const renderPageMarkupLive = useCallback(() => {
+    const canvas = markupLiveCanvasRef.current;
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    const cRect = canvas.getBoundingClientRect();
+    const w = Math.max(1, cRect.width);
+    const h = Math.max(1, cRect.height);
+    const targetW = Math.max(1, Math.round(w * dpr));
+    const targetH = Math.max(1, Math.round(h * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.scale(canvas.width / w, canvas.height / h);
+    ctx.clearRect(0, 0, w, h);
+    ctx.translate(-cRect.left, -cRect.top);
+
+    const pts = markupLivePtsRef.current;
+    if (pts && pts.length > 0) {
+      if (tool === 'pen' || tool === 'charcoal') {
+        const previewStroke: VectorStroke = {
+          id: 'page-markup-preview',
+          kind: 'stroke',
+          brushType: tool === 'charcoal' ? 'charcoal' : 'pen',
+          color,
+          size: Math.max(1.2, brushSize * 0.45),
+          minSize: brushMinSize !== undefined ? Math.max(0.6, brushMinSize * 0.45) : undefined,
+          maxSize: brushMaxSize !== undefined ? Math.max(1.6, brushMaxSize * 0.45) : undefined,
+          pressureEnabled,
+          points: pts.map((p) => ({
+            x: p.clientX,
+            y: p.clientY,
+            pressure: p.pressure,
+            ...(p.opacity !== undefined ? { opacity: p.opacity } : {}),
+          })),
+        };
+        drawVectorStroke(ctx, previewStroke);
+      } else if ((tool === 'lasso-fill' || tool === 'gradient-lasso') && pts.length >= 3) {
+        const polyPts = pts.map((p) => ({ x: p.clientX, y: p.clientY }));
+        let gradientSpec: VectorFill['gradient'] = undefined;
+        if (tool === 'gradient-lasso') {
+          const p0 = polyPts[0];
+          let far = polyPts[Math.floor(polyPts.length / 2)] || p0;
+          let maxD = 0;
+          for (const q of polyPts) {
+            const d = Math.hypot(q.x - p0.x, q.y - p0.y);
+            if (d > maxD) {
+              maxD = d;
+              far = q;
+            }
+          }
+          gradientSpec = {
+            x1: p0.x,
+            y1: p0.y,
+            x2: far.x,
+            y2: far.y,
+            endColor: gradientEndColor || undefined,
+          };
+        }
+        drawVectorFill(ctx, {
+          id: 'page-markup-fill',
+          kind: 'fill',
+          points: polyPts,
+          color,
+          opacity: fillOpacity,
+          gradient: gradientSpec,
+        });
+      }
+    }
+    ctx.restore();
+  }, [tool, color, brushSize, brushMinSize, brushMaxSize, pressureEnabled, fillOpacity, gradientEndColor]);
+
+  const handleFormattedPagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!onUpdateScriptMarkup) return;
+    if (e.button !== 0) return;
+    const isMarkupTool =
+      tool === 'pen' ||
+      tool === 'charcoal' ||
+      tool === 'eraser' ||
+      tool === 'lasso-fill' ||
+      tool === 'gradient-lasso';
+    if (!isMarkupTool) return;
+    if (!scriptMarkupMode && e.pointerType !== 'pen') return;
+
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+
+    if (tool === 'eraser') {
+      isErasingPageMarkupRef.current = true;
+      eraseScriptMarkupAtClient(
+        panels,
+        formattedSentenceRefs.current,
+        e.clientX,
+        e.clientY,
+        1,
+        onUpdateScriptMarkup
+      );
+      return;
+    }
+
+    const rawP = e.pointerType === 'pen' ? Math.max(0.05, Math.min(1, e.pressure || 0.5)) : 0.65;
+    const mappedP = pressureEnabled ? evaluatePressureCurve(rawP, pressureCurve) : 0.5;
+    const mappedOp =
+      pressureEnabled && opacityPressureCurve
+        ? evaluatePressureCurve(rawP, opacityPressureCurve)
+        : undefined;
+    markupLivePtsRef.current = [
+      {
+        clientX: e.clientX,
+        clientY: e.clientY,
+        pressure: mappedP,
+        ...(mappedOp !== undefined && mappedOp < 0.995 ? { opacity: mappedOp } : {}),
+      },
+    ];
+    renderPageMarkupLive();
+  };
+
+  const handleFormattedPagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isErasingPageMarkupRef.current && onUpdateScriptMarkup) {
+      eraseScriptMarkupAtClient(
+        panels,
+        formattedSentenceRefs.current,
+        e.clientX,
+        e.clientY,
+        1,
+        onUpdateScriptMarkup
+      );
+      return;
+    }
+    if (!markupLivePtsRef.current) return;
+    const nativeEvent = e.nativeEvent as PointerEvent;
+    const events =
+      typeof nativeEvent.getCoalescedEvents === 'function'
+        ? nativeEvent.getCoalescedEvents()
+        : [nativeEvent];
+    const list = events.length > 0 ? events : [nativeEvent];
+    for (const ev of list) {
+      const pts = markupLivePtsRef.current;
+      const last = pts[pts.length - 1];
+      if (!last || Math.hypot(ev.clientX - last.clientX, ev.clientY - last.clientY) >= 0.75) {
+        const rawP =
+          ev.pointerType === 'pen' ? Math.max(0.05, Math.min(1, ev.pressure || 0.5)) : 0.65;
+        const mappedP = pressureEnabled ? evaluatePressureCurve(rawP, pressureCurve) : 0.5;
+        const mappedOp =
+          pressureEnabled && opacityPressureCurve
+            ? evaluatePressureCurve(rawP, opacityPressureCurve)
+            : undefined;
+        pts.push({
+          clientX: ev.clientX,
+          clientY: ev.clientY,
+          pressure: mappedP,
+          ...(mappedOp !== undefined && mappedOp < 0.995 ? { opacity: mappedOp } : {}),
+        });
+      }
+    }
+    renderPageMarkupLive();
+  };
+
+  const handleFormattedPagePointerUp = () => {
+    if (isErasingPageMarkupRef.current) {
+      isErasingPageMarkupRef.current = false;
+      return;
+    }
+    const pts = markupLivePtsRef.current;
+    markupLivePtsRef.current = null;
+    renderPageMarkupLive();
+    if (!pts || pts.length === 0 || !onUpdateScriptMarkup) return;
+
+    const midPt = pts[Math.floor(pts.length * 0.5)] || pts[0];
+    const anchor = findNearestScriptAnchor(
+      formattedSentenceRefs.current,
+      midPt.clientX,
+      midPt.clientY
+    );
+    if (!anchor) return;
+    const targetPanel = panels.find((p) => p.id === anchor.panelId);
+    if (!targetPanel) return;
+
+    const localPts: VectorPoint[] = pts.map((p) => ({
+      x: p.clientX - anchor.rect.left,
+      y: p.clientY - anchor.rect.top,
+      pressure: p.pressure,
+      ...(p.opacity !== undefined ? { opacity: p.opacity } : {}),
+    }));
+
+    if ((tool === 'lasso-fill' || tool === 'gradient-lasso') && localPts.length >= 3) {
+      const rawPoly = localPts.map((pt) => ({ x: pt.x, y: pt.y }));
+      const smoothedPoly = smoothing > 0 ? smoothPolygonPoints(rawPoly, smoothing) : rawPoly;
+      let gradientSpec: VectorFill['gradient'] = undefined;
+      if (tool === 'gradient-lasso') {
+        const p0 = smoothedPoly[0];
+        let far = smoothedPoly[Math.floor(smoothedPoly.length / 2)] || p0;
+        let maxD = 0;
+        for (const q of smoothedPoly) {
+          const d = Math.hypot(q.x - p0.x, q.y - p0.y);
+          if (d > maxD) {
+            maxD = d;
+            far = q;
+          }
+        }
+        gradientSpec = {
+          x1: p0.x,
+          y1: p0.y,
+          x2: far.x,
+          y2: far.y,
+          endColor: gradientEndColor || undefined,
+        };
+      }
+      const newFill = optimizeVectorElement({
+        id: uuidv4(),
+        kind: 'fill',
+        points: smoothedPoly,
+        color,
+        opacity: fillOpacity,
+        gradient: gradientSpec,
+      });
+      onUpdateScriptMarkup(targetPanel.id, [newFill, ...(targetPanel.scriptMarkupElements || [])]);
+    } else if (tool === 'pen' || tool === 'charcoal') {
+      const finalPts = smoothing > 0 ? smoothStrokePoints(localPts, smoothing) : localPts;
+      const newStroke = optimizeVectorElement({
+        id: uuidv4(),
+        kind: 'stroke',
+        brushType: tool === 'charcoal' ? 'charcoal' : 'pen',
+        points: finalPts,
+        color,
+        size: Math.max(1.2, brushSize * 0.45),
+        minSize: brushMinSize !== undefined ? Math.max(0.6, brushMinSize * 0.45) : undefined,
+        maxSize: brushMaxSize !== undefined ? Math.max(1.6, brushMaxSize * 0.45) : undefined,
+        pressureEnabled,
+      });
+      onUpdateScriptMarkup(targetPanel.id, [...(targetPanel.scriptMarkupElements || []), newStroke]);
+    }
+  };
   const lineRefsMap = useRef<Map<number, HTMLDivElement>>(new Map());
   const hasFramedInitialWorkAreaRef = useRef(false);
   const draggingHandleRef = useRef<'start' | 'end' | 'band' | null>(null);
@@ -676,6 +952,9 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
           canUndo={canUndo}
           canRedo={canRedo}
           onExitSheetMode={onToggleThumbSheetMode}
+          scriptMarkupMode={scriptMarkupMode}
+          onToggleScriptMarkupMode={onToggleScriptMarkupMode}
+          onUpdateScriptMarkup={onUpdateScriptMarkup}
           onSwitchToRaw={() => {
             if (thumbSheetMode && onToggleThumbSheetMode) onToggleThumbSheetMode();
             const fresh = panelsToFountain(panels);
@@ -768,6 +1047,18 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
               <Code2 size={11} /> Raw
             </button>
           </div>
+
+          {/* Freehand Script Markup toggle (Apple Pencil also draws automatically on the script!) */}
+          {onToggleScriptMarkupMode && viewMode === 'formatted' && (
+            <button
+              className={`ss-btn ${scriptMarkupMode ? 'ss-btn-active' : ''}`}
+              style={{ justifyContent: 'flex-start', fontSize: 11.5 }}
+              onClick={onToggleScriptMarkupMode}
+              title="Draw / scribble directly on top of the screenplay text (attaches to nearest line)"
+            >
+              <PenTool size={13} /> Markup Script
+            </button>
+          )}
 
           {/* Insert Sequence Marker (+ SEQ) */}
           <button
@@ -1053,6 +1344,11 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
         <div style={{ flex: 1, display: 'flex', justifyContent: 'center', minWidth: 0, overflow: 'hidden' }}>
         {viewMode === 'formatted' ? (
           <div
+            ref={formattedPageRef}
+            onPointerDown={handleFormattedPagePointerDown}
+            onPointerMove={handleFormattedPagePointerMove}
+            onPointerUp={handleFormattedPagePointerUp}
+            onPointerCancel={handleFormattedPagePointerUp}
             style={{
               flex: '1 1 720px',
               maxWidth: 820,
@@ -1062,8 +1358,21 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
               border: '1px solid rgba(255,255,255,0.1)',
               borderRadius: 10,
               padding: '24px 0',
+              position: 'relative',
+              touchAction: scriptMarkupMode ? 'none' : 'pan-y',
+              cursor: scriptMarkupMode
+                ? tool === 'eraser'
+                  ? 'cell'
+                  : 'crosshair'
+                : undefined,
             }}
           >
+            <ScriptMarkupOverlay
+              containerEl={formattedPageRef.current}
+              panels={panels}
+              anchorMap={formattedSentenceRefs.current}
+              layoutKey={`${markupLayoutTick}-${panels.length}`}
+            />
             {paragraphBlocks.map((block, bIdx) => {
               const idx = block.firstPanelIndex;
               const panel = block.sentences[0].primaryPanel;
@@ -1151,7 +1460,11 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                         </span>
                       )}
                       <span
-                        contentEditable
+                        ref={(node) => {
+                          if (node) formattedSentenceRefs.current.set(sent.primaryPanel.id, node);
+                          else formattedSentenceRefs.current.delete(sent.primaryPanel.id);
+                        }}
+                        contentEditable={!scriptMarkupMode}
                         suppressContentEditableWarning
                         spellCheck
                         data-panel-editable="true"
@@ -1752,6 +2065,18 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
             }}
           />
         )}
+        <canvas
+          ref={markupLiveCanvasRef}
+          style={{
+            position: 'fixed',
+            left: 0,
+            top: 0,
+            width: '100%',
+            height: '100%',
+            pointerEvents: 'none',
+            zIndex: 48,
+          }}
+        />
         </div>
 
         {/* RIGHT-SIDE COLORED SEQUENCE/SCENE RAIL + WORKING SECTION HANDLES

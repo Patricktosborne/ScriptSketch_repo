@@ -207,6 +207,7 @@ export function optimizeProjectVectors(project: ScriptSketchProject): ScriptSket
       elements: p.elements.map(optimizeVectorElement),
       backgroundElements: optList(p.backgroundElements),
       sketchElements: optList(p.sketchElements),
+      scriptMarkupElements: optList(p.scriptMarkupElements),
       altPanels: p.altPanels
         ? p.altPanels.map((alt) => ({
             ...alt,

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
-import { ClipboardPaste, Code2, Copy, CopyPlus, FileText, Link2, Plus, Redo2, RotateCcw, Undo2, Unlink2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ClipboardPaste, Code2, Copy, CopyPlus, FileText, Link2, PenTool, Plus, Redo2, RotateCcw, Undo2, Unlink2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   DEFAULT_CANVAS_BG,
   DEFAULT_OPACITY_PRESSURE_CURVE,
@@ -30,6 +30,11 @@ import {
   smoothStrokePoints,
 } from '../drawing/vectorRenderer';
 import { PanelThumbnail } from './PanelThumbnail';
+import {
+  eraseScriptMarkupAtClient,
+  findNearestScriptAnchor,
+  ScriptMarkupOverlay,
+} from './ScriptMarkupOverlay';
 
 export interface ScriptMarginLineGroup {
   primaryIndex: number;
@@ -114,6 +119,9 @@ interface ScriptMarginSheetProps {
   canRedo: boolean;
   onExitSheetMode: () => void;
   onSwitchToRaw?: () => void;
+  scriptMarkupMode?: boolean;
+  onToggleScriptMarkupMode?: () => void;
+  onUpdateScriptMarkup?: (panelId: string, nextElements: VectorElement[]) => void;
   onClose: () => void;
 }
 
@@ -321,6 +329,9 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   canRedo,
   onExitSheetMode,
   onSwitchToRaw,
+  scriptMarkupMode = false,
+  onToggleScriptMarkupMode,
+  onUpdateScriptMarkup,
   onClose,
 }) => {
   // Only load the active Working Area + ~1 screenplay page above and below (fading smoothly to nothing)
@@ -609,6 +620,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   // Drawing, Spacebar-pan, & locked-anchor 2-finger pinch-zoom/pan state
   const spaceHeldRef = useRef(false);
   const activeScreenPointsRef = useRef<ScreenPoint[] | null>(null);
+  const activeStrokeIsScriptMarkupRef = useRef(false);
   const isErasingRef = useRef(false);
   const shiftEraseFilterRef = useRef<'line' | 'fill' | 'gradient' | null>(null);
   const panDragRef = useRef<{
@@ -1290,12 +1302,21 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       return;
     }
 
+    const isMarkupStroke = activeStrokeIsScriptMarkupRef.current;
     const firstId = thumbWrapRefs.current.keys().next().value as string | undefined;
     const sampleRect = firstId ? getThumbCanvasRect(firstId) : null;
-    const approxScale = sampleRect
+    const approxScale = isMarkupStroke
+      ? 0.45 * sheetZoomRef.current
+      : sampleRect
       ? sampleRect.width / frame.width
       : (boxWidth * sheetZoomRef.current) / frame.width;
-    const thumbStrokeBoost = boxWidth < 130 ? 2.0 : boxWidth < 180 ? 1.2 : 0.4;
+    const thumbStrokeBoost = isMarkupStroke
+      ? 0
+      : boxWidth < 130
+      ? 2.0
+      : boxWidth < 180
+      ? 1.2
+      : 0.4;
 
     if (activeDrawTool === 'pen' || activeDrawTool === 'charcoal') {
       // Match the exact Laplacian smoothing passes applied on commit so strokes NEVER jump on pointerUp!
@@ -1426,8 +1447,19 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     renderOverlay();
   }, [renderOverlay, vectorSel, panels, sheetPan, sheetZoom, placedByPage]);
 
-  const eraseAtClientPoint = useCallback(
+    const eraseAtClientPoint = useCallback(
     (clientX: number, clientY: number, shiftHeld = false) => {
+      if (activeStrokeIsScriptMarkupRef.current && onUpdateScriptMarkup) {
+        eraseScriptMarkupAtClient(
+          panelsRef.current,
+          sentenceRefs.current,
+          clientX,
+          clientY,
+          sheetZoomRef.current,
+          onUpdateScriptMarkup
+        );
+        return;
+      }
       const getEraseCategory = (el: VectorElement): 'line' | 'fill' | 'gradient' => {
         if (el.kind === 'stroke') return 'line';
         return el.gradient ? 'gradient' : 'fill';
@@ -1460,7 +1492,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         ]);
       }
     },
-    [aspectRatio, findPanelAtClient, getLayerElements, onBatchUpdatePanels]
+    [aspectRatio, findPanelAtClient, getLayerElements, onBatchUpdatePanels, onUpdateScriptMarkup]
   );
 
   // Unified pointer handlers on the entire 11×17 viewport:
@@ -1609,7 +1641,19 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       return;
     }
 
-    if (!isInMargin && !startHit) {
+    const isInScriptCol = Boolean(target?.closest('[data-script-text-col="true"]'));
+    const wantsScriptMarkup =
+      isInScriptCol &&
+      Boolean(onUpdateScriptMarkup) &&
+      (scriptMarkupMode || e.pointerType === 'pen') &&
+      (activeDrawTool === 'pen' ||
+        activeDrawTool === 'charcoal' ||
+        activeDrawTool === 'eraser' ||
+        activeDrawTool === 'lasso-fill' ||
+        activeDrawTool === 'gradient-lasso');
+
+    if (!isInMargin && !startHit && !wantsScriptMarkup) {
+      activeStrokeIsScriptMarkupRef.current = false;
       if (vectorSelRef.current) setVectorSel(null);
       panDragRef.current = {
         startClientX: e.clientX,
@@ -1625,6 +1669,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       };
       return;
     }
+
+    activeStrokeIsScriptMarkupRef.current = wantsScriptMarkup;
 
     // Lasso Select tool: if clicking inside an existing vector selection box, drag-move those vectors (same or cross-panel!)
     if (activeDrawTool === 'select' && vectorSelRef.current && vectorSelRef.current.ids.size > 0) {
@@ -2095,14 +2141,93 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     if (isErasingRef.current) {
       isErasingRef.current = false;
       shiftEraseFilterRef.current = null;
+      activeStrokeIsScriptMarkupRef.current = false;
       return;
     }
 
     const screenPts = activeScreenPointsRef.current;
+    const wasScriptMarkup = activeStrokeIsScriptMarkupRef.current;
     activeScreenPointsRef.current = null;
+    activeStrokeIsScriptMarkupRef.current = false;
     renderOverlay();
 
     if (!screenPts || screenPts.length === 0) return;
+
+    // Commit freehand Script Markup anchored to the nearest script line (moves with text on script updates!)
+    if (wasScriptMarkup && onUpdateScriptMarkup) {
+      const midPt = screenPts[Math.floor(screenPts.length * 0.5)] || screenPts[0];
+      const anchor = findNearestScriptAnchor(sentenceRefs.current, midPt.clientX, midPt.clientY);
+      if (anchor) {
+        const targetPanel = panelsRef.current.find((p) => p.id === anchor.panelId);
+        if (targetPanel) {
+          const z = Math.max(0.2, sheetZoomRef.current);
+          const localPts: VectorPoint[] = screenPts.map((p) => ({
+            x: (p.clientX - anchor.rect.left) / z,
+            y: (p.clientY - anchor.rect.top) / z,
+            pressure: p.pressure,
+            ...(p.opacity !== undefined ? { opacity: p.opacity } : {}),
+          }));
+          if (
+            (activeDrawTool === 'lasso-fill' || activeDrawTool === 'gradient-lasso') &&
+            localPts.length >= 3
+          ) {
+            const rawPoly = localPts.map((pt) => ({ x: pt.x, y: pt.y }));
+            const smoothedPoly = smoothing > 0 ? smoothPolygonPoints(rawPoly, smoothing) : rawPoly;
+            let gradientSpec: VectorFill['gradient'] = undefined;
+            if (activeDrawTool === 'gradient-lasso') {
+              const p0 = smoothedPoly[0];
+              let far = smoothedPoly[Math.floor(smoothedPoly.length / 2)] || p0;
+              let maxD = 0;
+              for (const q of smoothedPoly) {
+                const d = Math.hypot(q.x - p0.x, q.y - p0.y);
+                if (d > maxD) {
+                  maxD = d;
+                  far = q;
+                }
+              }
+              gradientSpec = {
+                x1: p0.x,
+                y1: p0.y,
+                x2: far.x,
+                y2: far.y,
+                endColor: gradientEndColor || undefined,
+              };
+            }
+            const newFill = optimizeVectorElement({
+              id: uuidv4(),
+              kind: 'fill',
+              points: smoothedPoly,
+              color,
+              opacity: fillOpacity,
+              gradient: gradientSpec,
+            });
+            onUpdateScriptMarkup(targetPanel.id, [
+              newFill,
+              ...(targetPanel.scriptMarkupElements || []),
+            ]);
+          } else if (activeDrawTool === 'pen' || activeDrawTool === 'charcoal') {
+            const finalPts =
+              smoothing > 0 ? smoothStrokePoints(localPts, smoothing) : localPts;
+            const newStroke = optimizeVectorElement({
+              id: uuidv4(),
+              kind: 'stroke',
+              brushType: activeDrawTool === 'charcoal' ? 'charcoal' : 'pen',
+              points: finalPts,
+              color,
+              size: Math.max(1.2, brushSize * 0.45),
+              minSize: brushMinSize !== undefined ? Math.max(0.6, brushMinSize * 0.45) : undefined,
+              maxSize: brushMaxSize !== undefined ? Math.max(1.6, brushMaxSize * 0.45) : undefined,
+              pressureEnabled,
+            });
+            onUpdateScriptMarkup(targetPanel.id, [
+              ...(targetPanel.scriptMarkupElements || []),
+              newStroke,
+            ]);
+          }
+        }
+      }
+      return;
+    }
 
     if (
       screenPts.length <= 2 &&
@@ -2460,6 +2585,18 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
           )}
         </div>
 
+        {onToggleScriptMarkupMode && (
+          <button
+            type="button"
+            className={`ss-btn ${scriptMarkupMode ? 'ss-btn-active' : ''}`}
+            style={{ fontSize: 10.5, padding: '2px 8px' }}
+            onClick={onToggleScriptMarkupMode}
+            title="Draw / scribble directly on top of the script text (Apple Pencil always marks up automatically)"
+          >
+            <PenTool size={11} /> Markup
+          </button>
+        )}
+
         <div style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.12)' }} />
 
         <button
@@ -2779,8 +2916,9 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                     minHeight: pageBodyMinH,
                   }}
                 >
-                  {/* LEFT COLUMN: 100% Pure, Unaltered Screenplay Formatting */}
+                  {/* LEFT COLUMN: 100% Pure, Unaltered Screenplay Formatting + Unclipped Freehand Markup Layer */}
                   <div
+                    data-script-text-col="true"
                     ref={(node) => {
                       if (node) pageLeftColRefs.current.set(page.key, node);
                       else pageLeftColRefs.current.delete(page.key);
@@ -2792,8 +2930,15 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                       padding: '18px 22px 24px 26px',
                       boxSizing: 'border-box',
                       position: 'relative',
+                      cursor: scriptMarkupMode ? marginCursor : undefined,
                     }}
                   >
+                    <ScriptMarkupOverlay
+                      containerEl={pageLeftColRefs.current.get(page.key) || null}
+                      panels={page.blocks.flatMap((b) => b.sentences.map((s) => s.primaryPanel))}
+                      anchorMap={sentenceRefs.current}
+                      layoutKey={`${pageBodyMinH}-${sheetZoom}-${panels.length}`}
+                    />
                     {page.blocks.map((block, bIdx) => {
                       const firstPanel = block.sentences[0].primaryPanel;
                       const prevBlock = bIdx > 0 ? page.blocks[bIdx - 1] : null;

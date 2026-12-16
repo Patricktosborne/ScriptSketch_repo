@@ -122,6 +122,7 @@ export function panelHasArtwork(p: StoryboardPanel): boolean {
     p.elements.length > 0 ||
     (p.backgroundElements?.length || 0) > 0 ||
     (p.sketchElements?.length || 0) > 0 ||
+    (p.scriptMarkupElements?.length || 0) > 0 ||
     (p.altPanels?.length || 0) > 0 ||
     Boolean(p.notes && p.notes.trim())
   );
