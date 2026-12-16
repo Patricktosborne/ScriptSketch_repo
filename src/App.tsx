@@ -6526,21 +6526,33 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           opacityPressureCurve={tool === 'charcoal' ? opacityPressureCurve : undefined}
           gradientEndColor={gradientEndColor}
           onBatchUpdatePanels={(updates) => {
-            const updateMap = new Map(updates.map((u) => [u.panelId, u.elements]));
-            const targetLayer =
+            const defaultLayer =
               activeDrawLayer === 'sketch' && !project.sketchModeEnabled
                 ? 'character'
                 : activeDrawLayer;
+            const grouped = new Map<
+              string,
+              { background?: VectorElement[]; character?: VectorElement[]; sketch?: VectorElement[] }
+            >();
+            for (const u of updates) {
+              const entry = grouped.get(u.panelId) || {};
+              const layer = u.layer || defaultLayer;
+              entry[layer] = u.elements;
+              grouped.set(u.panelId, entry);
+            }
             setProject((proj) => {
               pushUndoSnapshot(proj.panels);
               return {
                 ...proj,
                 panels: proj.panels.map((p) => {
-                  if (!updateMap.has(p.id)) return p;
-                  const nextEls = updateMap.get(p.id)!;
-                  if (targetLayer === 'background') return { ...p, backgroundElements: nextEls };
-                  if (targetLayer === 'sketch') return { ...p, sketchElements: nextEls };
-                  return { ...p, elements: nextEls };
+                  const patch = grouped.get(p.id);
+                  if (!patch) return p;
+                  return {
+                    ...p,
+                    ...(patch.background !== undefined ? { backgroundElements: patch.background } : {}),
+                    ...(patch.character !== undefined ? { elements: patch.character } : {}),
+                    ...(patch.sketch !== undefined ? { sketchElements: patch.sketch } : {}),
+                  };
                 }),
               };
             });

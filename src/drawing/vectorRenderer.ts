@@ -1145,35 +1145,94 @@ export function hitTestVectorElement(
   return null;
 }
 
+function segmentsIntersect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number
+): boolean {
+  const ccw = (p1x: number, p1y: number, p2x: number, p2y: number, p3x: number, p3y: number) =>
+    (p3y - p1y) * (p2x - p1x) > (p2y - p1y) * (p3x - p1x);
+  return (
+    ccw(ax, ay, cx, cy, dx, dy) !== ccw(bx, by, cx, cy, dx, dy) &&
+    ccw(ax, ay, bx, by, cx, cy) !== ccw(ax, ay, bx, by, dx, dy)
+  );
+}
+
 /**
- * Find all element IDs that have any point inside a lasso selection polygon.
+ * Find all element IDs that have any vertex inside, segment midpoint inside,
+ * or segment crossing a lasso selection polygon.
  */
 export function selectElementsInLasso(
   elements: VectorElement[],
   lasso: { x: number; y: number }[]
 ): Set<string> {
   const result = new Set<string>();
-  if (lasso.length < 3) return result;
-  for (const el of elements) {
-    if (el.kind === 'fill' && el.polygons && el.polygons.length > 0) {
-      let matched = false;
-      for (const poly of el.polygons) {
-        for (const p of poly) {
-          if (pointInPolygon(p.x, p.y, lasso)) {
-            result.add(el.id);
-            matched = true;
-            break;
-          }
+  if (lasso.length < 2) return result;
+  const isPolygon = lasso.length >= 3;
+
+  // Quick bounding box of lasso for fast rejection
+  let lMinX = Infinity;
+  let lMinY = Infinity;
+  let lMaxX = -Infinity;
+  let lMaxY = -Infinity;
+  for (const lp of lasso) {
+    if (lp.x < lMinX) lMinX = lp.x;
+    if (lp.y < lMinY) lMinY = lp.y;
+    if (lp.x > lMaxX) lMaxX = lp.x;
+    if (lp.y > lMaxY) lMaxY = lp.y;
+  }
+
+  const lassoSegCount = isPolygon ? lasso.length : 1;
+
+  const polylineHitsLasso = (pts: { x: number; y: number }[], closed: boolean): boolean => {
+    if (isPolygon) {
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        if (p.x >= lMinX && p.x <= lMaxX && p.y >= lMinY && p.y <= lMaxY) {
+          if (pointInPolygon(p.x, p.y, lasso)) return true;
         }
-        if (matched) break;
+      }
+    }
+    const segCount = closed ? pts.length : pts.length - 1;
+    for (let i = 0; i < segCount; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      const segMinX = Math.min(a.x, b.x);
+      const segMaxX = Math.max(a.x, b.x);
+      const segMinY = Math.min(a.y, b.y);
+      const segMaxY = Math.max(a.y, b.y);
+      if (segMaxX < lMinX || segMinX > lMaxX || segMaxY < lMinY || segMinY > lMaxY) continue;
+      if (isPolygon && pointInPolygon((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, lasso)) return true;
+      for (let j = 0; j < lassoSegCount; j++) {
+        const c = lasso[j];
+        const d = lasso[(j + 1) % lasso.length];
+        if (segmentsIntersect(a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y)) return true;
+      }
+    }
+    return false;
+  };
+
+  for (const el of elements) {
+    if (el.kind === 'fill') {
+      const polys = el.polygons && el.polygons.length > 0 ? el.polygons : [el.points];
+      for (const poly of polys) {
+        if (
+          polylineHitsLasso(poly, true) ||
+          (poly.length >= 3 && pointInPolygon(lasso[0].x, lasso[0].y, poly))
+        ) {
+          result.add(el.id);
+          break;
+        }
       }
       continue;
     }
-    for (const p of el.points) {
-      if (pointInPolygon(p.x, p.y, lasso)) {
-        result.add(el.id);
-        break;
-      }
+    if (polylineHitsLasso(el.points, false)) {
+      result.add(el.id);
     }
   }
   return result;

@@ -115,7 +115,13 @@ interface ScriptModeViewProps {
   pressureCurve?: PressureCurve;
   opacityPressureCurve?: PressureCurve;
   gradientEndColor?: string | null;
-  onBatchUpdatePanels?: (updates: { panelId: string; elements: VectorElement[] }[]) => void;
+  onBatchUpdatePanels?: (
+    updates: {
+      panelId: string;
+      elements: VectorElement[];
+      layer?: 'background' | 'character' | 'sketch';
+    }[]
+  ) => void;
   onSelectPanel?: (index: number) => void;
   onAddPanel?: (mode?: 'same-line' | 'blank') => void;
   onDuplicatePanels?: (panelIndices: number[]) => void;

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
-import { ClipboardPaste, Code2, Copy, CopyPlus, FileText, Link2, PenTool, Plus, Redo2, RotateCcw, Undo2, Unlink2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ClipboardPaste, Code2, Copy, CopyPlus, FileText, Link2, PenTool, Plus, Redo2, RotateCcw, Trash2, Undo2, Unlink2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   DEFAULT_CANVAS_BG,
   DEFAULT_OPACITY_PRESSURE_CURVE,
@@ -105,7 +105,13 @@ interface ScriptMarginSheetProps {
   pressureCurve?: PressureCurve;
   opacityPressureCurve?: PressureCurve;
   gradientEndColor?: string | null;
-  onBatchUpdatePanels: (updates: { panelId: string; elements: VectorElement[] }[]) => void;
+  onBatchUpdatePanels: (
+    updates: {
+      panelId: string;
+      elements: VectorElement[];
+      layer?: 'background' | 'character' | 'sketch';
+    }[]
+  ) => void;
   onSelectPanel: (index: number) => void;
   onJumpToPanel: (index: number) => void;
   onAddPanel?: (mode?: 'same-line' | 'blank') => void;
@@ -401,10 +407,34 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     dir: -1 | 0 | 1;
   } | null>(null);
 
-  // Lasso Select vector selection + live drag-move state (supports intra-panel & cross-panel moves)
-  const [vectorSel, setVectorSel] = useState<{ panelId: string; ids: Set<string> } | null>(null);
-  const vectorSelRef = useRef<{ panelId: string; ids: Set<string> } | null>(null);
+  // Unified Lasso Select group: supports selecting ANY visible lines across thumbnails AND script markup!
+  const [vectorSel, setVectorSel] = useState<{
+    panelId: string;
+    ids: Set<string>;
+    thumbGroups?: Record<string, Set<string>>;
+    markupGroups?: Record<string, Set<string>>;
+  } | null>(null);
+  const vectorSelRef = useRef<{
+    panelId: string;
+    ids: Set<string>;
+    thumbGroups?: Record<string, Set<string>>;
+    markupGroups?: Record<string, Set<string>>;
+  } | null>(null);
   vectorSelRef.current = vectorSel;
+
+  const totalSelectedVectorCount = useMemo(() => {
+    if (!vectorSel) return 0;
+    let count = 0;
+    if (vectorSel.thumbGroups) {
+      for (const s of Object.values(vectorSel.thumbGroups)) count += s.size;
+    } else {
+      count += vectorSel.ids.size;
+    }
+    if (vectorSel.markupGroups) {
+      for (const s of Object.values(vectorSel.markupGroups)) count += s.size;
+    }
+    return count;
+  }, [vectorSel]);
   const draggingVectorsRef = useRef<{
     sourcePanelId: string;
     selectedIds: Set<string>;
@@ -906,16 +936,79 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     [effectiveLayer]
   );
 
+  const getAllVisibleThumbElements = useCallback(
+    (panel: StoryboardPanel): VectorElement[] => [
+      ...(panel.backgroundElements || []),
+      ...panel.elements,
+      ...(sketchLayerEnabled ? panel.sketchElements || [] : []),
+    ],
+    [sketchLayerEnabled]
+  );
+
+  const handleDeleteSelectedVectors = useCallback(() => {
+    const sel = vectorSelRef.current;
+    if (!sel) return;
+    const batchThumbUpdates: {
+      panelId: string;
+      elements: VectorElement[];
+      layer?: 'background' | 'character' | 'sketch';
+    }[] = [];
+    const thumbMap = sel.thumbGroups || (sel.ids.size > 0 && sel.panelId ? { [sel.panelId]: sel.ids } : {});
+    for (const [pid, idSet] of Object.entries(thumbMap)) {
+      if (idSet.size === 0) continue;
+      const panel = panelsRef.current.find((p) => p.id === pid);
+      if (!panel) continue;
+      if (panel.elements.some((el) => idSet.has(el.id))) {
+        batchThumbUpdates.push({
+          panelId: pid,
+          layer: 'character',
+          elements: panel.elements.filter((el) => !idSet.has(el.id)),
+        });
+      }
+      if ((panel.backgroundElements || []).some((el) => idSet.has(el.id))) {
+        batchThumbUpdates.push({
+          panelId: pid,
+          layer: 'background',
+          elements: (panel.backgroundElements || []).filter((el) => !idSet.has(el.id)),
+        });
+      }
+      if ((panel.sketchElements || []).some((el) => idSet.has(el.id))) {
+        batchThumbUpdates.push({
+          panelId: pid,
+          layer: 'sketch',
+          elements: (panel.sketchElements || []).filter((el) => !idSet.has(el.id)),
+        });
+      }
+    }
+    if (batchThumbUpdates.length > 0) {
+      onBatchUpdatePanels(batchThumbUpdates);
+    }
+    if (sel.markupGroups && onUpdateScriptMarkup) {
+      for (const [pid, idSet] of Object.entries(sel.markupGroups)) {
+        if (idSet.size === 0) continue;
+        const panel = panelsRef.current.find((p) => p.id === pid);
+        if (!panel || !panel.scriptMarkupElements) continue;
+        const remaining = panel.scriptMarkupElements.filter((el) => !idSet.has(el.id));
+        onUpdateScriptMarkup(pid, remaining);
+      }
+    }
+    setVectorSel(null);
+  }, [onBatchUpdatePanels, onUpdateScriptMarkup]);
+
   const handleCopyDrawing = useCallback(() => {
     if (!onCopyVectors) return;
     const sel = vectorSelRef.current;
-    if (sel && sel.ids.size > 0) {
-      const panel = panelsRef.current.find((p) => p.id === sel.panelId);
-      if (panel) {
-        const picked = getLayerElements(panel).filter((el) => sel.ids.has(el.id));
-        if (picked.length > 0) {
-          onCopyVectors(picked);
-          return;
+    if (sel) {
+      const thumbMap = sel.thumbGroups || (sel.ids.size > 0 && sel.panelId ? { [sel.panelId]: sel.ids } : {});
+      for (const [pid, idSet] of Object.entries(thumbMap)) {
+        if (idSet.size === 0) continue;
+        const panel = panelsRef.current.find((p) => p.id === pid);
+        if (panel) {
+          const picked = getAllVisibleThumbElements(panel).filter((el) => idSet.has(el.id));
+          if (picked.length > 0) {
+            onCopyVectors(picked);
+            return;
+          }
         }
       }
     }
@@ -926,7 +1019,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         onCopyVectors(els);
       }
     }
-  }, [currentIndex, getLayerElements, onCopyVectors]);
+  }, [currentIndex, getAllVisibleThumbElements, getLayerElements, onCopyVectors]);
 
   const handlePasteDrawing = useCallback(() => {
     if (!onPasteToPanel || !hasClipboard) return;
@@ -972,16 +1065,10 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         }
         return;
       }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && vectorSelRef.current && vectorSelRef.current.ids.size > 0) {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && vectorSelRef.current) {
         e.preventDefault();
         e.stopImmediatePropagation();
-        const sel = vectorSelRef.current;
-        const targetPanel = panelsRef.current.find((p) => p.id === sel.panelId);
-        if (targetPanel) {
-          const remaining = getLayerElements(targetPanel).filter((el) => !sel.ids.has(el.id));
-          onBatchUpdatePanels([{ panelId: targetPanel.id, elements: remaining }]);
-        }
-        setVectorSel(null);
+        handleDeleteSelectedVectors();
         return;
       }
       if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
@@ -1076,6 +1163,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     onPasteToPanel,
     handleCopyDrawing,
     handlePasteDrawing,
+    handleDeleteSelectedVectors,
     getLayerElements,
     onBatchUpdatePanels,
     nudgePanelRow,
@@ -1273,28 +1361,65 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         ctx.strokeRect(b.minX - 10, b.minY - 10, b.maxX - b.minX + 20, b.maxY - b.minY + 20);
       }
       ctx.restore();
-    } else if (vectorSelRef.current && vectorSelRef.current.ids.size > 0) {
-      // 2. Persistent dashed selection box around Lasso-selected vectors
+    } else if (vectorSelRef.current) {
+      // 2. Persistent dashed selection box around ALL Lasso-selected vectors (thumbnails + script markup!)
       const sel = vectorSelRef.current;
-      const selPanel = panelsRef.current.find((p) => p.id === sel.panelId);
-      const rect = getThumbCanvasRect(sel.panelId);
-      if (selPanel && rect) {
-        const picked = getLayerElements(selPanel).filter((el) => sel.ids.has(el.id));
+      let sMinX = Infinity;
+      let sMinY = Infinity;
+      let sMaxX = -Infinity;
+      let sMaxY = -Infinity;
+
+      const thumbMap =
+        sel.thumbGroups || (sel.ids.size > 0 && sel.panelId ? { [sel.panelId]: sel.ids } : {});
+      for (const [pid, idSet] of Object.entries(thumbMap)) {
+        if (idSet.size === 0) continue;
+        const selPanel = panelsRef.current.find((p) => p.id === pid);
+        const rect = getThumbCanvasRect(pid);
+        if (!selPanel || !rect) continue;
+        const picked = getAllVisibleThumbElements(selPanel).filter((el) => idSet.has(el.id));
         const b = getElementsBoundingBox(picked);
-        if (b) {
-          const x1 = rect.left + ((b.minX - frame.left) / frame.width) * rect.width;
-          const y1 = rect.top + ((b.minY - frame.top) / frame.height) * rect.height;
-          const x2 = rect.left + ((b.maxX - frame.left) / frame.width) * rect.width;
-          const y2 = rect.top + ((b.maxY - frame.top) / frame.height) * rect.height;
-          ctx.save();
-          ctx.fillStyle = 'rgba(56, 189, 248, 0.1)';
-          ctx.strokeStyle = '#38bdf8';
-          ctx.lineWidth = 1.5;
-          ctx.setLineDash([5, 4]);
-          ctx.fillRect(x1 - 4, y1 - 4, x2 - x1 + 8, y2 - y1 + 8);
-          ctx.strokeRect(x1 - 4, y1 - 4, x2 - x1 + 8, y2 - y1 + 8);
-          ctx.restore();
+        if (!b) continue;
+        const x1 = rect.left + ((b.minX - frame.left) / frame.width) * rect.width;
+        const y1 = rect.top + ((b.minY - frame.top) / frame.height) * rect.height;
+        const x2 = rect.left + ((b.maxX - frame.left) / frame.width) * rect.width;
+        const y2 = rect.top + ((b.maxY - frame.top) / frame.height) * rect.height;
+        if (x1 < sMinX) sMinX = x1;
+        if (y1 < sMinY) sMinY = y1;
+        if (x2 > sMaxX) sMaxX = x2;
+        if (y2 > sMaxY) sMaxY = y2;
+      }
+
+      if (sel.markupGroups) {
+        const z = Math.max(0.2, sheetZoomRef.current);
+        for (const [pid, idSet] of Object.entries(sel.markupGroups)) {
+          if (idSet.size === 0) continue;
+          const selPanel = panelsRef.current.find((p) => p.id === pid);
+          const anchorEl = sentenceRefs.current.get(pid);
+          if (!selPanel?.scriptMarkupElements || !anchorEl || !anchorEl.isConnected) continue;
+          const aRect = anchorEl.getBoundingClientRect();
+          const picked = selPanel.scriptMarkupElements.filter((el) => idSet.has(el.id));
+          const b = getElementsBoundingBox(picked);
+          if (!b) continue;
+          const x1 = aRect.left + b.minX * z;
+          const y1 = aRect.top + b.minY * z;
+          const x2 = aRect.left + b.maxX * z;
+          const y2 = aRect.top + b.maxY * z;
+          if (x1 < sMinX) sMinX = x1;
+          if (y1 < sMinY) sMinY = y1;
+          if (x2 > sMaxX) sMaxX = x2;
+          if (y2 > sMaxY) sMaxY = y2;
         }
+      }
+
+      if (Number.isFinite(sMinX) && Number.isFinite(sMinY)) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.11)';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([5, 4]);
+        ctx.fillRect(sMinX - 5, sMinY - 5, sMaxX - sMinX + 10, sMaxY - sMinY + 10);
+        ctx.strokeRect(sMinX - 5, sMinY - 5, sMaxX - sMinX + 10, sMaxY - sMinY + 10);
+        ctx.restore();
       }
     }
 
@@ -1654,7 +1779,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         activeDrawTool === 'lasso-fill' ||
         activeDrawTool === 'gradient-lasso');
 
-    if (!isInMargin && !startHit && !wantsScriptMarkup) {
+    if (!isInMargin && !startHit && !wantsScriptMarkup && activeDrawTool !== 'select') {
       activeStrokeIsScriptMarkupRef.current = false;
       if (vectorSelRef.current) setVectorSel(null);
       panDragRef.current = {
@@ -1715,33 +1840,6 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       if (selectedIndices.size > 0) setSelectedIndices(new Set());
       lastSelectAnchorRef.current = startHit.index;
       onSelectPanel(startHit.index);
-    }
-
-    // In Select tool, holding stationary on a thumbnail (~0.42s) also pops it out to drag up/down a row
-    if (activeDrawTool === 'select' && startHit) {
-      const panelId = startHit.panel.id;
-      const panelIdx = startHit.index;
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const curRow = placedRowByPanelIdRef.current.get(panelId) ?? 0;
-      const timerId = window.setTimeout(() => {
-        if (!rowDragRef.current || rowDragRef.current.panelId !== panelId) return;
-        activeScreenPointsRef.current = null;
-        rowDragRef.current.active = true;
-        rowDragRef.current.holdTimer = null;
-        setRowDragUi({ panelId, clientX: startX, clientY: startY, dir: 0 });
-        renderOverlay();
-      }, 420);
-      rowDragRef.current = {
-        panelId,
-        panelIdx,
-        startClientX: startX,
-        startClientY: startY,
-        currentRowIdx: curRow,
-        active: false,
-        holdTimer: timerId,
-        dir: 0,
-      };
     }
 
     if (activeDrawTool === 'paint-bucket') {
@@ -2249,18 +2347,43 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
           const wy =
             frame.top + ((screenPts[0].clientY - hit.rect.top) / hit.rect.height) * frame.height;
           const scale = hit.rect.width / frame.width;
-          const hitTol = Math.max(14, 14 / Math.max(0.05, scale));
+          const hitTol = Math.max(18, 22 / Math.max(0.05, scale));
           const latestPanel = panelsRef.current.find((p) => p.id === hit.panel.id);
           if (latestPanel) {
-            const hitId = hitTestVectorElement(getLayerElements(latestPanel), wx, wy, hitTol);
+            const hitId = hitTestVectorElement(getAllVisibleThumbElements(latestPanel), wx, wy, hitTol);
             if (hitId) {
-              setVectorSel({ panelId: latestPanel.id, ids: new Set([hitId]) });
-            } else {
-              setVectorSel(null);
+              const idSet = new Set([hitId]);
+              setVectorSel({
+                panelId: latestPanel.id,
+                ids: idSet,
+                thumbGroups: { [latestPanel.id]: idSet },
+              });
+              return;
             }
           }
+          setVectorSel(null);
         }
       } else if (activeDrawTool === 'select') {
+        // Check if user tapped a Script Markup stroke on the script side
+        const z = Math.max(0.2, sheetZoomRef.current);
+        const hitTol = Math.max(12, 16 / z);
+        for (const panel of panelsRef.current) {
+          if (!panel.scriptMarkupElements || panel.scriptMarkupElements.length === 0) continue;
+          const anchorEl = sentenceRefs.current.get(panel.id);
+          if (!anchorEl || !anchorEl.isConnected) continue;
+          const aRect = anchorEl.getBoundingClientRect();
+          const lx = (screenPts[0].clientX - aRect.left) / z;
+          const ly = (screenPts[0].clientY - aRect.top) / z;
+          const hitId = hitTestVectorElement(panel.scriptMarkupElements, lx, ly, hitTol);
+          if (hitId) {
+            setVectorSel({
+              panelId: '',
+              ids: new Set(),
+              markupGroups: { [panel.id]: new Set([hitId]) },
+            });
+            return;
+          }
+        }
         setVectorSel(null);
       }
       return;
@@ -2279,36 +2402,71 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
 
     const frame = getFrameBounds(aspectRatio);
 
-    // Lasso Select completion: select vectors inside the lasso on the target thumbnail
+    // Lasso Select completion: select ANY visible vectors across ALL intersecting thumbnails (all visible layers) AND script markups into one group!
     if (activeDrawTool === 'select') {
-      const allPanels = panelsRef.current;
-      let targetHit = findPanelAtClient(screenPts[0].clientX, screenPts[0].clientY);
-      if (!targetHit) {
+      if (screenPts.length >= 2) {
+        const allPanels = panelsRef.current;
+        const thumbGroups: Record<string, Set<string>> = {};
+        const markupGroups: Record<string, Set<string>> = {};
+        let primaryPanelId = '';
+        let primaryIds = new Set<string>();
+        let firstPanelIndex: number | null = null;
+        const z = Math.max(0.2, sheetZoomRef.current);
+
         for (let i = 0; i < allPanels.length; i++) {
           const panel = allPanels[i];
+
+          // 1. Check thumbnail elements across ALL visible layers (Background, Character, Sketch)
           const rect = getThumbCanvasRect(panel.id);
-          if (!rect) continue;
           if (
-            maxX >= rect.left &&
-            minX <= rect.right &&
-            maxY >= rect.top &&
-            minY <= rect.bottom
+            rect &&
+            maxX >= rect.left - 4 &&
+            minX <= rect.right + 4 &&
+            maxY >= rect.top - 4 &&
+            minY <= rect.bottom + 4
           ) {
-            targetHit = { panel, index: i, rect };
-            break;
+            const worldLasso = screenPts.map((p) => ({
+              x: frame.left + ((p.clientX - rect.left) / rect.width) * frame.width,
+              y: frame.top + ((p.clientY - rect.top) / rect.height) * frame.height,
+            }));
+            const matched = selectElementsInLasso(getAllVisibleThumbElements(panel), worldLasso);
+            if (matched.size > 0) {
+              thumbGroups[panel.id] = matched;
+              if (!primaryPanelId) {
+                primaryPanelId = panel.id;
+                primaryIds = matched;
+                firstPanelIndex = i;
+              }
+            }
+          }
+
+          // 2. Check script markup elements
+          if (panel.scriptMarkupElements && panel.scriptMarkupElements.length > 0) {
+            const anchorEl = sentenceRefs.current.get(panel.id);
+            if (anchorEl && anchorEl.isConnected) {
+              const aRect = anchorEl.getBoundingClientRect();
+              const localLasso = screenPts.map((p) => ({
+                x: (p.clientX - aRect.left) / z,
+                y: (p.clientY - aRect.top) / z,
+              }));
+              const matchedMarkup = selectElementsInLasso(panel.scriptMarkupElements, localLasso);
+              if (matchedMarkup.size > 0) {
+                markupGroups[panel.id] = matchedMarkup;
+              }
+            }
           }
         }
-      }
-      if (targetHit && screenPts.length >= 3) {
-        const { panel, index, rect } = targetHit;
-        const worldLasso = screenPts.map((p) => ({
-          x: frame.left + ((p.clientX - rect.left) / rect.width) * frame.width,
-          y: frame.top + ((p.clientY - rect.top) / rect.height) * frame.height,
-        }));
-        const matched = selectElementsInLasso(getLayerElements(panel), worldLasso);
-        if (matched.size > 0) {
-          onSelectPanel(index);
-          setVectorSel({ panelId: panel.id, ids: matched });
+
+        const hasAny =
+          Object.keys(thumbGroups).length > 0 || Object.keys(markupGroups).length > 0;
+        if (hasAny) {
+          if (firstPanelIndex !== null) onSelectPanel(firstPanelIndex);
+          setVectorSel({
+            panelId: primaryPanelId,
+            ids: primaryIds,
+            thumbGroups: Object.keys(thumbGroups).length > 0 ? thumbGroups : undefined,
+            markupGroups: Object.keys(markupGroups).length > 0 ? markupGroups : undefined,
+          });
         } else {
           setVectorSel(null);
         }
@@ -2647,6 +2805,30 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
               title="Paste copied drawing into active panel (Ctrl+V)"
             >
               <ClipboardPaste size={11} /> Paste
+            </button>
+          </>
+        )}
+
+        {totalSelectedVectorCount > 0 && (
+          <>
+            <div style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.12)' }} />
+            <button
+              type="button"
+              className="ss-btn ss-btn-danger"
+              style={{ padding: '2px 8px', fontSize: 10.5, fontWeight: 600 }}
+              onClick={handleDeleteSelectedVectors}
+              title="Delete Lasso-selected lines (Delete / Backspace)"
+            >
+              <Trash2 size={11} /> Delete ({totalSelectedVectorCount})
+            </button>
+            <button
+              type="button"
+              className="ss-btn"
+              style={{ padding: '2px 5px', fontSize: 10 }}
+              onClick={() => setVectorSel(null)}
+              title="Clear line selection (Esc)"
+            >
+              <X size={11} />
             </button>
           </>
         )}
