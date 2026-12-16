@@ -53,6 +53,8 @@ interface PlacedMarginThumb {
   x: number;
   y: number;
   w: number;
+  inWorkArea: boolean;
+  fadeOpacity: number;
 }
 
 interface ScriptMarginSheetProps {
@@ -101,6 +103,23 @@ const SHEET_MARGIN_COL_W = 780;
 const SHEET_TOTAL_W = SHEET_SCRIPT_COL_W + SHEET_MARGIN_COL_W;
 const MARGIN_PAD_X = 16;
 const MARGIN_GAP = 6;
+/** ~1 screenplay page of panels loaded above & below the Working Area (fades smoothly to 0 beyond this) */
+const ONE_PAGE_BUFFER_PANELS = 24;
+
+function computeWorkAreaFade(
+  panelIdx: number,
+  activeStart: number,
+  activeEnd: number
+): { inWorkArea: boolean; opacity: number } {
+  if (panelIdx >= activeStart && panelIdx <= activeEnd) {
+    return { inWorkArea: true, opacity: 1 };
+  }
+  const dist = panelIdx < activeStart ? activeStart - panelIdx : panelIdx - activeEnd;
+  const t = Math.min(1, dist / ONE_PAGE_BUFFER_PANELS);
+  // Smooth quadratic fade from muted 0.42 right outside the work area down to 0 at 1 page away
+  const opacity = Math.max(0, 0.42 * (1 - t) * (1 - t));
+  return { inWorkArea: false, opacity };
+}
 
 /** Pure, frameless-header drawable thumbnail box (no top bar, no numbers!) */
 const MarginThumbBox = React.memo<{
@@ -109,6 +128,8 @@ const MarginThumbBox = React.memo<{
   x: number;
   y: number;
   w: number;
+  inWorkArea: boolean;
+  fadeOpacity: number;
   isHighlighted: boolean;
   isMultiSelected: boolean;
   renderWidth: number;
@@ -123,6 +144,8 @@ const MarginThumbBox = React.memo<{
   x,
   y,
   w,
+  inWorkArea,
+  fadeOpacity,
   isHighlighted,
   isMultiSelected,
   renderWidth,
@@ -144,6 +167,9 @@ const MarginThumbBox = React.memo<{
         width: w,
         boxSizing: 'border-box',
         zIndex: isMultiSelected ? 3 : isHighlighted ? 2 : 1,
+        opacity: fadeOpacity,
+        filter: inWorkArea ? 'none' : 'grayscale(1) brightness(0.88)',
+        transition: 'opacity 140ms ease',
       }}
     >
       <div
@@ -272,6 +298,16 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   onSwitchToRaw,
   onClose,
 }) => {
+  // Only load the active Working Area + ~1 screenplay page above and below (fading smoothly to nothing)
+  const { visibleBlocks, windowStart, windowEnd } = useMemo(() => {
+    const wStart = Math.max(0, activeStart - ONE_PAGE_BUFFER_PANELS);
+    const wEnd = Math.min(panels.length - 1, activeEnd + ONE_PAGE_BUFFER_PANELS);
+    const sliced = paragraphBlocks.filter(
+      (b) => b.lastPanelIndex >= wStart && b.firstPanelIndex <= wEnd
+    );
+    return { visibleBlocks: sliced, windowStart: wStart, windowEnd: wEnd };
+  }, [paragraphBlocks, activeStart, activeEnd, panels.length]);
+
   const [thumbCols, setThumbCols] = useState<number>(5);
   const [entered, setEntered] = useState<boolean>(false);
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(() => new Set());
@@ -465,7 +501,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     return Math.max(220, Math.min(540, Math.round((boxWidth * zoomBucket) / 20) * 20));
   }, [boxWidth, sheetZoom]);
 
-  // Fit the 11×17 sheet width cleanly into the viewport on first mount
+  // Fit the 11×17 sheet width cleanly into the viewport (framing the top of the active Working Area!)
   const fitSheetToViewport = useCallback(() => {
     const vp = viewportRef.current;
     if (!vp) return;
@@ -473,11 +509,14 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     if (rect.width <= 40) return;
     const fitZ = Math.max(0.45, Math.min(1.25, (rect.width - 20) / SHEET_TOTAL_W));
     const centeredX = Math.max(10, Math.round((rect.width - SHEET_TOTAL_W * fitZ) * 0.5));
+    const firstActiveThumb = placedThumbs.find((t) => t.inWorkArea);
+    const targetY = firstActiveThumb ? 16 - firstActiveThumb.y * fitZ : 12;
+    const clamped = clampSheetPan(centeredX, targetY, fitZ);
     sheetZoomRef.current = fitZ;
-    sheetPanRef.current = { x: centeredX, y: 12 };
+    sheetPanRef.current = clamped;
     setSheetZoom(fitZ);
-    setSheetPan({ x: centeredX, y: 12 });
-  }, []);
+    setSheetPan(clamped);
+  }, [placedThumbs, clampSheetPan]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => {
@@ -515,7 +554,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     let col = 0;
     let hasPlacedAny = false;
 
-    for (const block of paragraphBlocks) {
+    for (const block of visibleBlocks) {
       const blockEl = blockRefs.current.get(block.key) || null;
       const blockTop = getRelTop(blockEl) ?? rowTop;
 
@@ -524,6 +563,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
         const targetY = getRelTop(sentEl) ?? blockTop;
 
         for (const ap of sent.associatedPanels) {
+          if (ap.index < windowStart || ap.index > windowEnd) continue;
           if (!hasPlacedAny) {
             rowTop = Math.max(16, targetY);
             col = 0;
@@ -539,12 +579,15 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
           }
           // Otherwise: keep packing horizontally into the next column (0..thumbCols-1) on the SAME row!
 
+          const fade = computeWorkAreaFade(ap.index, activeStart, activeEnd);
           nextPlaced.push({
             panel: ap.panel,
             index: ap.index,
             x: MARGIN_PAD_X + col * colStepX,
             y: rowTop,
             w: boxWidth,
+            inWorkArea: fade.inWorkArea,
+            fadeOpacity: fade.opacity,
           });
           col++;
         }
@@ -562,7 +605,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       sheetPanRef.current = c;
       return c;
     });
-  }, [paragraphBlocks, thumbCols, boxWidth, aspectRatio, clampSheetPan]);
+  }, [visibleBlocks, windowStart, windowEnd, activeStart, activeEnd, thumbCols, boxWidth, aspectRatio, clampSheetPan]);
 
   // Track Spacebar for quick 2D drag-panning anywhere on the sheet & Enter to open Draw Mode
   useEffect(() => {
@@ -636,6 +679,19 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     return () => vp.removeEventListener('wheel', onWheel);
   }, [clampSheetPan, cancelPanGlide]);
 
+  // Frame the start of the active Working Area cleanly on first mount (skipping the faded 1-page lead-in above)
+  const hasFramedWorkAreaRef = useRef(false);
+  useEffect(() => {
+    if (hasFramedWorkAreaRef.current || placedThumbs.length === 0) return;
+    const firstActive = placedThumbs.find((t) => t.inWorkArea);
+    if (!firstActive) return;
+    hasFramedWorkAreaRef.current = true;
+    const zoom = sheetZoomRef.current;
+    const desiredY = 18 - firstActive.y * zoom;
+    const clamped = clampSheetPan(sheetPanRef.current.x, desiredY, zoom);
+    sheetPanRef.current = clamped;
+    setSheetPan(clamped);
+  }, [placedThumbs, clampSheetPan]);
   // Softly glide-center a thumbnail VERTICALLY if it sits near the top/bottom edge of the viewport
   // (never auto-pan horizontally so the user keeps the left script column visible while clicking far-right thumbs!)
   const softCenterPanelIfNearEdge = useCallback(
@@ -1297,6 +1353,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       h: number;
       continuesLeft: boolean;
       continuesRight: boolean;
+      inWorkArea: boolean;
+      fadeOpacity: number;
     }[] = [];
     const pad = 3.5;
     const boxH = (boxWidth - 2) / Math.max(0.5, aspectRatio) + 2;
@@ -1331,6 +1389,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
           h: boxH + pad * 2,
           continuesLeft: segStart > i,
           continuesRight: segEnd < end,
+          inWorkArea: first.inWorkArea || last.inWorkArea,
+          fadeOpacity: Math.max(first.fadeOpacity, last.fadeOpacity),
         });
         segStart = segEnd + 1;
       }
@@ -1653,11 +1713,18 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
               position: 'relative',
             }}
           >
-            {paragraphBlocks.map((block, bIdx) => {
+            {visibleBlocks.map((block, bIdx) => {
               const firstPanel = block.sentences[0].primaryPanel;
-              const prevBlock = bIdx > 0 ? paragraphBlocks[bIdx - 1] : null;
+              const prevBlock = bIdx > 0 ? visibleBlocks[bIdx - 1] : null;
               const inWorkingSection =
                 block.lastPanelIndex >= activeStart && block.firstPanelIndex <= activeEnd;
+              const blockMidIdx =
+                block.lastPanelIndex < activeStart
+                  ? block.lastPanelIndex
+                  : block.firstPanelIndex > activeEnd
+                  ? block.firstPanelIndex
+                  : activeStart;
+              const blockFade = computeWorkAreaFade(blockMidIdx, activeStart, activeEnd);
               const charColor = getCharacterColor(block.character, characterColors);
               const showCharHeader =
                 block.scriptType === 'dialogue' &&
@@ -1671,10 +1738,6 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                 Boolean(firstPanel.sequenceCode) &&
                 (!prevBlock ||
                   prevBlock.sentences[0].primaryPanel.sequenceCode !== firstPanel.sequenceCode);
-
-              const blockContainsHighlighted = block.allPanels.some(
-                (ap) => ap.index === currentIndex
-              );
 
               const blockMarginTop =
                 bIdx === 0 ? 0 : block.scriptType === 'slugline' ? 22 : 11;
@@ -1740,6 +1803,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                         gap: 8,
                         marginTop: bIdx === 0 ? 0 : 14,
                         marginBottom: 4,
+                        opacity: blockFade.opacity,
+                        filter: inWorkingSection ? 'none' : 'grayscale(1)',
                       }}
                     >
                       <span
@@ -1766,7 +1831,9 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                     }}
                     style={{
                       marginTop: blockMarginTop,
-                      opacity: inWorkingSection || blockContainsHighlighted ? 1 : 0.65,
+                      opacity: blockFade.opacity,
+                      filter: inWorkingSection ? 'none' : 'grayscale(1)',
+                      transition: 'opacity 140ms ease',
                     }}
                   >
                     {block.scriptType === 'slugline' && (
@@ -1869,6 +1936,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                   boxSizing: 'border-box',
                   pointerEvents: 'none',
                   zIndex: 0,
+                  opacity: b.fadeOpacity,
+                  filter: b.inWorkArea ? 'none' : 'grayscale(1)',
                 }}
               />
             ))}
@@ -1880,6 +1949,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                 x={item.x}
                 y={item.y}
                 w={item.w}
+                inWorkArea={item.inWorkArea}
+                fadeOpacity={item.fadeOpacity}
                 isHighlighted={highlightedPanel?.id === item.panel.id}
                 isMultiSelected={selectedIndices.has(item.index)}
                 renderWidth={renderThumbWidth}
