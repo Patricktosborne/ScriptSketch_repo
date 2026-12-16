@@ -4,7 +4,6 @@ import {
   ArrowUp,
   Check,
   Code2,
-  Columns2,
   FilePlus,
   FileText,
   GripVertical,
@@ -659,6 +658,13 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
           canUndo={canUndo}
           canRedo={canRedo}
           onExitSheetMode={onToggleThumbSheetMode}
+          onSwitchToRaw={() => {
+            if (thumbSheetMode && onToggleThumbSheetMode) onToggleThumbSheetMode();
+            const fresh = panelsToFountain(panels);
+            rawBaselineRef.current = fresh;
+            setDraftText(fresh);
+            setViewMode('edit');
+          }}
           onClose={onClose}
         />
       ) : (
@@ -693,7 +699,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: '1fr 1fr',
+              gridTemplateColumns: onToggleThumbSheetMode ? 'auto 1fr auto' : '1fr 1fr',
               background: '#141414',
               borderRadius: 7,
               padding: 2,
@@ -702,21 +708,39 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
             }}
           >
             <button
-              className={`ss-btn ${viewMode === 'formatted' ? 'ss-btn-active' : ''}`}
-              style={{ justifyContent: 'center', padding: '4px 5px', fontSize: 11 }}
+              className={`ss-btn ${viewMode === 'formatted' && !thumbSheetMode ? 'ss-btn-active' : ''}`}
+              style={{ justifyContent: 'center', padding: '4px 5px', fontSize: 10.5 }}
               onClick={() => {
                 if (viewMode === 'edit') {
                   commitRawDraftIfChanged();
                 }
+                if (thumbSheetMode && onToggleThumbSheetMode) onToggleThumbSheetMode();
                 setViewMode('formatted');
               }}
             >
               <FileText size={11} /> Page
             </button>
+            {onToggleThumbSheetMode && (
+              <button
+                className={`ss-btn ${viewMode === 'formatted' && thumbSheetMode ? 'ss-btn-active' : ''}`}
+                style={{ justifyContent: 'center', padding: '4px 4px', fontSize: 10, whiteSpace: 'nowrap' }}
+                onClick={() => {
+                  if (viewMode === 'edit') {
+                    commitRawDraftIfChanged();
+                  }
+                  setViewMode('formatted');
+                  if (!thumbSheetMode) onToggleThumbSheetMode();
+                }}
+                title="Slide script to the left and draw directly on right-margin thumbnails aligned with each line"
+              >
+                Page-Thumbs
+              </button>
+            )}
             <button
               className={`ss-btn ${viewMode === 'edit' ? 'ss-btn-active' : ''}`}
-              style={{ justifyContent: 'center', padding: '4px 5px', fontSize: 11 }}
+              style={{ justifyContent: 'center', padding: '4px 5px', fontSize: 10.5 }}
               onClick={() => {
+                if (thumbSheetMode && onToggleThumbSheetMode) onToggleThumbSheetMode();
                 const fresh = panelsToFountain(panels);
                 rawBaselineRef.current = fresh;
                 setDraftText(fresh);
@@ -726,18 +750,6 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
               <Code2 size={11} /> Raw
             </button>
           </div>
-
-          {viewMode === 'formatted' && onToggleThumbSheetMode && (
-            <button
-              className={`ss-btn ${thumbSheetMode ? 'ss-btn-active' : ''}`}
-              style={{ justifyContent: 'flex-start', fontSize: 11.5 }}
-              onClick={onToggleThumbSheetMode}
-              title="Slide script to the left and draw directly on 11×17 right-margin thumbnails aligned with each line"
-            >
-              <Columns2 size={13} />
-              Margin Thumbs
-            </button>
-          )}
 
           {/* Insert Sequence Marker (+ SEQ) */}
           <button

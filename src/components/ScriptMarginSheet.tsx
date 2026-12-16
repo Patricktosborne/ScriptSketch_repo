@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
-import { Columns2, Link2, Redo2, RotateCcw, Undo2, Unlink2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { Code2, FileText, Link2, Redo2, RotateCcw, Undo2, Unlink2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   DEFAULT_CANVAS_BG,
   DEFAULT_PRESSURE_CURVE,
@@ -89,6 +89,7 @@ interface ScriptMarginSheetProps {
   canUndo: boolean;
   canRedo: boolean;
   onExitSheetMode: () => void;
+  onSwitchToRaw?: () => void;
   onClose: () => void;
 }
 
@@ -264,6 +265,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
   canUndo,
   canRedo,
   onExitSheetMode,
+  onSwitchToRaw,
   onClose,
 }) => {
   const [thumbCols, setThumbCols] = useState<number>(5);
@@ -1305,15 +1307,45 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
           flexWrap: 'wrap',
         }}
       >
-        <button
-          type="button"
-          className="ss-btn ss-btn-active"
-          style={{ fontSize: 11, padding: '3px 9px' }}
-          onClick={onExitSheetMode}
-          title="Slide script back to centered Page Editor"
+        <div
+          style={{
+            display: 'inline-flex',
+            background: '#141414',
+            borderRadius: 7,
+            padding: 2,
+            border: '1px solid rgba(255,255,255,0.08)',
+            gap: 2,
+          }}
         >
-          <Columns2 size={12} /> Margin Thumbs
-        </button>
+          <button
+            type="button"
+            className="ss-btn"
+            style={{ fontSize: 10.5, padding: '2px 7px' }}
+            onClick={onExitSheetMode}
+            title="Switch to centered Page Editor"
+          >
+            <FileText size={11} /> Page
+          </button>
+          <button
+            type="button"
+            className="ss-btn ss-btn-active"
+            style={{ fontSize: 10.5, padding: '2px 8px' }}
+            title="Page-Thumbs 11×17 drawing view"
+          >
+            Page-Thumbs
+          </button>
+          {onSwitchToRaw && (
+            <button
+              type="button"
+              className="ss-btn"
+              style={{ fontSize: 10.5, padding: '2px 7px' }}
+              onClick={onSwitchToRaw}
+              title="Switch to Raw script text editor"
+            >
+              <Code2 size={11} /> Raw
+            </button>
+          )}
+        </div>
 
         <div style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.12)' }} />
 
@@ -1415,9 +1447,9 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                 onGroupShot(selectedIndicesArray);
                 setSelectedIndices(new Set());
               }}
-              title="Group Shift-selected thumbnails into a single Shot"
+              title="Group Shift-selected thumbnails as a single Shot"
             >
-              <Link2 size={11} /> Group Shot
+              <Link2 size={11} /> Group as Shot
             </button>
             {canUngroupSelected && (
               <button

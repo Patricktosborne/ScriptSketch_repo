@@ -6619,7 +6619,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
                 }}
                 title="Group Shift-selected frames into one camera shot (enables camera motion paths between keys)"
               >
-                Group Shot ({timelineSelectedIds.size})
+                Group as Shot ({timelineSelectedIds.size})
               </button>
             )}
             {timelineSelectedIds.size >= 1 &&
@@ -6652,7 +6652,7 @@ export const TopDownStageView: React.FC<TopDownStageViewProps> = ({
               </button>
             )}
             <span style={{ fontSize: 9, color: '#7a7a7a' }}>
-              Shift+click ticks to group shot · Drag ◆ · Right-click ◆ to delete
+              Shift+click ticks to group as shot · Drag ◆ · Right-click ◆ to delete
             </span>
           </div>
         </div>

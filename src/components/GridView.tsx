@@ -1815,7 +1815,7 @@ export const GridView: React.FC<GridViewProps> = ({
             disabled={!canGroupSelected}
             title="Group selected panels into one Shot (Shift+Click or Ctrl+Click to multi-select)"
           >
-            <Link2 size={14} /> Group Shot
+            <Link2 size={14} /> Group as Shot
           </button>
           <button
             className="ss-btn"
