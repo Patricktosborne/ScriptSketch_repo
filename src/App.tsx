@@ -31,6 +31,7 @@ import {
   ListTree,
   Maximize2,
   Minimize2,
+  Moon,
   Mountain,
   Paintbrush,
   PaintBucket,
@@ -44,6 +45,7 @@ import {
   Save,
   Square,
   StickyNote,
+  Sun,
   Trash2,
   Undo2,
   User,
@@ -530,6 +532,24 @@ export const App: React.FC = () => {
     setShowSplash(true);
   }, []);
   const [sparseMode, setSparseMode] = useState(false);
+  // Removable Light Mode prototype (Dark Mode is default)
+  const [lightMode, setLightMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('scriptsketch_light_mode_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    document.documentElement.classList.toggle('ss-light-mode', lightMode);
+    const metaTheme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.content = lightMode ? '#ebebeb' : '#141414';
+    try {
+      localStorage.setItem('scriptsketch_light_mode_v1', lightMode ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [lightMode]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showScratchPad, setShowScratchPad] = useState(false);
   const [scratchPadRect, setScratchPadRect] = useState<ScratchPadRect>(() => {
@@ -4112,6 +4132,18 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                   <Home size={14} /> Splash Screen / Accounts / Collab...
                 </button>
 
+                <button
+                  className="ss-btn"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setLightMode((v) => !v);
+                    setShowFileMenu(false);
+                  }}
+                >
+                  {lightMode ? <Moon size={14} /> : <Sun size={14} />}{' '}
+                  {lightMode ? 'Switch to Dark Mode' : 'Light Mode (Preview)'}
+                </button>
+
                 <div style={{ height: 1, background: 'rgba(255,255,255,0.08)', margin: '4px 0' }} />
 
                 <button
@@ -5350,6 +5382,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           {/* Active Color Box & Inline Eyedropper right inside the palette dock */}
           <button
             type="button"
+            data-ss-preserve-color="true"
             onClick={() => {
               setEditingCanvasBg(false);
               setEditingSwatch(null);
@@ -5390,6 +5423,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           <div style={{ width: 18, height: 1, background: 'rgba(255,255,255,0.14)' }} />
 
           {showColorBox && (
+            <div data-ss-preserve-color="true">
             <ColorSamplerBox
               color={
                 editingCanvasBg
@@ -5414,9 +5448,10 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                 setEditingCanvasBg(false);
               }}
             />
+            </div>
           )}
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+          <div data-ss-preserve-color="true" style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
             {project.palette.greys.map((hex, i) => {
               const activeStopHex =
                 tool === 'gradient-lasso' && activeGradientStop === 'end'
@@ -5450,7 +5485,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
 
           <div style={{ width: 18, height: 1, background: 'rgba(255,255,255,0.14)' }} />
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+          <div data-ss-preserve-color="true" style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
             {project.palette.colors.map((hex, i) => {
               const activeStopHex =
                 tool === 'gradient-lasso' && activeGradientStop === 'end'
@@ -5487,6 +5522,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           {/* Per-Panel Background Color Swatch (click to pick any BG color for this panel, double-click / right-click to reset 18% grey) */}
           <button
             type="button"
+            data-ss-preserve-color="true"
             onClick={() => {
               setEditingSwatch(null);
               setEditingCanvasBg(true);

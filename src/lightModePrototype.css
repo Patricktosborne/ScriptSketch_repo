@@ -1,0 +1,28 @@
+/*
+ * Self-contained Light Mode Prototype (easily removable: delete this file, its import in main.tsx,
+ * and the File-menu toggle in App.tsx).
+ *
+ * Uses exact `invert(1) hue-rotate(180deg)` on the dark neutral-grey studio chrome (`#141414` -> `#ebebeb`,
+ * `#1a1a1a` -> `#e5e5e5`, `#ebebeb` text -> `#141414`) while counter-inverting artwork `<canvas>`, images,
+ * videos, and color palette swatches so drawings and colors remain 100% true-to-value!
+ */
+
+html.ss-light-mode {
+  filter: invert(1) hue-rotate(180deg);
+  color-scheme: light;
+}
+
+/* Preserve 100% true artwork colors on all drawing canvases, thumbnails, images, and color swatches */
+html.ss-light-mode canvas,
+html.ss-light-mode img,
+html.ss-light-mode video,
+html.ss-light-mode [data-ss-preserve-color="true"] {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+/* Avoid double-inverting a canvas/img nested inside a preserve-color container (e.g. ColorSamplerBox) */
+html.ss-light-mode [data-ss-preserve-color="true"] canvas,
+html.ss-light-mode [data-ss-preserve-color="true"] img,
+html.ss-light-mode [data-ss-preserve-color="true"] [data-ss-preserve-color="true"] {
+  filter: none;
+}
