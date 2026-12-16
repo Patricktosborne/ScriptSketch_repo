@@ -5727,40 +5727,57 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
                   >
                     {currentPanel.text ? (
                       currentPanel.lineGroupId || currentPanel.highlightRange ? (
-                        currentPanel.text.split(/\s+/).map((word, wIdx) => {
+                        (() => {
+                          const words = currentPanel.text.trim().split(/\s+/).filter(Boolean);
                           const hi = currentPanel.highlightRange;
-                          const isHi = !hi || (wIdx >= hi.startWord && wIdx <= hi.endWord);
-                          return (
-                            <span
-                              key={wIdx}
-                              onPointerDown={(e) => {
-                                e.stopPropagation();
-                                wordDragAnchorRef.current = wIdx;
-                                handleSetCurrentHighlightRange(wIdx, wIdx);
-                              }}
-                              onPointerEnter={() => {
-                                if (wordDragAnchorRef.current !== null) {
-                                  handleSetCurrentHighlightRange(wordDragAnchorRef.current, wIdx);
-                                }
-                              }}
-                              style={{
-                                display: 'inline-block',
-                                marginRight: 5,
-                                padding: '0 3px',
-                                borderRadius: 3,
-                                cursor: 'pointer',
-                                background: isHi ? 'rgba(250, 204, 21, 0.26)' : 'transparent',
-                                color: isHi
-                                  ? currentPanel.scriptType === 'slugline'
-                                    ? '#fde047'
-                                    : '#ffffff'
-                                  : 'rgba(244, 244, 245, 0.36)',
-                              }}
-                            >
-                              {word}
-                            </span>
-                          );
-                        })
+                          return words.map((word, wIdx) => {
+                            const isHi = !hi || (wIdx >= hi.startWord && wIdx <= hi.endWord);
+                            const prevHi =
+                              wIdx > 0 && (!hi || (wIdx - 1 >= hi.startWord && wIdx - 1 <= hi.endWord));
+                            const nextHi =
+                              wIdx < words.length - 1 &&
+                              (!hi || (wIdx + 1 >= hi.startWord && wIdx + 1 <= hi.endWord));
+                            const isLast = wIdx === words.length - 1;
+                            return (
+                              <React.Fragment key={wIdx}>
+                                <span
+                                  onPointerDown={(e) => {
+                                    e.stopPropagation();
+                                    wordDragAnchorRef.current = wIdx;
+                                    handleSetCurrentHighlightRange(wIdx, wIdx);
+                                  }}
+                                  onPointerEnter={() => {
+                                    if (wordDragAnchorRef.current !== null) {
+                                      handleSetCurrentHighlightRange(wordDragAnchorRef.current, wIdx);
+                                    }
+                                  }}
+                                  style={{
+                                    display: 'inline',
+                                    paddingLeft: isHi && !prevHi ? 4 : 0,
+                                    paddingRight: isHi && !nextHi ? 4 : 0,
+                                    paddingTop: 1,
+                                    paddingBottom: 1,
+                                    borderTopLeftRadius: isHi && !prevHi ? 3 : 0,
+                                    borderBottomLeftRadius: isHi && !prevHi ? 3 : 0,
+                                    borderTopRightRadius: isHi && !nextHi ? 3 : 0,
+                                    borderBottomRightRadius: isHi && !nextHi ? 3 : 0,
+                                    cursor: 'pointer',
+                                    background: isHi ? 'rgba(250, 204, 21, 0.26)' : 'transparent',
+                                    color: isHi
+                                      ? currentPanel.scriptType === 'slugline'
+                                        ? '#fde047'
+                                        : '#ffffff'
+                                      : 'rgba(244, 244, 245, 0.36)',
+                                  }}
+                                >
+                                  {word}
+                                  {!isLast && isHi && nextHi ? ' ' : ''}
+                                </span>
+                                {!isLast && !(isHi && nextHi) ? ' ' : ''}
+                              </React.Fragment>
+                            );
+                          });
+                        })()
                       ) : (
                         currentPanel.text
                       )

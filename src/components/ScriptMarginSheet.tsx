@@ -228,7 +228,7 @@ const MarginThumbBox = React.memo<{
   );
 });
 
-/** Render sentence text with word-range (or full-sentence) highlight when its panel is active */
+/** Render sentence text with a single continuous word-range (or full-sentence) highlight when its panel is active */
 function renderHighlightedWords(
   text: string,
   isSentenceHighlighted: boolean,
@@ -236,48 +236,44 @@ function renderHighlightedWords(
 ): React.ReactNode {
   if (!isSentenceHighlighted) return text;
 
-  const words = text.split(/(\s+)/);
+  const highlightStyle: React.CSSProperties = {
+    background: 'rgba(250, 204, 21, 0.26)',
+    color: '#fef9c3',
+    borderRadius: 2,
+    boxShadow: '0 1px 0 rgba(250, 204, 21, 0.85)',
+  };
+
   if (
     highlightRange &&
     highlightRange.startWord >= 0 &&
     highlightRange.endWord >= highlightRange.startWord
   ) {
+    const tokens = text.split(/(\s+)/);
     let wordIdx = 0;
-    return words.map((token, idx) => {
-      const isSpace = /^\s+$/.test(token);
-      if (isSpace) return <React.Fragment key={idx}>{token}</React.Fragment>;
-      const inRange =
-        wordIdx >= highlightRange.startWord && wordIdx <= highlightRange.endWord;
+    let startTokenIdx = -1;
+    let endTokenIdx = -1;
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (!tok || /^\s+$/.test(tok)) continue;
+      if (wordIdx === highlightRange.startWord) startTokenIdx = i;
+      if (wordIdx <= highlightRange.endWord) endTokenIdx = i;
       wordIdx++;
-      if (!inRange) return <React.Fragment key={idx}>{token}</React.Fragment>;
+    }
+    if (startTokenIdx !== -1 && endTokenIdx >= startTokenIdx) {
+      const before = tokens.slice(0, startTokenIdx).join('');
+      const highlighted = tokens.slice(startTokenIdx, endTokenIdx + 1).join('');
+      const after = tokens.slice(endTokenIdx + 1).join('');
       return (
-        <span
-          key={idx}
-          style={{
-            background: 'rgba(250, 204, 21, 0.34)',
-            color: '#fef08a',
-            borderRadius: 2,
-            boxShadow: '0 1px 0 #facc15',
-          }}
-        >
-          {token}
-        </span>
+        <>
+          {before}
+          <span style={highlightStyle}>{highlighted}</span>
+          {after}
+        </>
       );
-    });
+    }
   }
 
-  return (
-    <span
-      style={{
-        background: 'rgba(250, 204, 21, 0.24)',
-        color: '#fef9c3',
-        borderRadius: 2,
-        boxShadow: '0 1px 0 rgba(250, 204, 21, 0.85)',
-      }}
-    >
-      {text}
-    </span>
-  );
+  return <span style={highlightStyle}>{text}</span>;
 }
 
 export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
@@ -2569,7 +2565,17 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                             (ap) => ap.index === currentIndex
                           );
                           const isSentHighlighted = Boolean(matchedAssoc);
-                          const activeRange = matchedAssoc?.panel.highlightRange;
+                          const parenWordOffset = parenthetical
+                            ? parenthetical.trim().split(/\s+/).filter(Boolean).length
+                            : 0;
+                          const rawRange = matchedAssoc?.panel.highlightRange;
+                          const activeRange =
+                            rawRange && parenWordOffset > 0
+                              ? {
+                                  startWord: Math.max(0, rawRange.startWord - parenWordOffset),
+                                  endWord: Math.max(0, rawRange.endWord - parenWordOffset),
+                                }
+                              : rawRange;
 
                           return (
                             <React.Fragment key={sent.primaryPanel.id}>
