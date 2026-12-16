@@ -33,6 +33,8 @@ import { PanelThumbnail } from './PanelThumbnail';
 import {
   eraseScriptMarkupAtClient,
   findNearestScriptAnchor,
+  scaleBrushForScript,
+  SCRIPT_MARKUP_BRUSH_SCALE,
   ScriptMarkupOverlay,
 } from './ScriptMarkupOverlay';
 
@@ -1306,7 +1308,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     const firstId = thumbWrapRefs.current.keys().next().value as string | undefined;
     const sampleRect = firstId ? getThumbCanvasRect(firstId) : null;
     const approxScale = isMarkupStroke
-      ? 0.45 * sheetZoomRef.current
+      ? SCRIPT_MARKUP_BRUSH_SCALE * sheetZoomRef.current
       : sampleRect
       ? sampleRect.width / frame.width
       : (boxWidth * sheetZoomRef.current) / frame.width;
@@ -1643,8 +1645,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
 
     const isInScriptCol = Boolean(target?.closest('[data-script-text-col="true"]'));
     const wantsScriptMarkup =
-      isInScriptCol &&
       Boolean(onUpdateScriptMarkup) &&
+      (isInScriptCol || (scriptMarkupMode && !startHit)) &&
       (scriptMarkupMode || e.pointerType === 'pen') &&
       (activeDrawTool === 'pen' ||
         activeDrawTool === 'charcoal' ||
@@ -2214,9 +2216,9 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
               brushType: activeDrawTool === 'charcoal' ? 'charcoal' : 'pen',
               points: finalPts,
               color,
-              size: Math.max(1.2, brushSize * 0.45),
-              minSize: brushMinSize !== undefined ? Math.max(0.6, brushMinSize * 0.45) : undefined,
-              maxSize: brushMaxSize !== undefined ? Math.max(1.6, brushMaxSize * 0.45) : undefined,
+              size: scaleBrushForScript(brushSize, 1.0),
+              minSize: brushMinSize !== undefined ? scaleBrushForScript(brushMinSize, 0.5) : undefined,
+              maxSize: brushMaxSize !== undefined ? scaleBrushForScript(brushMaxSize, 1.4) : undefined,
               pressureEnabled,
             });
             onUpdateScriptMarkup(targetPanel.id, [
@@ -2911,12 +2913,20 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                 {/* Two-column 11×17 Page Body: Pure Script Left + Horizontally Packed Margin Thumbs Right */}
                 <div
                   style={{
+                    position: 'relative',
                     display: 'flex',
                     alignItems: 'stretch',
                     minHeight: pageBodyMinH,
                   }}
                 >
-                  {/* LEFT COLUMN: 100% Pure, Unaltered Screenplay Formatting + Unclipped Freehand Markup Layer */}
+                  {/* Unclipped page-wide Script Markup canvas (can draw freely over text AND off the script onto the page!) */}
+                  <ScriptMarkupOverlay
+                    panels={page.blocks.flatMap((b) => b.sentences.map((s) => s.primaryPanel))}
+                    anchorMap={sentenceRefs.current}
+                    zoomScale={sheetZoom}
+                    layoutKey={`${pageBodyMinH}-${sheetZoom}-${panels.length}`}
+                  />
+                  {/* LEFT COLUMN: 100% Pure, Unaltered Screenplay Formatting */}
                   <div
                     data-script-text-col="true"
                     ref={(node) => {
@@ -2933,12 +2943,6 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                       cursor: scriptMarkupMode ? marginCursor : undefined,
                     }}
                   >
-                    <ScriptMarkupOverlay
-                      containerEl={pageLeftColRefs.current.get(page.key) || null}
-                      panels={page.blocks.flatMap((b) => b.sentences.map((s) => s.primaryPanel))}
-                      anchorMap={sentenceRefs.current}
-                      layoutKey={`${pageBodyMinH}-${sheetZoom}-${panels.length}`}
-                    />
                     {page.blocks.map((block, bIdx) => {
                       const firstPanel = block.sentences[0].primaryPanel;
                       const prevBlock = bIdx > 0 ? page.blocks[bIdx - 1] : null;

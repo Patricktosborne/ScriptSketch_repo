@@ -3,6 +3,16 @@ import { StoryboardPanel, VectorElement } from '../types';
 import { drawVectorElements, hitTestVectorElement } from '../drawing/vectorRenderer';
 
 /**
+ * Shared brush-to-script scale factor so Pen & Brush strokes on the screenplay
+ * match the exact visual line weight of the thumbnails right beside them.
+ */
+export const SCRIPT_MARKUP_BRUSH_SCALE = 0.14;
+
+export function scaleBrushForScript(size: number, floor = 1.0): number {
+  return Math.max(floor, size * SCRIPT_MARKUP_BRUSH_SCALE);
+}
+
+/**
  * Find the nearest rendered script sentence anchor `<span>` to a screen pointer coordinate.
  * Weights vertical distance more strongly than horizontal distance so margin scribbles
  * to the left or right of a line attach cleanly to that exact line.
@@ -17,6 +27,7 @@ export function findNearestScriptAnchor(
   let bestScore = Infinity;
 
   for (const [panelId, el] of anchorMap.entries()) {
+    if (!el.isConnected) continue;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
     const clampedX = Math.max(rect.left, Math.min(rect.right, clientX));
@@ -53,7 +64,7 @@ export function eraseScriptMarkupAtClient(
     const markup = panel.scriptMarkupElements;
     if (!markup || markup.length === 0) continue;
     const el = anchorMap.get(panel.id);
-    if (!el) continue;
+    if (!el || !el.isConnected) continue;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
     const lx = (clientX - rect.left) / safeZoom;
@@ -71,25 +82,26 @@ export function eraseScriptMarkupAtClient(
 }
 
 interface ScriptMarkupOverlayProps {
-  /** Container element that holds the rendered script lines (canvas overlays it unclipped) */
-  containerEl: HTMLElement | null;
-  /** Panels whose `scriptMarkupElements` should be rendered */
+  /** Panels whose `scriptMarkupElements` should be rendered on this page/container */
   panels: StoryboardPanel[];
-  /** Map of panelId -> sentence anchor HTMLElement inside containerEl */
+  /** Map of panelId -> sentence anchor HTMLElement */
   anchorMap: Map<string, HTMLElement>;
-  /** Revision counter / layout trigger so markup repositions immediately after reflow */
+  /** Current CSS zoom scale of the container (1 for Script Page, sheetZoom for Page-Thumbs) */
+  zoomScale?: number;
+  /** Revision/layout trigger so markup repositions immediately after reflow */
   layoutKey: string | number;
 }
 
 /**
  * Unclipped transparent canvas overlay that renders freehand script markups directly
- * on top of screenplay text, anchored to each sentence's top-left so scribbles move
- * automatically whenever the script is edited or revised!
+ * on top of the entire screenplay page (including margins & off-text space), anchored
+ * to each sentence's top-left via exact bounding rects so strokes NEVER disappear
+ * and move automatically whenever the script is edited or revised!
  */
 export const ScriptMarkupOverlay: React.FC<ScriptMarkupOverlayProps> = ({
-  containerEl,
   panels,
   anchorMap,
+  zoomScale = 1,
   layoutKey,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -100,56 +112,59 @@ export const ScriptMarkupOverlay: React.FC<ScriptMarkupOverlayProps> = ({
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !containerEl) return;
+    if (!canvas || !hasAnyMarkup) return;
+    const parent = canvas.parentElement;
+    if (!parent) return;
 
-    const w = Math.max(1, containerEl.clientWidth);
-    const h = Math.max(1, containerEl.scrollHeight);
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const renderNow = () => {
+      const w = Math.max(1, parent.clientWidth);
+      const h = Math.max(1, parent.scrollHeight);
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const safeZoom = Math.max(0.1, zoomScale);
 
-    // Guard against huge canvas allocations on very long raw scripts
-    const maxDim = 14000;
-    const clampedH = Math.min(h, maxDim);
-    const targetW = Math.max(1, Math.round(w * dpr));
-    const targetH = Math.max(1, Math.round(clampedH * dpr));
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
-    }
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.scale(canvas.width / w, canvas.height / clampedH);
-
-    const getRelPos = (el: HTMLElement): { x: number; y: number } => {
-      let x = 0;
-      let y = 0;
-      let cur: HTMLElement | null = el;
-      while (cur && cur !== containerEl) {
-        x += cur.offsetLeft;
-        y += cur.offsetTop;
-        cur = cur.offsetParent as HTMLElement | null;
+      const maxDim = 16000;
+      const clampedH = Math.min(h, maxDim);
+      const targetW = Math.max(1, Math.round(w * dpr));
+      const targetH = Math.max(1, Math.round(clampedH * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
       }
-      return { x, y };
+      canvas.style.height = `${clampedH}px`;
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const parentRect = parent.getBoundingClientRect();
+
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.scale(canvas.width / w, canvas.height / clampedH);
+
+      for (const panel of panels) {
+        const markup = panel.scriptMarkupElements;
+        if (!markup || markup.length === 0) continue;
+        const anchor = anchorMap.get(panel.id);
+        if (!anchor || !anchor.isConnected) continue;
+        const aRect = anchor.getBoundingClientRect();
+        if (aRect.width <= 0 || aRect.height <= 0) continue;
+        // Exact logical position inside parent (works reliably through any nested divs or CSS transforms!)
+        const relX = (aRect.left - parentRect.left) / safeZoom + parent.scrollLeft;
+        const relY = (aRect.top - parentRect.top) / safeZoom + parent.scrollTop;
+        ctx.save();
+        ctx.translate(relX, relY);
+        drawVectorElements(ctx, markup);
+        ctx.restore();
+      }
+
+      ctx.restore();
     };
 
-    for (const panel of panels) {
-      const markup = panel.scriptMarkupElements;
-      if (!markup || markup.length === 0) continue;
-      const anchor = anchorMap.get(panel.id);
-      if (!anchor) continue;
-      const pos = getRelPos(anchor);
-      ctx.save();
-      ctx.translate(pos.x, pos.y);
-      drawVectorElements(ctx, markup);
-      ctx.restore();
-    }
-
-    ctx.restore();
-  }, [containerEl, panels, anchorMap, layoutKey, hasAnyMarkup]);
+    renderNow();
+    const raf = requestAnimationFrame(renderNow);
+    return () => cancelAnimationFrame(raf);
+  }, [panels, anchorMap, zoomScale, layoutKey, hasAnyMarkup]);
 
   if (!hasAnyMarkup) return null;
 
@@ -161,7 +176,6 @@ export const ScriptMarkupOverlay: React.FC<ScriptMarkupOverlayProps> = ({
         top: 0,
         left: 0,
         width: '100%',
-        height: containerEl ? Math.min(containerEl.scrollHeight, 14000) : '100%',
         pointerEvents: 'none',
         zIndex: 12,
       }}

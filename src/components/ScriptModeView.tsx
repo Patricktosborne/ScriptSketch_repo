@@ -42,6 +42,7 @@ import { ScriptMarginSheet } from './ScriptMarginSheet';
 import {
   eraseScriptMarkupAtClient,
   findNearestScriptAnchor,
+  scaleBrushForScript,
   ScriptMarkupOverlay,
 } from './ScriptMarkupOverlay';
 
@@ -294,9 +295,9 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
           kind: 'stroke',
           brushType: tool === 'charcoal' ? 'charcoal' : 'pen',
           color,
-          size: Math.max(1.2, brushSize * 0.45),
-          minSize: brushMinSize !== undefined ? Math.max(0.6, brushMinSize * 0.45) : undefined,
-          maxSize: brushMaxSize !== undefined ? Math.max(1.6, brushMaxSize * 0.45) : undefined,
+          size: scaleBrushForScript(brushSize, 1.0),
+          minSize: brushMinSize !== undefined ? scaleBrushForScript(brushMinSize, 0.5) : undefined,
+          maxSize: brushMaxSize !== undefined ? scaleBrushForScript(brushMaxSize, 1.4) : undefined,
           pressureEnabled,
           points: pts.map((p) => ({
             x: p.clientX,
@@ -494,9 +495,9 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
         brushType: tool === 'charcoal' ? 'charcoal' : 'pen',
         points: finalPts,
         color,
-        size: Math.max(1.2, brushSize * 0.45),
-        minSize: brushMinSize !== undefined ? Math.max(0.6, brushMinSize * 0.45) : undefined,
-        maxSize: brushMaxSize !== undefined ? Math.max(1.6, brushMaxSize * 0.45) : undefined,
+        size: scaleBrushForScript(brushSize, 1.0),
+        minSize: brushMinSize !== undefined ? scaleBrushForScript(brushMinSize, 0.5) : undefined,
+        maxSize: brushMaxSize !== undefined ? scaleBrushForScript(brushMaxSize, 1.4) : undefined,
         pressureEnabled,
       });
       onUpdateScriptMarkup(targetPanel.id, [...(targetPanel.scriptMarkupElements || []), newStroke]);
@@ -1368,9 +1369,9 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
             }}
           >
             <ScriptMarkupOverlay
-              containerEl={formattedPageRef.current}
               panels={panels}
               anchorMap={formattedSentenceRefs.current}
+              zoomScale={1}
               layoutKey={`${markupLayoutTick}-${panels.length}`}
             />
             {paragraphBlocks.map((block, bIdx) => {
