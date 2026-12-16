@@ -1566,7 +1566,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     gradientEndColor,
     effectiveLayer,
     sketchLayerOpacity,
-    getLayerElements,
+    getAllVisibleThumbElements,
     getThumbCanvasRect,
   ]);
 
