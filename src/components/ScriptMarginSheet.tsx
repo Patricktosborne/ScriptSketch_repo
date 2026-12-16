@@ -19,6 +19,7 @@ import {
   cloneVectorElements,
   computeVectorPaintBucketFill,
   drawVectorElements,
+  drawVectorFill,
   drawVectorStroke,
   getElementsBoundingBox,
   hitTestVectorElement,
@@ -1214,15 +1215,37 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
       (activeDrawTool === 'lasso-fill' || activeDrawTool === 'gradient-lasso') &&
       pts.length > 1
     ) {
-      ctx.beginPath();
-      ctx.moveTo(pts[0].clientX, pts[0].clientY);
-      for (let i = 1; i < pts.length; i++) {
-        ctx.lineTo(pts[i].clientX, pts[i].clientY);
+      const polyPts = pts.map((p) => ({ x: p.clientX, y: p.clientY }));
+      let gradientSpec: VectorFill['gradient'] = undefined;
+      if (activeDrawTool === 'gradient-lasso') {
+        const p0 = polyPts[0];
+        let far = polyPts[Math.floor(polyPts.length / 2)] || p0;
+        let maxD = 0;
+        for (const q of polyPts) {
+          const d = Math.hypot(q.x - p0.x, q.y - p0.y);
+          if (d > maxD) {
+            maxD = d;
+            far = q;
+          }
+        }
+        gradientSpec = {
+          x1: p0.x,
+          y1: p0.y,
+          x2: far.x,
+          y2: far.y,
+          endColor: gradientEndColor || undefined,
+        };
       }
-      ctx.closePath();
-      ctx.fillStyle = color;
-      ctx.globalAlpha = Math.min(fillOpacity, 0.55);
-      ctx.fill();
+      if (polyPts.length >= 3) {
+        drawVectorFill(ctx, {
+          id: 'preview-fill',
+          kind: 'fill',
+          points: polyPts,
+          color,
+          opacity: fillOpacity,
+          gradient: gradientSpec,
+        });
+      }
     } else if (activeDrawTool === 'select' && pts.length > 1) {
       ctx.beginPath();
       ctx.moveTo(pts[0].clientX, pts[0].clientY);
@@ -1250,6 +1273,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     brushMaxSize,
     pressureEnabled,
     smoothing,
+    gradientEndColor,
     getLayerElements,
     getThumbCanvasRect,
   ]);

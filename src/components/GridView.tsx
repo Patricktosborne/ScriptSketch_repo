@@ -887,8 +887,7 @@ export const GridView: React.FC<GridViewProps> = ({
       }
       ctx.closePath();
       ctx.fillStyle = color;
-      // Keep lines underneath clearly visible while lasso-filling in Grid Mode
-      ctx.globalAlpha = Math.min(fillOpacity, 0.55);
+      ctx.globalAlpha = fillOpacity;
       ctx.fill();
     } else if (activeDrawTool === 'select' && pts.length > 1) {
       ctx.beginPath();
