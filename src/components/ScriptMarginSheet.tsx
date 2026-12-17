@@ -134,7 +134,8 @@ interface ScriptMarginSheetProps {
 }
 
 // Fixed logical 11×17 studio spread dimensions (scales cleanly as one single image without reflowing text!)
-const SHEET_SCRIPT_COL_W = 540;
+// 26px left pad + 492px text (matches Script Page 1:1) + 56px right markup margin = 574px
+const SHEET_SCRIPT_COL_W = 574;
 const SHEET_MARGIN_COL_W = 780;
 const SHEET_TOTAL_W = SHEET_SCRIPT_COL_W + SHEET_MARGIN_COL_W;
 const MARGIN_PAD_X = 16;
@@ -3121,7 +3122,7 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                     style={{
                       width: SHEET_SCRIPT_COL_W,
                       flexShrink: 0,
-                      padding: '18px 22px 24px 26px',
+                      padding: '18px 56px 24px 26px',
                       boxSizing: 'border-box',
                       position: 'relative',
                       overflow: 'hidden',

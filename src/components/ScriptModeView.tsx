@@ -1442,8 +1442,8 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
             onPointerUp={handleFormattedPagePointerUp}
             onPointerCancel={handleFormattedPagePointerUp}
             style={{
-              flex: '1 1 720px',
-              maxWidth: 820,
+              flex: '0 1 620px',
+              maxWidth: 620,
               height: '100%',
               overflowY: 'auto',
               background: '#181818',
