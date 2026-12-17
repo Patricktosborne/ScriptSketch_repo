@@ -406,7 +406,7 @@ export type ProjectToolSettings = Record<DrawingToolId, ToolPreset>;
 
 export function createDefaultToolSettings(palette: ProjectPalette = DEFAULT_PALETTE): ProjectToolSettings {
   return {
-    pen: { color: palette.greys[0], size: 6, minSize: 2, maxSize: 10, smoothing: 3, opacity: 1 },
+    pen: { color: palette.greys[0], size: 10, minSize: 4, maxSize: 16, smoothing: 3, opacity: 1 },
     charcoal: { color: palette.greys[3], size: 18, minSize: 8, maxSize: 28, smoothing: 2, opacity: 1 },
     'lasso-fill': { color: palette.greys[3], size: 6, smoothing: 3, opacity: 1 },
     'gradient-lasso': { color: '#ffffff', size: 6, smoothing: 3, opacity: 1 },

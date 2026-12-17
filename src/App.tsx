@@ -339,7 +339,6 @@ export const App: React.FC = () => {
     });
     setIsEditingPerspective(false);
   }, []);
-  const prevDrawToolRef = useRef<ToolType>('pen');
   const activeDrawingTool: DrawingToolId =
     tool === 'charcoal' ||
     tool === 'lasso-fill' ||
@@ -441,7 +440,7 @@ export const App: React.FC = () => {
     (nextOpacity: number) => updateActiveToolSetting({ opacity: nextOpacity }),
     [updateActiveToolSetting]
   );
-  const [pressureEnabled, setPressureEnabled] = useState<boolean>(true);
+  const [pressureEnabled, setPressureEnabled] = useState<boolean>(false);
   const [paintBucketGapSensitivity, setPaintBucketGapSensitivityState] = useState<number>(() => {
     try {
       const raw = localStorage.getItem('scriptsketch_bucket_gap_v1');
@@ -1767,22 +1766,6 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
   useEffect(() => {
     if (!showSplash) setHasEnteredWorkspace(true);
   }, [showSplash]);
-
-  // Every time Grid Mode is activated, default to the Hand (pan) tool so the user
-  // can scroll/navigate safely and explicitly pick a draw tool when ready.
-  // Restores the previous drawing tool when returning to Draw Mode if still on Hand.
-  const prevShowGridRef = useRef(showGridView);
-  useEffect(() => {
-    if (showGridView && !prevShowGridRef.current) {
-      setTool((curr) => {
-        if (curr !== 'pan') prevDrawToolRef.current = curr;
-        return 'pan';
-      });
-    } else if (!showGridView && prevShowGridRef.current) {
-      setTool((curr) => (curr === 'pan' ? prevDrawToolRef.current || 'pen' : curr));
-    }
-    prevShowGridRef.current = showGridView;
-  }, [showGridView]);
 
   // Reset activeDrawLayer to character if project-wide Sketch Mode is disabled
   useEffect(() => {

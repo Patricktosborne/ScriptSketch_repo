@@ -284,6 +284,24 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
 
   useEffect(() => () => cancelPageTouchGlide(), [cancelPageTouchGlide]);
 
+  // iPadOS Safari: prevent native Scribble / text-selection / scroll from cancelling Apple Pencil
+  // strokes in Script Markup mode (our PointerEvent handler handles both Pencil drawing & finger scrolling)
+  useEffect(() => {
+    const el = formattedPageRef.current;
+    if (!el || !scriptMarkupMode || viewMode !== 'formatted' || thumbSheetMode) return;
+    const onTouch = (ev: TouchEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target && target.closest('button, input, textarea, select')) return;
+      ev.preventDefault();
+    };
+    el.addEventListener('touchstart', onTouch, { passive: false });
+    el.addEventListener('touchmove', onTouch, { passive: false });
+    return () => {
+      el.removeEventListener('touchstart', onTouch);
+      el.removeEventListener('touchmove', onTouch);
+    };
+  }, [scriptMarkupMode, viewMode, thumbSheetMode]);
+
   useEffect(() => {
     if (viewMode !== 'formatted' || thumbSheetMode) return;
     const raf = requestAnimationFrame(() => setMarkupLayoutTick((t) => t + 1));
@@ -1462,6 +1480,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
               touchAction: scriptMarkupMode ? 'none' : 'pan-y',
               userSelect: scriptMarkupMode ? 'none' : undefined,
               WebkitUserSelect: scriptMarkupMode ? 'none' : undefined,
+              WebkitTouchCallout: scriptMarkupMode ? 'none' : undefined,
               cursor: scriptMarkupMode
                 ? tool === 'eraser'
                   ? 'cell'

@@ -1041,6 +1041,24 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     });
   }, []);
 
+  // iPadOS Safari: prevent native Scribble / text-callout / rubber-band scroll from cancelling
+  // Apple Pencil strokes over the script column or thumbnails in Page-Thumbs mode
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const onTouch = (ev: TouchEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target && target.closest('button, input, textarea, select')) return;
+      ev.preventDefault();
+    };
+    el.addEventListener('touchstart', onTouch, { passive: false });
+    el.addEventListener('touchmove', onTouch, { passive: false });
+    return () => {
+      el.removeEventListener('touchstart', onTouch);
+      el.removeEventListener('touchmove', onTouch);
+    };
+  }, []);
+
   // Track Spacebar for 2D pan, Ctrl/Cmd+C/V for Copy/Paste drawings, Delete for Lasso selection,
   // Alt+Up/Down for row nudge, Escape to clear selection, & Enter to open Draw Mode
   useEffect(() => {
@@ -3041,6 +3059,8 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
           position: 'relative',
           touchAction: 'none',
           userSelect: 'none',
+          WebkitUserSelect: 'none',
+          WebkitTouchCallout: 'none',
         }}
       >
         {/* Zoomable Stack of Physical 11×17 Sequence Pages (half-thumbnail drop-shadow page breaks + 50% grey SEQ headlines!) */}
