@@ -144,8 +144,9 @@ export const ScriptMarkupOverlay: React.FC<ScriptMarkupOverlayProps> = ({
       canvas.style.height = `${clampedH}px`;
 
       const scrollTop = viewportScrollMode ? parent.scrollTop : 0;
+      const scrollLeft = viewportScrollMode ? parent.scrollLeft : 0;
       if (viewportScrollMode) {
-        canvas.style.transform = `translate3d(0, ${scrollTop}px, 0)`;
+        canvas.style.transform = `translate3d(${scrollLeft}px, ${scrollTop}px, 0)`;
       } else if (canvas.style.transform) {
         canvas.style.transform = '';
       }
@@ -171,12 +172,19 @@ export const ScriptMarkupOverlay: React.FC<ScriptMarkupOverlayProps> = ({
         if (aRect.width <= 0 || aRect.height <= 0) continue;
         if (viewportScrollMode && (aRect.bottom < cullTop || aRect.top > cullBottom)) continue;
         // Exact logical position inside parent's padding box (subtract clientLeft/clientTop border!)
-        const relX = (aRect.left - parentRect.left) / safeZoom - parent.clientLeft + parent.scrollLeft;
+        // In viewportScrollMode, parent is unscaled and inner content is scaled by safeZoom,
+        // so canvas coordinates are 1:1 screen pixels and we apply ctx.scale(safeZoom, safeZoom).
+        const relX = viewportScrollMode
+          ? aRect.left - parentRect.left - parent.clientLeft
+          : (aRect.left - parentRect.left) / safeZoom - parent.clientLeft + parent.scrollLeft;
         const relY = viewportScrollMode
-          ? (aRect.top - parentRect.top) / safeZoom - parent.clientTop
+          ? aRect.top - parentRect.top - parent.clientTop
           : (aRect.top - parentRect.top) / safeZoom - parent.clientTop + parent.scrollTop;
         ctx.save();
         ctx.translate(relX, relY);
+        if (viewportScrollMode && safeZoom !== 1) {
+          ctx.scale(safeZoom, safeZoom);
+        }
         drawVectorElements(ctx, markup);
         ctx.restore();
       }

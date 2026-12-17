@@ -259,20 +259,37 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   const railRef = useRef<HTMLDivElement>(null);
   const outerScriptWrapRef = useRef<HTMLDivElement>(null);
   const formattedPageRef = useRef<HTMLDivElement>(null);
+  const formattedContentRef = useRef<HTMLDivElement>(null);
   const formattedSentenceRefs = useRef<Map<string, HTMLElement>>(new Map());
   const markupLiveCanvasRef = useRef<HTMLCanvasElement>(null);
   const liveCanvasRectRef = useRef<DOMRect | null>(null);
   const liveRenderRafRef = useRef<number | null>(null);
+  const [pageZoom, setPageZoom] = useState(1);
+  const pageZoomRef = useRef(1);
+  pageZoomRef.current = pageZoom;
+  const [formattedContentH, setFormattedContentH] = useState(800);
+  const pageTouchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pagePinchRef = useRef<{
+    active: boolean;
+    startDist: number;
+    startZoom: number;
+    contentX: number;
+    contentY: number;
+  }>({ active: false, startDist: 1, startZoom: 1, contentX: 0, contentY: 0 });
   const markupLivePtsRef = useRef<
     { clientX: number; clientY: number; pressure: number; opacity?: number }[] | null
   >(null);
   const isErasingPageMarkupRef = useRef(false);
   const pageTouchScrollRef = useRef<{
     pointerId: number;
+    startX: number;
     startY: number;
+    startScrollLeft: number;
     startScrollTop: number;
+    lastX: number;
     lastY: number;
     lastTime: number;
+    vx: number;
     vy: number;
   } | null>(null);
   const pageTouchGlideRafRef = useRef<number | null>(null);
@@ -287,21 +304,65 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
 
   useEffect(() => () => cancelPageTouchGlide(), [cancelPageTouchGlide]);
 
-  // iPadOS Safari: prevent native Scribble / text-selection / scroll from cancelling Apple Pencil
-  // strokes in Script Markup mode (our PointerEvent handler handles both Pencil drawing & finger/margin scrolling)
+  // Keep scaled wrapper height synced with unscaled script content height for clean scrolling at any zoom
+  useEffect(() => {
+    const contentEl = formattedContentRef.current;
+    if (!contentEl || viewMode !== 'formatted' || thumbSheetMode) return;
+    const syncH = () => {
+      const h = contentEl.scrollHeight;
+      if (h > 0) setFormattedContentH(h);
+    };
+    syncH();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(syncH);
+      ro.observe(contentEl);
+      return () => ro.disconnect();
+    }
+    return undefined;
+  }, [viewMode, thumbSheetMode, panels.length]);
+
+  // iPadOS Safari: prevent native Scribble / text-selection / browser page-zoom from cancelling
+  // Apple Pencil strokes or our 2-finger Script Page pinch-zoom
   useEffect(() => {
     const el = outerScriptWrapRef.current;
-    if (!el || !scriptMarkupMode || viewMode !== 'formatted' || thumbSheetMode) return;
+    if (!el || viewMode !== 'formatted' || thumbSheetMode) return;
     const onTouch = (ev: TouchEvent) => {
       const target = ev.target as HTMLElement | null;
       if (target && target.closest('button, input, textarea, select')) return;
+      if (scriptMarkupMode || ev.touches.length >= 2) {
+        ev.preventDefault();
+      }
+    };
+    const onWheel = (ev: WheelEvent) => {
+      if (!ev.ctrlKey && !ev.metaKey) return;
       ev.preventDefault();
+      const container = formattedPageRef.current;
+      const prevZ = pageZoomRef.current;
+      const factor = Math.exp(-ev.deltaY * 0.003);
+      const nextZ = Math.max(0.75, Math.min(2.5, Number((prevZ * factor).toFixed(3))));
+      if (Math.abs(nextZ - prevZ) < 0.001) return;
+      if (container) {
+        const rect = container.getBoundingClientRect();
+        const contentX = (ev.clientX - rect.left + container.scrollLeft) / prevZ;
+        const contentY = (ev.clientY - rect.top + container.scrollTop) / prevZ;
+        pageZoomRef.current = nextZ;
+        setPageZoom(nextZ);
+        requestAnimationFrame(() => {
+          container.scrollLeft = Math.max(0, contentX * nextZ - (ev.clientX - rect.left));
+          container.scrollTop = Math.max(0, contentY * nextZ - (ev.clientY - rect.top));
+        });
+      } else {
+        pageZoomRef.current = nextZ;
+        setPageZoom(nextZ);
+      }
     };
     el.addEventListener('touchstart', onTouch, { passive: false });
     el.addEventListener('touchmove', onTouch, { passive: false });
+    el.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       el.removeEventListener('touchstart', onTouch);
       el.removeEventListener('touchmove', onTouch);
+      el.removeEventListener('wheel', onWheel);
     };
   }, [scriptMarkupMode, viewMode, thumbSheetMode]);
 
@@ -343,14 +404,15 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
           ...(p.opacity !== undefined ? { opacity: p.opacity } : {}),
         }));
         const previewPts = smoothing > 0 ? smoothStrokePoints(rawPts, smoothing) : rawPts;
+        const z = pageZoomRef.current;
         const previewStroke: VectorStroke = {
           id: 'page-markup-preview',
           kind: 'stroke',
           brushType: tool === 'charcoal' ? 'charcoal' : 'pen',
           color,
-          size: scaleBrushForScript(brushSize, 1.0),
-          minSize: brushMinSize !== undefined ? scaleBrushForScript(brushMinSize, 0.5) : undefined,
-          maxSize: brushMaxSize !== undefined ? scaleBrushForScript(brushMaxSize, 1.4) : undefined,
+          size: scaleBrushForScript(brushSize, 1.0) * z,
+          minSize: brushMinSize !== undefined ? scaleBrushForScript(brushMinSize, 0.5) * z : undefined,
+          maxSize: brushMaxSize !== undefined ? scaleBrushForScript(brushMaxSize, 1.4) * z : undefined,
           pressureEnabled,
           points: previewPts,
         };
@@ -407,10 +469,14 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     } catch {}
     pageTouchScrollRef.current = {
       pointerId: e.pointerId,
+      startX: e.clientX,
       startY: e.clientY,
+      startScrollLeft: container.scrollLeft,
       startScrollTop: container.scrollTop,
+      lastX: e.clientX,
       lastY: e.clientY,
       lastTime: performance.now(),
+      vx: 0,
       vy: 0,
     };
   };
@@ -418,6 +484,32 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   const handleOuterWrapPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     cancelPageTouchGlide();
     if (viewMode !== 'formatted' || thumbSheetMode) return;
+    if (e.pointerType === 'touch') {
+      pageTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pageTouchesRef.current.size === 2) {
+        // Begin locked-anchor 2-finger pinch-zoom!
+        pageTouchScrollRef.current = null;
+        markupLivePtsRef.current = null;
+        isErasingPageMarkupRef.current = false;
+        renderPageMarkupLive();
+        const pts = Array.from(pageTouchesRef.current.values());
+        const dist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        const midX = (pts[0].x + pts[1].x) * 0.5;
+        const midY = (pts[0].y + pts[1].y) * 0.5;
+        const container = formattedPageRef.current;
+        const rect = container?.getBoundingClientRect();
+        const curZ = pageZoomRef.current;
+        pagePinchRef.current = {
+          active: true,
+          startDist: dist,
+          startZoom: curZ,
+          contentX: rect && container ? (midX - rect.left + container.scrollLeft) / curZ : 0,
+          contentY: rect && container ? (midY - rect.top + container.scrollTop) / curZ : 0,
+        };
+        return;
+      }
+      if (pageTouchesRef.current.size > 2) return;
+    }
     if (!e.isPrimary) return;
     // If pointer started OUTSIDE the 620px script page (left/right outer margins), dragging scrolls the script!
     const pageEl = formattedPageRef.current;
@@ -428,6 +520,12 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
 
   const handleFormattedPagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     cancelPageTouchGlide();
+    if (e.pointerType === 'touch') {
+      // Let outer wrapper track multi-finger pinch touches
+      if (pageTouchesRef.current.size >= 1 && !pageTouchesRef.current.has(e.pointerId)) {
+        return;
+      }
+    }
     if (!onUpdateScriptMarkup) return;
     if (!scriptMarkupMode) return;
     if (!e.isPrimary) return;
@@ -460,7 +558,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
         formattedSentenceRefs.current,
         e.clientX,
         e.clientY,
-        1,
+        pageZoomRef.current,
         onUpdateScriptMarkup
       );
       return;
@@ -484,6 +582,29 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   };
 
   const handleFormattedPagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') {
+      if (pageTouchesRef.current.has(e.pointerId)) {
+        pageTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+      if (pageTouchesRef.current.size === 2 && pagePinchRef.current.active) {
+        const pts = Array.from(pageTouchesRef.current.values());
+        const currDist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        const midX = (pts[0].x + pts[1].x) * 0.5;
+        const midY = (pts[0].y + pts[1].y) * 0.5;
+        const p = pagePinchRef.current;
+        const nextZ = Math.max(0.75, Math.min(2.5, p.startZoom * (currDist / p.startDist)));
+        pageZoomRef.current = nextZ;
+        setPageZoom(nextZ);
+        const container = formattedPageRef.current;
+        if (container) {
+          const rect = container.getBoundingClientRect();
+          container.scrollLeft = Math.max(0, p.contentX * nextZ - (midX - rect.left));
+          container.scrollTop = Math.max(0, p.contentY * nextZ - (midY - rect.top));
+        }
+        return;
+      }
+      if (pageTouchesRef.current.size >= 2) return;
+    }
     if (pageTouchScrollRef.current && e.pointerId === pageTouchScrollRef.current.pointerId) {
       const container = formattedPageRef.current;
       const ts = pageTouchScrollRef.current;
@@ -491,11 +612,15 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
         const now = performance.now();
         const dt = now - ts.lastTime;
         if (dt >= 4) {
+          const instVx = (ts.lastX - e.clientX) / dt;
           const instVy = (ts.lastY - e.clientY) / dt;
+          ts.vx = ts.vx * 0.35 + instVx * 0.65;
           ts.vy = ts.vy * 0.35 + instVy * 0.65;
+          ts.lastX = e.clientX;
           ts.lastY = e.clientY;
           ts.lastTime = now;
         }
+        container.scrollLeft = ts.startScrollLeft + (ts.startX - e.clientX);
         container.scrollTop = ts.startScrollTop + (ts.startY - e.clientY);
       }
       return;
@@ -507,7 +632,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
         formattedSentenceRefs.current,
         e.clientX,
         e.clientY,
-        1,
+        pageZoomRef.current,
         onUpdateScriptMarkup
       );
       return;
@@ -545,7 +670,13 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     schedulePageMarkupLive();
   };
 
-  const handleFormattedPagePointerUp = () => {
+  const handleFormattedPagePointerUp = (e?: React.PointerEvent<HTMLDivElement>) => {
+    if (e && e.pointerType === 'touch') {
+      pageTouchesRef.current.delete(e.pointerId);
+      if (pageTouchesRef.current.size < 2) {
+        pagePinchRef.current.active = false;
+      }
+    }
     if (liveRenderRafRef.current !== null) {
       cancelAnimationFrame(liveRenderRafRef.current);
       liveRenderRafRef.current = null;
@@ -554,7 +685,11 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     if (pageTouchScrollRef.current) {
       const ts = pageTouchScrollRef.current;
       pageTouchScrollRef.current = null;
-      if (performance.now() - ts.lastTime < 90 && Math.abs(ts.vy) > 0.08) {
+      if (
+        performance.now() - ts.lastTime < 90 &&
+        (Math.abs(ts.vy) > 0.08 || Math.abs(ts.vx) > 0.08)
+      ) {
+        let vx = Math.max(-2.2, Math.min(2.2, ts.vx));
         let vy = Math.max(-2.6, Math.min(2.6, ts.vy));
         let lastT = performance.now();
         const step = (now: number) => {
@@ -565,10 +700,12 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
           }
           const dt = Math.min(34, Math.max(4, now - lastT));
           lastT = now;
+          container.scrollLeft += vx * dt;
           container.scrollTop += vy * dt;
           const decay = Math.pow(0.92, dt / 16.67);
+          vx *= decay;
           vy *= decay;
-          if (Math.abs(vy) < 0.025) {
+          if (Math.abs(vx) < 0.025 && Math.abs(vy) < 0.025) {
             pageTouchGlideRafRef.current = null;
             return;
           }
@@ -597,9 +734,10 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     const targetPanel = panels.find((p) => p.id === anchor.panelId);
     if (!targetPanel) return;
 
+    const z = Math.max(0.2, pageZoomRef.current);
     const localPts: VectorPoint[] = pts.map((p) => ({
-      x: p.clientX - anchor.rect.left,
-      y: p.clientY - anchor.rect.top,
+      x: (p.clientX - anchor.rect.left) / z,
+      y: (p.clientY - anchor.rect.top) / z,
       pressure: p.pressure,
       ...(p.opacity !== undefined ? { opacity: p.opacity } : {}),
     }));
@@ -1204,7 +1342,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
             </button>
           </div>
 
-          {/* Freehand Script Markup toggle (Apple Pencil also draws automatically on the script!) */}
+          {/* Freehand Script Markup toggle */}
           {onToggleScriptMarkupMode && viewMode === 'formatted' && (
             <button
               className={`ss-btn ${scriptMarkupMode ? 'ss-btn-active' : ''}`}
@@ -1214,6 +1352,39 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
             >
               <PenTool size={13} /> Markup Script
             </button>
+          )}
+
+          {/* Script Page Zoom controls (also supports 2-finger pinch-zoom & Ctrl+Wheel!) */}
+          {viewMode === 'formatted' && !thumbSheetMode && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+              <button
+                type="button"
+                className="ss-btn"
+                style={{ padding: '3px 7px', fontSize: 11 }}
+                onClick={() => setPageZoom((z) => Math.max(0.75, Number((z - 0.15).toFixed(2))))}
+                title="Zoom Out Script (Pinch or Ctrl+Scroll)"
+              >
+                −
+              </button>
+              <button
+                type="button"
+                className="ss-btn font-script"
+                style={{ flex: 1, justifyContent: 'center', padding: '3px 4px', fontSize: 10.5 }}
+                onClick={() => setPageZoom(1)}
+                title="Reset Script Zoom to 100%"
+              >
+                {Math.round(pageZoom * 100)}%
+              </button>
+              <button
+                type="button"
+                className="ss-btn"
+                style={{ padding: '3px 7px', fontSize: 11 }}
+                onClick={() => setPageZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
+                title="Zoom In Script (Pinch or Ctrl+Scroll)"
+              >
+                +
+              </button>
+            </div>
           )}
 
           {/* Insert Sequence Marker (+ SEQ) */}
@@ -1520,14 +1691,15 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
             ref={formattedPageRef}
             onPointerDown={handleFormattedPagePointerDown}
             style={{
-              flex: '0 1 620px',
-              maxWidth: 620,
+              flex: `0 1 ${Math.round(620 * pageZoom)}px`,
+              maxWidth: '100%',
               height: '100%',
               overflowY: 'auto',
+              overflowX: pageZoom > 1.01 ? 'auto' : 'hidden',
               background: '#181818',
               border: '1px solid rgba(255,255,255,0.1)',
               borderRadius: 10,
-              padding: '24px 0',
+              padding: 0,
               position: 'relative',
               touchAction: scriptMarkupMode ? 'none' : 'pan-y',
               userSelect: scriptMarkupMode ? 'none' : undefined,
@@ -1543,10 +1715,26 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
             <ScriptMarkupOverlay
               panels={panels}
               anchorMap={formattedSentenceRefs.current}
-              zoomScale={1}
-              layoutKey={`${markupLayoutTick}-${panels.length}`}
+              zoomScale={pageZoom}
+              layoutKey={`${markupLayoutTick}-${panels.length}-${pageZoom.toFixed(3)}`}
               viewportScrollMode
             />
+            <div
+              style={{
+                width: Math.round(620 * pageZoom),
+                minHeight: Math.round(formattedContentH * pageZoom),
+                position: 'relative',
+              }}
+            >
+            <div
+              ref={formattedContentRef}
+              style={{
+                width: 620,
+                padding: '24px 0',
+                transform: pageZoom === 1 ? undefined : `scale(${pageZoom})`,
+                transformOrigin: 'top left',
+              }}
+            >
             {paragraphBlocks.map((block, bIdx) => {
               const idx = block.firstPanelIndex;
               const panel = block.sentences[0].primaryPanel;
@@ -2206,6 +2394,8 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                 </React.Fragment>
               );
             })}
+            </div>
+            </div>
           </div>
         ) : (
           <textarea
