@@ -747,6 +747,7 @@ export const App: React.FC = () => {
   // Hidden file inputs for non-Electron / web / iOS fallback
   const scriptInputRef = useRef<HTMLInputElement>(null);
   const revisionInputRef = useRef<HTMLInputElement>(null);
+  const pendingFreshScriptRef = useRef(false);
   const projectInputRef = useRef<HTMLInputElement>(null);
   const colorPickerRef = useRef<HTMLInputElement>(null);
   const [editingSwatch, setEditingSwatch] = useState<{
@@ -3249,19 +3250,25 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
     }
   };
 
-  const applyImportedScript = (content: string, fileName: string, _isRevision: boolean) => {
+  const applyImportedScript = (
+    content: string,
+    fileName: string,
+    _isRevision: boolean,
+    forceFresh = false
+  ) => {
     const parsed = parseScreenplay(content, fileName);
     if (parsed.lines.length === 0) {
       showToast('No screenplay lines detected in file.');
       return;
     }
 
-    // Always compare against current script when importing over an existing project/script:
-    // open the interactive Scene-Aware Script Compare & Merge modal so the artist can inspect moved/updated/new/cut scenes,
-    // approve chunks, and drag or re-attach drawn panels before committing!
+    // When NOT doing a Fresh New open, compare against current script so the artist can inspect
+    // moved/updated/new/cut scenes, approve chunks, and re-attach drawn panels before committing!
     const hasExistingDrawings = project.panels.some((p) => p.elements.length > 0);
     const isImportingOverExisting =
-      project.panels.length > 0 && (_isRevision || hasExistingDrawings || !showSplash);
+      !forceFresh &&
+      project.panels.length > 0 &&
+      (_isRevision || hasExistingDrawings || !showSplash);
     if (isImportingOverExisting) {
       const plan = buildScriptComparePlan(project.panels, parsed.lines);
       setPendingScriptCompare({
@@ -3294,13 +3301,18 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
     const sceneCount = panels.filter((p) => p.scriptType === 'slugline').length;
     setProject((proj) => ({
       ...proj,
-      name: parsed.title || titleFromFile || proj.name,
+      name: parsed.title || titleFromFile || 'Untitled Script',
       characterColors: nextColors,
       panels,
       scrapBin: [],
+      recycleBin: [],
+      notes: [],
+      completedNotes: [],
+      sceneStages: {},
       drawingTimeSeconds: 0,
       sceneDrawingTimeSeconds: {},
     }));
+    setLinkedDriveFile(null);
     setCurrentFilePath(null);
     setWorkingSection(null);
     setCurrentIndex(0);
@@ -3310,18 +3322,18 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
     setShowSplash(false);
     if (uniqueSeqs.length > 0) {
       showToast(
-        `Imported "${fileName}" — ${panels.length} panels · ${sceneCount} scenes · ${uniqueSeqs.length} sequences (SEQ ${uniqueSeqs[0]}–${uniqueSeqs[uniqueSeqs.length - 1]}) intact`
+        `${forceFresh ? 'Opened fresh' : 'Imported'} "${fileName}" — ${panels.length} panels · ${sceneCount} scenes · ${uniqueSeqs.length} sequences (SEQ ${uniqueSeqs[0]}–${uniqueSeqs[uniqueSeqs.length - 1]})`
       );
     } else if (fileName.toLowerCase().endsWith('.pdf')) {
       showToast(
-        `Imported "${fileName}" — ${panels.length} panels · ${sceneCount} scenes (Tip: keep SB SEQ #### as PDF text/annotations to preserve sequences)`
+        `${forceFresh ? 'Opened fresh' : 'Imported'} "${fileName}" — ${panels.length} panels · ${sceneCount} scenes`
       );
     } else {
-      showToast(`Imported "${fileName}" -> ${panels.length} storyboard panels`);
+      showToast(`${forceFresh ? 'Opened fresh' : 'Imported'} "${fileName}" -> ${panels.length} storyboard panels`);
     }
   };
 
-  const importScriptFile = async (file: File, isRevision: boolean) => {
+  const importScriptFile = async (file: File, isRevision: boolean, forceFresh = false) => {
     if (file.name.toLowerCase().endsWith('.pdf')) {
       try {
         showToast(`Parsing screenplay PDF "${file.name}"...`);
@@ -3332,18 +3344,35 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           showToast(`Parsing "${file.name}" (page ${p} / ${total})...`);
         });
         const titlePrefix = extracted.title ? `Title: ${extracted.title}\n\n` : '';
-        applyImportedScript(`${titlePrefix}${extracted.text}`, file.name, isRevision);
+        applyImportedScript(`${titlePrefix}${extracted.text}`, file.name, isRevision, forceFresh);
       } catch (err: any) {
         showToast(`Could not parse PDF: ${err?.message || 'unknown error'}`);
       }
       return;
     }
     const txt = await file.text();
-    applyImportedScript(txt, file.name, isRevision);
+    applyImportedScript(txt, file.name, isRevision, forceFresh);
   };
 
-  const handleImportScript = async (isRevision: boolean) => {
+  const handleImportScript = async (isRevision: boolean, forceFresh = false) => {
     setShowFileMenu(false);
+    if (forceFresh) {
+      const hasWork = project.panels.some(
+        (p) =>
+          p.elements.length > 0 ||
+          (p.backgroundElements && p.backgroundElements.length > 0) ||
+          (p.sketchElements && p.sketchElements.length > 0) ||
+          (p.scriptMarkupElements && p.scriptMarkupElements.length > 0)
+      );
+      if (
+        hasWork &&
+        !window.confirm(
+          'Start a fresh project? This will clear the current script and all drawings, then open a new script.'
+        )
+      ) {
+        return;
+      }
+    }
     if (window.scriptSketchAPI?.isElectron) {
       const res = await window.scriptSketchAPI.openScript();
       if (!res) return;
@@ -3359,14 +3388,15 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
             showToast(`Parsing "${res.fileName}" (page ${p} / ${total})...`);
           });
           const titlePrefix = extracted.title ? `Title: ${extracted.title}\n\n` : '';
-          applyImportedScript(`${titlePrefix}${extracted.text}`, res.fileName, isRevision);
+          applyImportedScript(`${titlePrefix}${extracted.text}`, res.fileName, isRevision, forceFresh);
           return;
         } catch {
           // Fall back to plain extracted text if pdfjs fails
         }
       }
-      applyImportedScript(res.content, res.fileName, isRevision);
+      applyImportedScript(res.content, res.fileName, isRevision, forceFresh);
     } else {
+      pendingFreshScriptRef.current = forceFresh;
       if (isRevision) revisionInputRef.current?.click();
       else scriptInputRef.current?.click();
     }
@@ -3738,7 +3768,7 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           }}
           onOpenRecentFile={handleOpenRecentFile}
           onOpenProject={handleOpenProject}
-          onImportScript={() => handleImportScript(false)}
+          onImportScript={() => handleImportScript(false, true)}
           onStartSample={() => {
             setProject(createInitialProject());
             setCurrentFilePath(null);
@@ -3944,7 +3974,9 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (!f) return;
-          void importScriptFile(f, false);
+          const forceFresh = pendingFreshScriptRef.current;
+          pendingFreshScriptRef.current = false;
+          void importScriptFile(f, false, forceFresh);
           e.target.value = '';
         }}
       />
@@ -4171,6 +4203,13 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
 
                 <div style={{ height: 1, background: 'rgba(255,255,255,0.08)', margin: '4px 0' }} />
 
+                <button
+                  className="ss-btn"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => handleImportScript(false, true)}
+                >
+                  <FilePlus size={14} /> New — Open Fresh Script (.fountain / .fdx / .pdf)...
+                </button>
                 <button
                   className="ss-btn"
                   style={{ justifyContent: 'flex-start' }}
