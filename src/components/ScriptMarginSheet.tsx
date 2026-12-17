@@ -2039,6 +2039,9 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
     for (const ev of list) {
       const pts = activeScreenPointsRef.current;
       const last = pts[pts.length - 1];
+      if (ev.clientX === 0 && ev.clientY === 0 && last && Math.hypot(last.clientX, last.clientY) > 20) {
+        continue;
+      }
       if (!last || Math.hypot(ev.clientX - last.clientX, ev.clientY - last.clientY) >= 0.75) {
         const rawP =
           ev.pointerType === 'pen' ? Math.max(0.05, Math.min(1, ev.pressure || 0.5)) : 0.65;
@@ -3107,13 +3110,6 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                     minHeight: pageBodyMinH,
                   }}
                 >
-                  {/* Unclipped page-wide Script Markup canvas (can draw freely over text AND off the script onto the page!) */}
-                  <ScriptMarkupOverlay
-                    panels={page.blocks.flatMap((b) => b.sentences.map((s) => s.primaryPanel))}
-                    anchorMap={sentenceRefs.current}
-                    zoomScale={sheetZoom}
-                    layoutKey={`${pageBodyMinH}-${sheetZoom}-${panels.length}`}
-                  />
                   {/* LEFT COLUMN: 100% Pure, Unaltered Screenplay Formatting */}
                   <div
                     data-script-text-col="true"
@@ -3128,9 +3124,17 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                       padding: '18px 22px 24px 26px',
                       boxSizing: 'border-box',
                       position: 'relative',
+                      overflow: 'hidden',
                       cursor: scriptMarkupMode ? marginCursor : undefined,
                     }}
                   >
+                    {/* Script Markup canvas scoped strictly to the script column so markups NEVER cover the thumbnail panels */}
+                    <ScriptMarkupOverlay
+                      panels={page.blocks.flatMap((b) => b.sentences.map((s) => s.primaryPanel))}
+                      anchorMap={sentenceRefs.current}
+                      zoomScale={sheetZoom}
+                      layoutKey={`${pageBodyMinH}-${sheetZoom}-${panels.length}`}
+                    />
                     {page.blocks.map((block, bIdx) => {
                       const firstPanel = block.sentences[0].primaryPanel;
                       const prevBlock = bIdx > 0 ? page.blocks[bIdx - 1] : null;

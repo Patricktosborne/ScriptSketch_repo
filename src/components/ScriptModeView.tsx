@@ -264,7 +264,25 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     { clientX: number; clientY: number; pressure: number; opacity?: number }[] | null
   >(null);
   const isErasingPageMarkupRef = useRef(false);
+  const pageTouchScrollRef = useRef<{
+    pointerId: number;
+    startY: number;
+    startScrollTop: number;
+    lastY: number;
+    lastTime: number;
+    vy: number;
+  } | null>(null);
+  const pageTouchGlideRafRef = useRef<number | null>(null);
   const [markupLayoutTick, setMarkupLayoutTick] = useState(0);
+
+  const cancelPageTouchGlide = useCallback(() => {
+    if (pageTouchGlideRafRef.current !== null) {
+      cancelAnimationFrame(pageTouchGlideRafRef.current);
+      pageTouchGlideRafRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => cancelPageTouchGlide(), [cancelPageTouchGlide]);
 
   useEffect(() => {
     if (viewMode !== 'formatted' || thumbSheetMode) return;
@@ -349,10 +367,28 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   }, [tool, color, brushSize, brushMinSize, brushMaxSize, pressureEnabled, fillOpacity, gradientEndColor]);
 
   const handleFormattedPagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    cancelPageTouchGlide();
     if (!onUpdateScriptMarkup) return;
+    if (!scriptMarkupMode) return;
+    if (!e.isPrimary) return;
+
+    // In Markup mode (touchAction: none for Wacom/Pencil), 1-finger touch scrolls smoothly with inertia!
+    if (e.pointerType === 'touch') {
+      const container = formattedPageRef.current;
+      if (!container) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      pageTouchScrollRef.current = {
+        pointerId: e.pointerId,
+        startY: e.clientY,
+        startScrollTop: container.scrollTop,
+        lastY: e.clientY,
+        lastTime: performance.now(),
+        vy: 0,
+      };
+      return;
+    }
+
     if (e.button !== 0) return;
-    // Fingers ALWAYS scroll the script page smoothly; Apple Pencil (pen) & desktop mouse draw markup
-    if (e.pointerType === 'touch') return;
     const isMarkupTool =
       tool === 'pen' ||
       tool === 'charcoal' ||
@@ -360,7 +396,6 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
       tool === 'lasso-fill' ||
       tool === 'gradient-lasso';
     if (!isMarkupTool) return;
-    if (!scriptMarkupMode && e.pointerType !== 'pen') return;
 
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -396,6 +431,23 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   };
 
   const handleFormattedPagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (pageTouchScrollRef.current && e.pointerId === pageTouchScrollRef.current.pointerId) {
+      const container = formattedPageRef.current;
+      const ts = pageTouchScrollRef.current;
+      if (container) {
+        const now = performance.now();
+        const dt = now - ts.lastTime;
+        if (dt >= 4) {
+          const instVy = (ts.lastY - e.clientY) / dt;
+          ts.vy = ts.vy * 0.35 + instVy * 0.65;
+          ts.lastY = e.clientY;
+          ts.lastTime = now;
+        }
+        container.scrollTop = ts.startScrollTop + (ts.startY - e.clientY);
+      }
+      return;
+    }
+    if (!e.isPrimary) return;
     if (isErasingPageMarkupRef.current && onUpdateScriptMarkup) {
       eraseScriptMarkupAtClient(
         panels,
@@ -417,6 +469,10 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     for (const ev of list) {
       const pts = markupLivePtsRef.current;
       const last = pts[pts.length - 1];
+      // Guard against occasional Wacom/Windows Ink coalesced (0,0) glitch packets
+      if (ev.clientX === 0 && ev.clientY === 0 && last && Math.hypot(last.clientX, last.clientY) > 20) {
+        continue;
+      }
       if (!last || Math.hypot(ev.clientX - last.clientX, ev.clientY - last.clientY) >= 0.75) {
         const rawP =
           ev.pointerType === 'pen' ? Math.max(0.05, Math.min(1, ev.pressure || 0.5)) : 0.65;
@@ -437,6 +493,33 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   };
 
   const handleFormattedPagePointerUp = () => {
+    if (pageTouchScrollRef.current) {
+      const ts = pageTouchScrollRef.current;
+      pageTouchScrollRef.current = null;
+      if (performance.now() - ts.lastTime < 90 && Math.abs(ts.vy) > 0.08) {
+        let vy = Math.max(-2.6, Math.min(2.6, ts.vy));
+        let lastT = performance.now();
+        const step = (now: number) => {
+          const container = formattedPageRef.current;
+          if (!container) {
+            pageTouchGlideRafRef.current = null;
+            return;
+          }
+          const dt = Math.min(34, Math.max(4, now - lastT));
+          lastT = now;
+          container.scrollTop += vy * dt;
+          const decay = Math.pow(0.92, dt / 16.67);
+          vy *= decay;
+          if (Math.abs(vy) < 0.025) {
+            pageTouchGlideRafRef.current = null;
+            return;
+          }
+          pageTouchGlideRafRef.current = requestAnimationFrame(step);
+        };
+        pageTouchGlideRafRef.current = requestAnimationFrame(step);
+      }
+      return;
+    }
     if (isErasingPageMarkupRef.current) {
       isErasingPageMarkupRef.current = false;
       return;
@@ -1368,7 +1451,9 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
               borderRadius: 10,
               padding: '24px 0',
               position: 'relative',
-              touchAction: 'pan-y',
+              touchAction: scriptMarkupMode ? 'none' : 'pan-y',
+              userSelect: scriptMarkupMode ? 'none' : undefined,
+              WebkitUserSelect: scriptMarkupMode ? 'none' : undefined,
               cursor: scriptMarkupMode
                 ? tool === 'eraser'
                   ? 'cell'
@@ -1458,9 +1543,9 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                         <span
                           style={{
                             display: 'block',
-                            marginLeft: '17%',
-                            width: '60%',
-                            fontSize: 13,
+                            marginLeft: '16%',
+                            width: '62%',
+                            fontSize: 12.5,
                             lineHeight: 1.35,
                             color: '#a3a3a3',
                           }}
@@ -1892,12 +1977,12 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                     </span>
                   </div>
 
-                  {/* Right column: Authentic Final Draft 6.0" Courier Page Margins */}
-                  <div style={{ flex: 1, minWidth: 0, maxWidth: '60ch' }}>
+                  {/* Right column: Exact 492px screenplay text column matching Page-Thumbs 1:1 so markups never shift! */}
+                  <div style={{ flex: '0 1 492px', width: 492, maxWidth: '100%', minWidth: 0 }}>
                     {block.scriptType === 'slugline' && (
                       <div
                         style={{
-                          fontSize: 13.5,
+                          fontSize: 12.5,
                           lineHeight: 1.35,
                           fontWeight: 700,
                           color: '#fde047',
@@ -1914,7 +1999,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                     {block.scriptType === 'transition' && (
                       <div
                         style={{
-                          fontSize: 13.5,
+                          fontSize: 12.5,
                           lineHeight: 1.35,
                           fontWeight: 700,
                           color: '#d4d4d4',
@@ -1927,7 +2012,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                     )}
 
                     {block.scriptType === 'action' && (
-                      <div style={{ fontSize: 13.5, lineHeight: 1.4, color: '#ebebeb' }}>
+                      <div style={{ fontSize: 12.5, lineHeight: 1.38, color: '#ebebeb' }}>
                         {renderFlowingSentences(false)}
                       </div>
                     )}
@@ -1936,7 +2021,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                       <div>
                         {showCharHeader && (
                           <div
-                            contentEditable
+                            contentEditable={!scriptMarkupMode}
                             suppressContentEditableWarning
                             spellCheck={false}
                             onBlur={(e) => {
@@ -1960,13 +2045,13 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                               }
                             }}
                             style={{
-                              marginLeft: '36.7%',
-                              fontSize: 13.5,
-                              lineHeight: 1.3,
+                              marginLeft: '36%',
+                              fontSize: 12.5,
+                              lineHeight: 1.28,
                               fontWeight: 700,
                               color: charColor || '#ebebeb',
                               textTransform: 'uppercase',
-                              cursor: 'text',
+                              cursor: scriptMarkupMode ? 'crosshair' : 'text',
                               outline: 'none',
                             }}
                           >
@@ -1975,10 +2060,10 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
                         )}
                         <div
                           style={{
-                            marginLeft: '16.7%',
-                            width: '58.3%',
-                            fontSize: 13.5,
-                            lineHeight: 1.38,
+                            marginLeft: '16%',
+                            width: '62%',
+                            fontSize: 12.5,
+                            lineHeight: 1.35,
                             color: '#f0f0f0',
                           }}
                         >
