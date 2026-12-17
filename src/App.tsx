@@ -609,6 +609,7 @@ export const App: React.FC = () => {
   const [showScriptMode, setShowScriptMode] = useState(false);
   const [scriptThumbSheetMode, setScriptThumbSheetMode] = useState(false);
   const [scriptMarkupMode, setScriptMarkupMode] = useState(false);
+  const prevDrawColorBeforeMarkupRef = useRef<string | null>(null);
   const [showPitchMode, setShowPitchMode] = useState(false);
   const [showTopDownStage, setShowTopDownStage] = useState(false);
   const [topDownWidth, setTopDownWidth] = useState<number>(() =>
@@ -6527,7 +6528,14 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
           onToggleScriptMarkupMode={() => {
             setScriptMarkupMode((v) => {
               const next = !v;
-              if (next && (tool === 'pan' || tool === 'select')) setTool('pen');
+              if (next) {
+                prevDrawColorBeforeMarkupRef.current = color;
+                setColor('#ef4444');
+                setTool('pen');
+              } else if (prevDrawColorBeforeMarkupRef.current) {
+                setColor(prevDrawColorBeforeMarkupRef.current);
+                prevDrawColorBeforeMarkupRef.current = null;
+              }
               return next;
             });
           }}

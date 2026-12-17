@@ -170,18 +170,22 @@ export function simplifyPolygonPoints(
   return out.length >= 3 ? out : valid.slice(0, 3).map((p) => ({ x: round1(p.x), y: round1(p.y) }));
 }
 
-export function optimizeVectorElement(el: VectorElement): VectorElement {
+export function optimizeVectorElement(el: VectorElement, epsilon?: number): VectorElement {
   if (el.kind === 'stroke') {
     return {
       ...el,
       size: round1(el.size),
-      points: simplifyStrokePoints(el.points),
+      points: epsilon !== undefined ? simplifyStrokePoints(el.points, epsilon) : simplifyStrokePoints(el.points),
     };
   }
   return {
     ...el,
-    points: simplifyPolygonPoints(el.points),
-    polygons: el.polygons ? el.polygons.map((poly) => simplifyPolygonPoints(poly)) : undefined,
+    points: epsilon !== undefined ? simplifyPolygonPoints(el.points, epsilon) : simplifyPolygonPoints(el.points),
+    polygons: el.polygons
+      ? el.polygons.map((poly) =>
+          epsilon !== undefined ? simplifyPolygonPoints(poly, epsilon) : simplifyPolygonPoints(poly)
+        )
+      : undefined,
     gradient: el.gradient
       ? {
           x1: round1(el.gradient.x1),
@@ -199,25 +203,26 @@ export function optimizeVectorElement(el: VectorElement): VectorElement {
  * so saved `.sksk` files are dramatically smaller without losing visible detail.
  */
 export function optimizeProjectVectors(project: ScriptSketchProject): ScriptSketchProject {
-  const optList = (list?: VectorElement[]) => (list && list.length > 0 ? list.map(optimizeVectorElement) : list);
+  const optList = (list?: VectorElement[], eps?: number) =>
+    list && list.length > 0 ? list.map((el) => optimizeVectorElement(el, eps)) : list;
   return {
     ...project,
     panels: project.panels.map((p) => ({
       ...p,
-      elements: p.elements.map(optimizeVectorElement),
+      elements: p.elements.map((el) => optimizeVectorElement(el)),
       backgroundElements: optList(p.backgroundElements),
       sketchElements: optList(p.sketchElements),
-      scriptMarkupElements: optList(p.scriptMarkupElements),
+      scriptMarkupElements: optList(p.scriptMarkupElements, 0.15),
       altPanels: p.altPanels
         ? p.altPanels.map((alt) => ({
             ...alt,
-            elements: alt.elements.map(optimizeVectorElement),
+            elements: alt.elements.map((el) => optimizeVectorElement(el)),
             backgroundElements: optList(alt.backgroundElements),
             sketchElements: optList(alt.sketchElements),
           }))
         : undefined,
     })),
-    scratchPadElements: project.scratchPadElements.map(optimizeVectorElement),
+    scratchPadElements: project.scratchPadElements.map((el) => optimizeVectorElement(el)),
   };
 }
 

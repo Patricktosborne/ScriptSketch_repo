@@ -149,9 +149,9 @@ export const ScriptMarkupOverlay: React.FC<ScriptMarkupOverlayProps> = ({
         if (!anchor || !anchor.isConnected) continue;
         const aRect = anchor.getBoundingClientRect();
         if (aRect.width <= 0 || aRect.height <= 0) continue;
-        // Exact logical position inside parent (works reliably through any nested divs or CSS transforms!)
-        const relX = (aRect.left - parentRect.left) / safeZoom + parent.scrollLeft;
-        const relY = (aRect.top - parentRect.top) / safeZoom + parent.scrollTop;
+        // Exact logical position inside parent's padding box (subtract clientLeft/clientTop border!)
+        const relX = (aRect.left - parentRect.left) / safeZoom - parent.clientLeft + parent.scrollLeft;
+        const relY = (aRect.top - parentRect.top) / safeZoom - parent.clientTop + parent.scrollTop;
         ctx.save();
         ctx.translate(relX, relY);
         drawVectorElements(ctx, markup);

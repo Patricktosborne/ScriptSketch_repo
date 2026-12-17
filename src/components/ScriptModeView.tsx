@@ -314,6 +314,13 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     const pts = markupLivePtsRef.current;
     if (pts && pts.length > 0) {
       if (tool === 'pen' || tool === 'charcoal') {
+        const rawPts: VectorPoint[] = pts.map((p) => ({
+          x: p.clientX,
+          y: p.clientY,
+          pressure: p.pressure,
+          ...(p.opacity !== undefined ? { opacity: p.opacity } : {}),
+        }));
+        const previewPts = smoothing > 0 ? smoothStrokePoints(rawPts, smoothing) : rawPts;
         const previewStroke: VectorStroke = {
           id: 'page-markup-preview',
           kind: 'stroke',
@@ -323,12 +330,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
           minSize: brushMinSize !== undefined ? scaleBrushForScript(brushMinSize, 0.5) : undefined,
           maxSize: brushMaxSize !== undefined ? scaleBrushForScript(brushMaxSize, 1.4) : undefined,
           pressureEnabled,
-          points: pts.map((p) => ({
-            x: p.clientX,
-            y: p.clientY,
-            pressure: p.pressure,
-            ...(p.opacity !== undefined ? { opacity: p.opacity } : {}),
-          })),
+          points: previewPts,
         };
         drawVectorStroke(ctx, previewStroke);
       } else if ((tool === 'lasso-fill' || tool === 'gradient-lasso') && pts.length >= 3) {
@@ -364,7 +366,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
       }
     }
     ctx.restore();
-  }, [tool, color, brushSize, brushMinSize, brushMaxSize, pressureEnabled, fillOpacity, gradientEndColor]);
+  }, [tool, color, brushSize, brushMinSize, brushMaxSize, pressureEnabled, smoothing, fillOpacity, gradientEndColor]);
 
   const handleFormattedPagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     cancelPageTouchGlide();
@@ -569,28 +571,34 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
           endColor: gradientEndColor || undefined,
         };
       }
-      const newFill = optimizeVectorElement({
-        id: uuidv4(),
-        kind: 'fill',
-        points: smoothedPoly,
-        color,
-        opacity: fillOpacity,
-        gradient: gradientSpec,
-      });
+      const newFill = optimizeVectorElement(
+        {
+          id: uuidv4(),
+          kind: 'fill',
+          points: smoothedPoly,
+          color,
+          opacity: fillOpacity,
+          gradient: gradientSpec,
+        },
+        0.15
+      );
       onUpdateScriptMarkup(targetPanel.id, [newFill, ...(targetPanel.scriptMarkupElements || [])]);
     } else if (tool === 'pen' || tool === 'charcoal') {
       const finalPts = smoothing > 0 ? smoothStrokePoints(localPts, smoothing) : localPts;
-      const newStroke = optimizeVectorElement({
-        id: uuidv4(),
-        kind: 'stroke',
-        brushType: tool === 'charcoal' ? 'charcoal' : 'pen',
-        points: finalPts,
-        color,
-        size: scaleBrushForScript(brushSize, 1.0),
-        minSize: brushMinSize !== undefined ? scaleBrushForScript(brushMinSize, 0.5) : undefined,
-        maxSize: brushMaxSize !== undefined ? scaleBrushForScript(brushMaxSize, 1.4) : undefined,
-        pressureEnabled,
-      });
+      const newStroke = optimizeVectorElement(
+        {
+          id: uuidv4(),
+          kind: 'stroke',
+          brushType: tool === 'charcoal' ? 'charcoal' : 'pen',
+          points: finalPts,
+          color,
+          size: scaleBrushForScript(brushSize, 1.0),
+          minSize: brushMinSize !== undefined ? scaleBrushForScript(brushMinSize, 0.5) : undefined,
+          maxSize: brushMaxSize !== undefined ? scaleBrushForScript(brushMaxSize, 1.4) : undefined,
+          pressureEnabled,
+        },
+        0.15
+      );
       onUpdateScriptMarkup(targetPanel.id, [...(targetPanel.scriptMarkupElements || []), newStroke]);
     }
   };

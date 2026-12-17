@@ -2303,14 +2303,17 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
                 endColor: gradientEndColor || undefined,
               };
             }
-            const newFill = optimizeVectorElement({
-              id: uuidv4(),
-              kind: 'fill',
-              points: smoothedPoly,
-              color,
-              opacity: fillOpacity,
-              gradient: gradientSpec,
-            });
+            const newFill = optimizeVectorElement(
+              {
+                id: uuidv4(),
+                kind: 'fill',
+                points: smoothedPoly,
+                color,
+                opacity: fillOpacity,
+                gradient: gradientSpec,
+              },
+              0.15
+            );
             onUpdateScriptMarkup(targetPanel.id, [
               newFill,
               ...(targetPanel.scriptMarkupElements || []),
@@ -2318,17 +2321,20 @@ export const ScriptMarginSheet: React.FC<ScriptMarginSheetProps> = ({
           } else if (activeDrawTool === 'pen' || activeDrawTool === 'charcoal') {
             const finalPts =
               smoothing > 0 ? smoothStrokePoints(localPts, smoothing) : localPts;
-            const newStroke = optimizeVectorElement({
-              id: uuidv4(),
-              kind: 'stroke',
-              brushType: activeDrawTool === 'charcoal' ? 'charcoal' : 'pen',
-              points: finalPts,
-              color,
-              size: scaleBrushForScript(brushSize, 1.0),
-              minSize: brushMinSize !== undefined ? scaleBrushForScript(brushMinSize, 0.5) : undefined,
-              maxSize: brushMaxSize !== undefined ? scaleBrushForScript(brushMaxSize, 1.4) : undefined,
-              pressureEnabled,
-            });
+            const newStroke = optimizeVectorElement(
+              {
+                id: uuidv4(),
+                kind: 'stroke',
+                brushType: activeDrawTool === 'charcoal' ? 'charcoal' : 'pen',
+                points: finalPts,
+                color,
+                size: scaleBrushForScript(brushSize, 1.0),
+                minSize: brushMinSize !== undefined ? scaleBrushForScript(brushMinSize, 0.5) : undefined,
+                maxSize: brushMaxSize !== undefined ? scaleBrushForScript(brushMaxSize, 1.4) : undefined,
+                pressureEnabled,
+              },
+              0.15
+            );
             onUpdateScriptMarkup(targetPanel.id, [
               ...(targetPanel.scriptMarkupElements || []),
               newStroke,
