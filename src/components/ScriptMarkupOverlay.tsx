@@ -90,19 +90,25 @@ interface ScriptMarkupOverlayProps {
   zoomScale?: number;
   /** Revision/layout trigger so markup repositions immediately after reflow */
   layoutKey: string | number;
+  /**
+   * When true (for tall scrollable Script Page), sizes the canvas ONLY to the visible
+   * viewport (`clientWidth × clientHeight`) and repositions on scroll with off-screen culling.
+   * Dramatically faster and avoids iPadOS Safari's GPU canvas memory ceiling!
+   */
+  viewportScrollMode?: boolean;
 }
 
 /**
  * Unclipped transparent canvas overlay that renders freehand script markups directly
- * on top of the entire screenplay page (including margins & off-text space), anchored
- * to each sentence's top-left via exact bounding rects so strokes NEVER disappear
- * and move automatically whenever the script is edited or revised!
+ * on top of the screenplay page, anchored to each sentence's top-left via exact bounding rects
+ * so strokes NEVER disappear and move automatically whenever the script is edited or revised!
  */
 export const ScriptMarkupOverlay: React.FC<ScriptMarkupOverlayProps> = ({
   panels,
   anchorMap,
   zoomScale = 1,
   layoutKey,
+  viewportScrollMode = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -116,14 +122,19 @@ export const ScriptMarkupOverlay: React.FC<ScriptMarkupOverlayProps> = ({
     const parent = canvas.parentElement;
     if (!parent) return;
 
+    let scrollRaf: number | null = null;
+
     const renderNow = () => {
       const w = Math.max(1, parent.clientWidth);
-      const h = Math.max(1, parent.scrollHeight);
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const rawH = viewportScrollMode ? Math.max(1, parent.clientHeight) : Math.max(1, parent.scrollHeight);
+      const maxDim = 16000;
+      const clampedH = Math.min(rawH, maxDim);
+      const baseDpr = Math.min(2, window.devicePixelRatio || 1);
+      // Cap total backing pixels (~8M px) so iPadOS Safari stays fast & well under GPU memory limits
+      const maxPixels = 8_000_000;
+      const dpr = Math.max(1, Math.min(baseDpr, Math.sqrt(maxPixels / Math.max(1, w * clampedH))));
       const safeZoom = Math.max(0.1, zoomScale);
 
-      const maxDim = 16000;
-      const clampedH = Math.min(h, maxDim);
       const targetW = Math.max(1, Math.round(w * dpr));
       const targetH = Math.max(1, Math.round(clampedH * dpr));
       if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -132,10 +143,19 @@ export const ScriptMarkupOverlay: React.FC<ScriptMarkupOverlayProps> = ({
       }
       canvas.style.height = `${clampedH}px`;
 
+      const scrollTop = viewportScrollMode ? parent.scrollTop : 0;
+      if (viewportScrollMode) {
+        canvas.style.transform = `translate3d(0, ${scrollTop}px, 0)`;
+      } else if (canvas.style.transform) {
+        canvas.style.transform = '';
+      }
+
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
       const parentRect = parent.getBoundingClientRect();
+      const cullTop = parentRect.top - 260;
+      const cullBottom = parentRect.bottom + 260;
 
       ctx.save();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -149,9 +169,12 @@ export const ScriptMarkupOverlay: React.FC<ScriptMarkupOverlayProps> = ({
         if (!anchor || !anchor.isConnected) continue;
         const aRect = anchor.getBoundingClientRect();
         if (aRect.width <= 0 || aRect.height <= 0) continue;
+        if (viewportScrollMode && (aRect.bottom < cullTop || aRect.top > cullBottom)) continue;
         // Exact logical position inside parent's padding box (subtract clientLeft/clientTop border!)
         const relX = (aRect.left - parentRect.left) / safeZoom - parent.clientLeft + parent.scrollLeft;
-        const relY = (aRect.top - parentRect.top) / safeZoom - parent.clientTop + parent.scrollTop;
+        const relY = viewportScrollMode
+          ? (aRect.top - parentRect.top) / safeZoom - parent.clientTop
+          : (aRect.top - parentRect.top) / safeZoom - parent.clientTop + parent.scrollTop;
         ctx.save();
         ctx.translate(relX, relY);
         drawVectorElements(ctx, markup);
@@ -162,9 +185,23 @@ export const ScriptMarkupOverlay: React.FC<ScriptMarkupOverlayProps> = ({
     };
 
     renderNow();
-    const raf = requestAnimationFrame(renderNow);
-    return () => cancelAnimationFrame(raf);
-  }, [panels, anchorMap, zoomScale, layoutKey, hasAnyMarkup]);
+    const onScroll = () => {
+      if (scrollRaf !== null) return;
+      scrollRaf = requestAnimationFrame(() => {
+        scrollRaf = null;
+        renderNow();
+      });
+    };
+    if (viewportScrollMode) {
+      parent.addEventListener('scroll', onScroll, { passive: true });
+    }
+    return () => {
+      if (viewportScrollMode) {
+        parent.removeEventListener('scroll', onScroll);
+      }
+      if (scrollRaf !== null) cancelAnimationFrame(scrollRaf);
+    };
+  }, [panels, anchorMap, zoomScale, layoutKey, hasAnyMarkup, viewportScrollMode]);
 
   if (!hasAnyMarkup) return null;
 

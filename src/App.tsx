@@ -607,7 +607,7 @@ export const App: React.FC = () => {
   const [showOutlineView, setShowOutlineView] = useState(false);
   const [showScriptMode, setShowScriptMode] = useState(false);
   const [scriptThumbSheetMode, setScriptThumbSheetMode] = useState(false);
-  const [scriptMarkupMode, setScriptMarkupMode] = useState(false);
+  const [scriptMarkupMode, setScriptMarkupMode] = useState(true);
   const prevDrawColorBeforeMarkupRef = useRef<string | null>(null);
   const [showPitchMode, setShowPitchMode] = useState(false);
   const [showTopDownStage, setShowTopDownStage] = useState(false);
@@ -1766,6 +1766,25 @@ function clearIsolatedShotPanels(panels: StoryboardPanel[]): StoryboardPanel[] {
   useEffect(() => {
     if (!showSplash) setHasEnteredWorkspace(true);
   }, [showSplash]);
+
+  // Auto-switch to editorial red pen when entering Script Mode (in Markup mode) and restore
+  // the user's previous storyboard ink color when returning to Draw / Grid / Outline Mode
+  const prevShowScriptModeRef = useRef(showScriptMode);
+  useEffect(() => {
+    if (showScriptMode && !prevShowScriptModeRef.current && scriptMarkupMode) {
+      if (prevDrawColorBeforeMarkupRef.current === null) {
+        prevDrawColorBeforeMarkupRef.current = color;
+      }
+      setColor('#ef4444');
+      if (tool === 'pan' || tool === 'select') setTool('pen');
+    } else if (!showScriptMode && prevShowScriptModeRef.current) {
+      if (prevDrawColorBeforeMarkupRef.current) {
+        setColor(prevDrawColorBeforeMarkupRef.current);
+        prevDrawColorBeforeMarkupRef.current = null;
+      }
+    }
+    prevShowScriptModeRef.current = showScriptMode;
+  }, [showScriptMode, scriptMarkupMode]);
 
   // Reset activeDrawLayer to character if project-wide Sketch Mode is disabled
   useEffect(() => {

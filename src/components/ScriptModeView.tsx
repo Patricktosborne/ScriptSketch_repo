@@ -257,9 +257,12 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const snippetInputRef = useRef<HTMLInputElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
+  const outerScriptWrapRef = useRef<HTMLDivElement>(null);
   const formattedPageRef = useRef<HTMLDivElement>(null);
   const formattedSentenceRefs = useRef<Map<string, HTMLElement>>(new Map());
   const markupLiveCanvasRef = useRef<HTMLCanvasElement>(null);
+  const liveCanvasRectRef = useRef<DOMRect | null>(null);
+  const liveRenderRafRef = useRef<number | null>(null);
   const markupLivePtsRef = useRef<
     { clientX: number; clientY: number; pressure: number; opacity?: number }[] | null
   >(null);
@@ -285,9 +288,9 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   useEffect(() => () => cancelPageTouchGlide(), [cancelPageTouchGlide]);
 
   // iPadOS Safari: prevent native Scribble / text-selection / scroll from cancelling Apple Pencil
-  // strokes in Script Markup mode (our PointerEvent handler handles both Pencil drawing & finger scrolling)
+  // strokes in Script Markup mode (our PointerEvent handler handles both Pencil drawing & finger/margin scrolling)
   useEffect(() => {
-    const el = formattedPageRef.current;
+    const el = outerScriptWrapRef.current;
     if (!el || !scriptMarkupMode || viewMode !== 'formatted' || thumbSheetMode) return;
     const onTouch = (ev: TouchEvent) => {
       const target = ev.target as HTMLElement | null;
@@ -311,8 +314,9 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
   const renderPageMarkupLive = useCallback(() => {
     const canvas = markupLiveCanvasRef.current;
     if (!canvas) return;
-    const dpr = window.devicePixelRatio || 1;
-    const cRect = canvas.getBoundingClientRect();
+    const dpr = Math.min(1.5, window.devicePixelRatio || 1);
+    const cRect = liveCanvasRectRef.current || canvas.getBoundingClientRect();
+    liveCanvasRectRef.current = cRect;
     const w = Math.max(1, cRect.width);
     const h = Math.max(1, cRect.height);
     const targetW = Math.max(1, Math.round(w * dpr));
@@ -386,25 +390,51 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     ctx.restore();
   }, [tool, color, brushSize, brushMinSize, brushMaxSize, pressureEnabled, smoothing, fillOpacity, gradientEndColor]);
 
+  const schedulePageMarkupLive = useCallback(() => {
+    if (liveRenderRafRef.current !== null) return;
+    liveRenderRafRef.current = requestAnimationFrame(() => {
+      liveRenderRafRef.current = null;
+      renderPageMarkupLive();
+    });
+  }, [renderPageMarkupLive]);
+
+  const startMarginScrollDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const container = formattedPageRef.current;
+    if (!container) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+    pageTouchScrollRef.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startScrollTop: container.scrollTop,
+      lastY: e.clientY,
+      lastTime: performance.now(),
+      vy: 0,
+    };
+  };
+
+  const handleOuterWrapPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    cancelPageTouchGlide();
+    if (viewMode !== 'formatted' || thumbSheetMode) return;
+    if (!e.isPrimary) return;
+    // If pointer started OUTSIDE the 620px script page (left/right outer margins), dragging scrolls the script!
+    const pageEl = formattedPageRef.current;
+    if (pageEl && !pageEl.contains(e.target as Node)) {
+      startMarginScrollDrag(e);
+    }
+  };
+
   const handleFormattedPagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     cancelPageTouchGlide();
     if (!onUpdateScriptMarkup) return;
     if (!scriptMarkupMode) return;
     if (!e.isPrimary) return;
 
-    // In Markup mode (touchAction: none for Wacom/Pencil), 1-finger touch scrolls smoothly with inertia!
+    // In Markup mode, 1-finger touch scrolls smoothly with inertia; pen/mouse inside page marks up!
     if (e.pointerType === 'touch') {
-      const container = formattedPageRef.current;
-      if (!container) return;
-      e.currentTarget.setPointerCapture(e.pointerId);
-      pageTouchScrollRef.current = {
-        pointerId: e.pointerId,
-        startY: e.clientY,
-        startScrollTop: container.scrollTop,
-        lastY: e.clientY,
-        lastTime: performance.now(),
-        vy: 0,
-      };
+      startMarginScrollDrag(e);
       return;
     }
 
@@ -418,7 +448,10 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
     if (!isMarkupTool) return;
 
     e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+    liveCanvasRectRef.current = markupLiveCanvasRef.current?.getBoundingClientRect() || null;
 
     if (tool === 'eraser') {
       isErasingPageMarkupRef.current = true;
@@ -509,10 +542,15 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
         });
       }
     }
-    renderPageMarkupLive();
+    schedulePageMarkupLive();
   };
 
   const handleFormattedPagePointerUp = () => {
+    if (liveRenderRafRef.current !== null) {
+      cancelAnimationFrame(liveRenderRafRef.current);
+      liveRenderRafRef.current = null;
+    }
+    liveCanvasRectRef.current = null;
     if (pageTouchScrollRef.current) {
       const ts = pageTouchScrollRef.current;
       pageTouchScrollRef.current = null;
@@ -1459,14 +1497,28 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
           )}
         </div>
 
-        <div style={{ flex: 1, display: 'flex', justifyContent: 'center', minWidth: 0, overflow: 'hidden' }}>
+        <div
+          ref={outerScriptWrapRef}
+          onPointerDown={handleOuterWrapPointerDown}
+          onPointerMove={handleFormattedPagePointerMove}
+          onPointerUp={handleFormattedPagePointerUp}
+          onPointerCancel={handleFormattedPagePointerUp}
+          style={{
+            flex: 1,
+            display: 'flex',
+            justifyContent: 'center',
+            minWidth: 0,
+            overflow: 'hidden',
+            touchAction: viewMode === 'formatted' && scriptMarkupMode ? 'none' : undefined,
+            userSelect: viewMode === 'formatted' && scriptMarkupMode ? 'none' : undefined,
+            WebkitUserSelect: viewMode === 'formatted' && scriptMarkupMode ? 'none' : undefined,
+            cursor: viewMode === 'formatted' ? 'ns-resize' : undefined,
+          }}
+        >
         {viewMode === 'formatted' ? (
           <div
             ref={formattedPageRef}
             onPointerDown={handleFormattedPagePointerDown}
-            onPointerMove={handleFormattedPagePointerMove}
-            onPointerUp={handleFormattedPagePointerUp}
-            onPointerCancel={handleFormattedPagePointerUp}
             style={{
               flex: '0 1 620px',
               maxWidth: 620,
@@ -1493,6 +1545,7 @@ export const ScriptModeView: React.FC<ScriptModeViewProps> = ({
               anchorMap={formattedSentenceRefs.current}
               zoomScale={1}
               layoutKey={`${markupLayoutTick}-${panels.length}`}
+              viewportScrollMode
             />
             {paragraphBlocks.map((block, bIdx) => {
               const idx = block.firstPanelIndex;
